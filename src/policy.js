@@ -1,4 +1,4 @@
-// Executable AGENTS.md policy: the `key: value` lines of its `## Pull requests from agents` section (docs/agents-md.md).
+// Executable AGENTS.md policy: the `key: value` lines of its policy section (docs/agents-md.md).
 // python/gitbills/policy.py reads the same rules the same way.
 import {isCodeFile, isTestFile} from './slop.js';
 import {displayText} from './text.js';
@@ -18,7 +18,7 @@ export const POLICY_BLOCK = [
   '- Protected paths: .github/workflows/, LICENSE',
 ].join('\n');
 
-const HEADING_RE = /^(#{2,3})[ \t]+pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents[ \t]*:?[ \t]*#*[ \t]*$/i;
+const HEADING_RE = /^(#{2,3})[ \t]+(?:pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents|(?:ai[ \t]+)?agent[ \t]+pull[ \t]+requests?|gitbills(?:[ \t]+policy)?)[ \t]*(?::[ \t]*)?(?:#+[ \t]*)?$/i;
 const BULLET_RE = /^[ \t]*[-*+][ \t]+([^\n]+)$/;
 // A plain `key: value` line (4 spaces in is code).
 const DIRECTIVE_RE = /^ {0,3}[A-Za-z*`_][A-Za-z0-9_ `*'-]{0,60}:/;
@@ -67,7 +67,7 @@ function choiceOf(table, value) {
   return Object.hasOwn(table, v) ? table[v] : null;
 }
 
-/** The `## Pull requests from agents` section of an AGENTS.md text: every rule (null when unset) and unread lines. */
+/** The policy section of an AGENTS.md text: every rule (null when unset) and unread lines. */
 export function parsePolicy(text) {
   const rules = Object.fromEntries(POLICY_RULE_KEYS.map(k => [k, k === 'protected_paths' ? [] : null]));
   const result = {protocol: POLICY_PROTOCOL, found: false, heading_line: null, rules, unrecognized: []};
@@ -331,7 +331,7 @@ export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath
 export function appendPolicyBlock(existing) {
   const text = existing ?? '';
   if (parsePolicy(text).found) {
-    const err = new Error('AGENTS.md already has a "## Pull requests from agents" section; edit it instead.');
+    const err = new Error('AGENTS.md already has a policy section; edit it instead.');
     err.code = 'policy_exists';
     throw err;
   }
@@ -347,7 +347,7 @@ export function formatPolicyTerminal(p, source) {
     lines.push(`  No "${POLICY_HEADING}" section: gitbills policy --init prints one, --init --write adds it.`);
     return lines.join('\n');
   }
-  lines.push(`  Section "${POLICY_HEADING}" at line ${p.heading_line}`);
+  lines.push(`  Section at line ${p.heading_line}`);
   let any = false;
   for (const k of POLICY_RULE_KEYS) {
     const v = p.rules[k];

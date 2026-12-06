@@ -121,7 +121,7 @@ function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
   return [...out, ...evaluatePolicy(parsed, {...rules, max_files_changed: null, max_lines_changed: null}, {title, body, policyPath})];
 }
 
-function summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl, scanned}) {
+function summaryMarkdown({repo, number, report, standing, effective, verdict, extra, receiptUrl, scanned}) {
   const head = standing.head ? standing.head.slice(0, 12) : '?';
   const policy = !report.policy.found ? 'none' : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
   const grade = scanned ? `**Grade** \`${report.risk_grade}\` (risk ${report.risk_score}/100) | **Slop** ${report.slop_score}/100` : '**Grade** not scanned';
@@ -139,7 +139,7 @@ function summaryMarkdown({repo, number, report, standing, verdict, extra, receip
     }
     lines.push('');
   } else if (scanned) lines.push('No findings above info: the 14 security rules, the slop heuristics and the AGENTS.md policy all pass.', '');
-  if ((standing.standing === 'newcomer' || standing.standing === 'bot') && standing.head) {
+  if ((effective === 'newcomer' || effective === 'bot') && standing.head) {
     lines.push(`Not vouched for yet: a maintainer who has read commit [\`${head}\`](${commitLink(repo, number, standing.head)}) can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
   }
   if (standing.vouched_by.length) lines.push(`Vouched for this commit by ${standing.vouched_by.map(l => mdCode(l, 40)).join(', ')}.`, '');
@@ -288,6 +288,12 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
 
   const standing = standingOf({pr, vouchList, comments, head: headSha, denied});
   const exempt = AGENTS_EXEMPT.has(standing.standing);
+  const policy = policyText === null ? null : parsePolicy(policyText);
+  // `scout_vouches: maintainers_only` (gitbills.com's `disabled`): a Scout co-sign counts for nothing, so the vouch rules
+  // judge the author as they stand without the co-signs. The standing output still reports the co-sign.
+  const discounted = standing.standing === 'scout_vouched' && policy?.rules.scout_vouches === 'maintainers_only';
+  const effective = discounted ? standingOf({pr, vouchList, head: headSha, denied,
+    comments: comments.filter(c => !(isObj(c) && parseVouchComment(c.body)?.scout))}).standing : standing.standing;
   const origin = cleanOrigin(env.GITBILLS_ORIGIN);
   const title = cleanText(pr.title, 1000), body = cleanText(pr.body, 65_536);
   const options = {title, body, repo, prNumber: number, policy: policyText, policySource, policyPath, origin, allowEmpty: true};
@@ -313,7 +319,6 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
       }
       if (r.json.length < 100) break;
     }
-    const policy = policyText === null ? null : parsePolicy(policyText);
     const findings = (policy?.found ? policyFromFiles(policy.rules, pr, files, {title, body, policyPath}) : [])
       .filter(f => !(exempt && f.rule === AGENTS_RULE));
     report.signals = findings.map(f => ({source: 'policy', rule: f.rule, detail: f.detail, severity: f.severity, path: f.path, line: null,
@@ -331,15 +336,17 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     verdict = report.verdict;
   }
 
-  const requireVouch = requireVouchInput || (policyText !== null && parsePolicy(policyText).rules.vouch === 'required');
+  const requireVouch = requireVouchInput || policy?.rules.vouch === 'required';
   const hardBlocked = verdict === 'blocked_security' || verdict === 'blocked_slop';
+  const held = requireVouch && (effective === 'newcomer' || effective === 'bot');
   if (standing.standing === 'denounced') {
     extra.push(`The author is denounced in ${vouchSource}: blocked by this repository's policy.`);
     if (!hardBlocked) verdict = 'blocked_policy';
-  } else if (requireVouch && (standing.standing === 'newcomer' || standing.standing === 'bot')) {
-    extra.push(`This repository requires a maintainer vouch for ${standing.standing === 'bot' ? 'bot accounts VOUCHED.td does not list' : 'first-time contributors'} (AGENTS.md or require-vouch).`);
+  } else if (held) {
+    extra.push(`This repository requires a maintainer vouch for ${effective === 'bot' ? 'bot accounts VOUCHED.td does not list' : 'first-time contributors'} (AGENTS.md or require-vouch).`);
     if (!hardBlocked) verdict = 'blocked_policy';
   }
+  if (discounted) extra.push(`AGENTS.md disables Scout co-signs (\`scout_vouches\`)${held ? ': waiting for a maintainer vouch' : ', so they do not count'}.`);
   const blocked = verdict.startsWith('blocked_');
   const code = failOn === 'never' ? 0 : failOn === 'review' ? (verdict === 'ready' ? 0 : 1) : (blocked ? 1 : 0);
 
@@ -358,7 +365,7 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   if (now !== headSha) {
     extra.unshift(`The pull request moved to ${now ? `\`${now.slice(0, 12)}\`` : 'an unknown commit'} while this run read \`${headSha.slice(0, 12)}\`: this report is stale, so the run fails. The new head gets its own run.`);
   }
-  const summary = summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl: report.receipt_url, scanned: !tooLarge});
+  const summary = summaryMarkdown({repo, number, report, standing, effective, verdict, extra, receiptUrl: report.receipt_url, scanned: !tooLarge});
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (env.GITHUB_OUTPUT) {
     const q = v => (tooLarge ? '?' : v);

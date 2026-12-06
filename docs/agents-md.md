@@ -1,8 +1,11 @@
 # Executable AGENTS.md
 
-`preflight`, `gitbills policy` and the GitHub Action read one section of `AGENTS.md`, as the base branch holds it: the
-level-2 or level-3 heading `Pull requests from agents` (or `Pull requests from AI agents`, in any case), up to the next
-heading of the same or a higher level. Each rule is one `key: value` line, with or without a leading `- `, `* ` or `+ `.
+`preflight`, `gitbills policy` and the GitHub Action read one section of `AGENTS.md`, as the base branch holds it: from
+the first level-2 or level-3 heading named `Pull requests from agents`, `Agent pull requests`, `GitBills` or
+`GitBills policy` (the four gitbills.com reads, in any case, with an optional closing `:` or `#`s) up to the next
+heading of the same or a higher level. gitbills also takes `Pull request from agents`, `Pull requests from AI agents`
+and `AI agent pull requests`, which gitbills.com does not: where both should read the section, use one of the four
+names, plain. Each rule is one `key: value` line, with or without a leading `- `, `* ` or `+ `.
 Both dialects are read: this tool's (`Max lines changed: 800`) and the one gitbills.com suggests
 (`gitbills-agents-policy/1`), so this block works with the CLI, the Action and the site alike:
 
@@ -52,11 +55,12 @@ Both dialects are read: this tool's (`Max lines changed: 800`) and the one gitbi
 | `agents` (`agent_prs`, `ai_prs`) | see below | preflight, Action |
 | `max_open_prs_per_author` (`max_open_prs`) | a whole number from 1, or no limit | read and shown |
 | `commercial_vendor_prs` (`vendor_prs`) | `allow`, `require_vouch`, `require_bond` or `reject` | read and shown |
-| `scout_vouches` | `allow`, or `maintainers_only` (gitbills.com writes `disabled`) | read and shown |
+| `scout_vouches` | `allow`, or `maintainers_only` (gitbills.com writes `disabled`): see below | Action |
 
-The last three need facts only gitbills.com has (an author's open pull requests, whether a pull request promotes a
-product, Scout co-signs), so gitbills reads and shows them, and its own checks leave them to the site. gitbills.com takes
-`max_diff_lines` from 10 to 10,000 and `max_open_prs_per_author` up to 20; gitbills enforces any cap from 1.
+`max_open_prs_per_author` and `commercial_vendor_prs` need facts only gitbills.com has (an author's open pull requests,
+whether a pull request promotes a product), so gitbills reads and shows them, and its own checks leave them to the site.
+gitbills.com takes `max_diff_lines` from 10 to 10,000 and `max_open_prs_per_author` up to 20; gitbills enforces any cap
+from 1.
 
 Other words a choice takes: `commercial_vendor_prs` reads `allowed` as `allow`, `vouch_required` as `require_vouch`,
 `bond_required` as `require_bond` and `rejected` as `reject`; `scout_vouches` reads `allowed` as `allow` and `disabled`
@@ -68,10 +72,20 @@ as `maintainers_only`.
 |---|---|---|
 | `allowed` | `welcome` (gitbills.com), `open`, `allow`, `yes`, `true` | none |
 | `allowed_with_preflight` | `preflight`, `with_preflight`, `require_preflight` | `preflight` is expected, unless the section sets `preflight` itself |
-| `vouched_only` | `vouch_required` (gitbills.com), `require_vouch`, `vouched` | `vouch: required`, unless the section sets `vouch` itself: the Action holds newcomers and unlisted bots for a maintainer vouch |
+| `vouched_only` | `vouch_required` (gitbills.com), `require_vouch`, `vouched` | `vouch: required`, unless the section sets `vouch` itself: the Action holds newcomers and unlisted bots for a maintainer vouch (or a Scout co-sign, as `scout_vouches` allows) |
 | `maintainers_only` | `none`, `closed`, `no`, `false`, `disallow`, `forbidden` | `agents_maintainers_only` (high, `blocked_policy`) |
 
 The offline preflight cannot tell who will open the pull request, so under `agents: maintainers_only` it reports
 `agents_maintainers_only` for every change. The Action can tell: it lets a maintainer, a login `VOUCHED.td` lists and a
 commit a maintainer vouched for (`/gitbills vouch <sha>`) through, and blocks everyone else. A Scout co-sign is not a
 maintainer vouch.
+
+## scout_vouches
+
+A Scout co-signs a commit with `/gitbills vouch <sha> --scout`; the Action counts the co-sign of a maintainer or a login
+`VOUCHED.td` lists. Under `allow` (gitbills.com's default, and what a section without the line means), that co-sign
+meets a vouch rule (`vouch: required`, `agents: vouched_only` or the Action's `require-vouch` input) as a maintainer
+vouch does. Under `maintainers_only` (`disabled`) it counts for nothing: a newcomer or an unlisted bot waits for a
+maintainer's `/gitbills vouch <sha>` or a `VOUCHED.td` listing, and the summary says AGENTS.md disables Scout co-signs.
+The `standing` output still reads `scout_vouched`, and a returning contributor, whom a vouch rule never holds, still
+passes. A Scout co-sign never lifts `agents: maintainers_only`.

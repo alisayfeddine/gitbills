@@ -135,13 +135,16 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(append_policy_block('# Rules'), '# Rules\n\n' + POLICY_BLOCK + '\n')
         with self.assertRaises(ValueError):
             append_policy_block(POLICY_BLOCK)
+        with self.assertRaises(ValueError) as e:
+            append_policy_block('# Rules\n\n### GitBills\n- Tests: required\n')
+        self.assertEqual(str(e.exception), 'AGENTS.md already has a policy section; edit it instead.')
         self.assertTrue(matches_protected('a/b/key.pem', '**/*.pem'))
         self.assertTrue(matches_protected('infra/main.tf', 'infra'))
         self.assertFalse(matches_protected('LICENSE.md', 'LICENSE'))
 
     def test_shared_policy_cases(self):
         """test/vectors/policy.json: the Node suite checks the same file."""
-        self.assertGreaterEqual(len(POLICY_CASES), 12)
+        self.assertGreaterEqual(len(POLICY_CASES), 18)
         self.assertEqual(len({c['name'] for c in POLICY_CASES}), len(POLICY_CASES))
         for c in POLICY_CASES:
             p = parse_policy('\n'.join(c['text']))
@@ -167,6 +170,24 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(parse_policy('## Pull requests from agents\n- %s: 500\n' % key)['rules']['max_lines_changed'], 500, key)
         self.assertIsNone(parse_policy('## Pull requests from agents\n- maxdifflines: 500\n')['rules']['max_lines_changed'])
 
+    def test_the_four_headings_gitbills_com_reads(self):
+        for h in ('## Pull requests from agents', '### Pull request from AI agents:', '## Agent pull requests',
+                  '### AI agent pull request ##', '## GitBills', '### gitbills policy:', '## GITBILLS POLICY ###', '##\tGitBills\t:\t#'):
+            p = parse_policy('# Rules\n%s\nagents: welcome\n' % h)
+            self.assertEqual([p['found'], p['heading_line'], p['rules']['agents']], [True, 2, 'allowed'], h)
+        for h in ('# GitBills', '#### GitBills', '##GitBills', '## Git Bills', '## GitBills policies', '## The GitBills policy',
+                  '## Agents pull requests', '## Pull requests from agent', '## GitBills: rules', '## gitbillspolicy'):
+            self.assertFalse(parse_policy('%s\nagents: welcome\n' % h)['found'], h)
+
+    def test_a_heading_line_with_long_runs_of_white_space_parses_in_linear_time(self):
+        run = ' \t' * 125000
+        started = time.perf_counter()
+        for h in ('## GitBills%sx' % run, '## Pull requests from agents%s:%s#%sx' % (run, run, run),
+                  '### gitbills%spolicy%s:x' % (run, run), '## AI agent pull requests%s##%s#x' % (run, run)):
+            self.assertFalse(parse_policy(h + '\nagents: welcome\n')['found'])
+        self.assertEqual(parse_policy('## GitBills%s:%s##%s\nagents: welcome\n' % (run, run, run))['rules']['agents'], 'allowed')
+        self.assertLess(time.perf_counter() - started, 2.0)
+
     def test_agents_maintainers_only_is_a_high_finding_offline(self):
         diff = parse_diff(file_diff('docs/x.md', ['More.']))
         findings = evaluate_policy(diff, parse_policy('## Pull requests from agents\nagents: maintainers_only\n')['rules'])
@@ -186,6 +207,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(len(p['unrecognized']), 6)
         self.assertEqual(set_rules(p['rules']), {})
         site = format_policy_terminal(parse_policy(SITE_BLOCK), 'AGENTS.md')
+        self.assertIn('\n  Section at line 1\n', site)
+        gitbills = format_policy_terminal(parse_policy('# Rules\n\n### GitBills\n- Tests: required\n'), 'AGENTS.md')
+        self.assertIn('\n  Section at line 3\n', gitbills)
         for line in ('- preflight: required', '- max_lines_changed: 800', '- agents: allowed_with_preflight',
                      '- max_open_prs_per_author: 2', '- commercial_vendor_prs: require_vouch', '- scout_vouches: allow'):
             self.assertIn(line, site)

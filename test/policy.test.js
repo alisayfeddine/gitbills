@@ -13,7 +13,7 @@ const SITE_BLOCK = ['## Pull requests from agents', '- agents: allowed_with_pref
   '- scout_vouches: allow'].join('\n');
 
 test('shared policy cases: each text reads exactly as test/vectors/policy.json says (the Python suite checks the same file)', () => {
-  assert.ok(CASES.length >= 12);
+  assert.ok(CASES.length >= 18);
   assert.equal(new Set(CASES.map(c => c.name)).size, CASES.length, 'case names are unique');
   for (const c of CASES) {
     const p = parsePolicy(c.text.join('\n'));
@@ -64,6 +64,29 @@ test('a long run of spaces in a policy line parses in linear time', () => {
   assert.equal(p.rules.tests, 'optional');
   assert.equal(p.rules.agents, 'allowed');
   assert.deepEqual(p.rules.protected_paths, ['c']);
+});
+
+test('the four headings gitbills.com reads open the section: level 2 or 3, any case, a closing colon or #s', () => {
+  for (const h of ['## Pull requests from agents', '### Pull request from AI agents:', '## Agent pull requests', '### AI agent pull request ##',
+    '## GitBills', '### gitbills policy:', '## GITBILLS POLICY ###', '##\tGitBills\t:\t#']) {
+    const p = parsePolicy(`# Rules\n${h}\nagents: welcome\n`);
+    assert.deepEqual([p.found, p.heading_line, p.rules.agents], [true, 2, 'allowed'], h);
+  }
+  for (const h of ['# GitBills', '#### GitBills', '##GitBills', '## Git Bills', '## GitBills policies', '## The GitBills policy',
+    '## Agents pull requests', '## Pull requests from agent', '## GitBills: rules', '## gitbillspolicy']) {
+    assert.equal(parsePolicy(`${h}\nagents: welcome\n`).found, false, h);
+  }
+});
+
+test('a heading line with long runs of spaces and tabs is matched in linear time', () => {
+  const run = ' \t'.repeat(125_000);
+  const started = performance.now();
+  for (const h of [`## GitBills${run}x`, `## Pull requests from agents${run}:${run}#${run}x`, `### gitbills${run}policy${run}:x`,
+    `## AI agent pull requests${run}##${run}#x`]) {
+    assert.equal(parsePolicy(`${h}\nagents: welcome\n`).found, false);
+  }
+  assert.equal(parsePolicy(`## GitBills${run}:${run}##${run}\nagents: welcome\n`).rules.agents, 'allowed');
+  assert.ok(performance.now() - started < 2000, `${Math.round(performance.now() - started)} ms`);
 });
 
 test('the policy block is six lines and reads back as its own rules', () => {
@@ -121,6 +144,8 @@ test('appendPolicyBlock adds the section once, with a blank line before it', () 
   assert.equal(appendPolicyBlock('# Rules'), `# Rules\n\n${POLICY_BLOCK}\n`);
   assert.equal(appendPolicyBlock('# Rules\n'), `# Rules\n\n${POLICY_BLOCK}\n`);
   assert.throws(() => appendPolicyBlock(POLICY_BLOCK), e => e.code === 'policy_exists');
+  assert.throws(() => appendPolicyBlock('# Rules\n\n### GitBills\n- Tests: required\n'),
+    e => e.code === 'policy_exists' && e.message === 'AGENTS.md already has a policy section; edit it instead.');
 });
 
 test('protected paths: folders, exact files, globs', () => {
@@ -136,6 +161,8 @@ test('protected paths: folders, exact files, globs', () => {
 
 test('terminal view lists rules and unread lines', () => {
   const text = formatPolicyTerminal(parsePolicy(`${POLICY_HEADING}\n- Tests: required\n- Hello: there\n`), 'AGENTS.md');
+  assert.match(text, /^  Section at line 1$/m);
+  assert.match(formatPolicyTerminal(parsePolicy('# Rules\n\n### GitBills\n- Tests: required\n'), 'AGENTS.md'), /^  Section at line 3$/m);
   assert.match(text, /- tests: required/);
   assert.match(text, /Not read: "Hello: there"/);
   assert.match(formatPolicyTerminal(parsePolicy(''), 'AGENTS.md (missing)'), /gitbills policy --init/);

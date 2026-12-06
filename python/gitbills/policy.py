@@ -1,5 +1,5 @@
-"""Executable AGENTS.md policy (src/policy.js): the `## Pull requests from agents` section, read as `- Key: value`
-bullets or plain `key: value` lines, in this tool's words or gitbills.com's (docs/agents-md.md)."""
+"""Executable AGENTS.md policy (src/policy.js): the policy section, read as `- Key: value` bullets or plain
+`key: value` lines, in this tool's words or gitbills.com's (docs/agents-md.md)."""
 from __future__ import annotations
 
 import re
@@ -27,7 +27,8 @@ POLICY_RULE_KEYS = ('preflight', 'max_files_changed', 'max_lines_changed', 'test
 
 _A = re.ASCII
 _I = re.IGNORECASE | re.ASCII
-_HEADING_RE = re.compile(r'^(#{2,3})[ \t]+pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents[ \t]*:?[ \t]*#*[ \t]*$', _I)
+_HEADING_RE = re.compile(r'^(#{2,3})[ \t]+(?:pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents|'
+                         r'(?:ai[ \t]+)?agent[ \t]+pull[ \t]+requests?|gitbills(?:[ \t]+policy)?)[ \t]*(?::[ \t]*)?(?:#+[ \t]*)?$', _I)
 _BULLET_RE = re.compile(r'^[ \t]*[-*+][ \t]+([^\n]+)$', _A)
 # A plain `key: value` line (4 spaces in is code).
 _DIRECTIVE_RE = re.compile(r"^ {0,3}[A-Za-z*`_][A-Za-z0-9_ `*'-]{0,60}:", _A)
@@ -413,7 +414,7 @@ def append_policy_block(existing) -> str:
     """AGENTS.md text with the policy block appended; raises ValueError when the section already exists."""
     text = existing or ''
     if parse_policy(text)['found']:
-        raise ValueError('AGENTS.md already has a "## Pull requests from agents" section; edit it instead.')
+        raise ValueError('AGENTS.md already has a policy section; edit it instead.')
     if not text:
         return POLICY_BLOCK + '\n'
     sep = '' if text.endswith('\n\n') else '\n' if text.endswith('\n') else '\n\n'
@@ -425,7 +426,7 @@ def format_policy_terminal(p, source) -> str:
     if not p['found']:
         lines.append('  No "%s" section: gitbills policy --init prints one, --init --write adds it.' % POLICY_HEADING)
         return '\n'.join(lines)
-    lines.append('  Section "%s" at line %d' % (POLICY_HEADING, p['heading_line']))
+    lines.append('  Section at line %d' % p['heading_line'])
     shown = False
     for k in POLICY_RULE_KEYS:
         v = p['rules'][k]

@@ -232,6 +232,56 @@ test('agents: maintainers_only holds all but maintainers, VOUCHED.td logins and 
   assert.match(bigOwner.output, /^verdict=review_recommended$/m);
 });
 
+test('scout_vouches: disabled (maintainers_only) leaves a Scout co-sign uncounted: only a maintainer vouch lifts a vouch rule', async () => {
+  const scouts = [{id: 4, user: {login: 'scout1', type: 'User'}, author_association: 'NONE', body: `/gitbills vouch ${HEAD} --scout`}];
+  const boss = {id: 2, user: {login: 'boss', type: 'User'}, author_association: 'OWNER', body: `/gitbills vouch ${HEAD}`};
+  const files = (...lines) => ({'AGENTS.md': [...lines, ''].join('\n'), '.github/VOUCHED.td': 'scout1\n'});
+  const waiting = /AGENTS\.md disables Scout co-signs \(`scout_vouches`\): waiting for a maintainer vouch\./;
+  // Either dialect's words, under gitbills.com's other headings.
+  for (const policy of [files('## GitBills', 'agents: vouch_required', 'scout_vouches: disabled'),
+    files('### GitBills policy', '- Vouch: required', '- Scout vouches: maintainers_only'),
+    files('## Agent pull requests', '- agents: vouched_only', '- **scout_vouches**: Disabled')]) {
+    const r = await go(fakeGithub({diff: CLEAN, files: policy, comments: scouts}));
+    assert.equal(r.code, 1, policy['AGENTS.md']);
+    assert.match(r.output, /^verdict=blocked_policy$/m);
+    assert.match(r.output, /^standing=scout_vouched$/m, 'the standing output still reports the co-sign');
+    assert.match(r.summary, /requires a maintainer vouch for first-time contributors/);
+    assert.match(r.summary, waiting);
+    assert.ok(r.summary.includes(`can fast-track it by commenting \`/gitbills vouch ${HEAD}\``), 'the maintainer gets the command');
+    assert.match(r.summary, /Scout co-signs for this commit: `scout1`/);
+  }
+  const input = await go(fakeGithub({diff: CLEAN, files: files('## Pull requests from agents', 'scout_vouches: disabled'), comments: scouts}),
+    {extraEnv: {GITBILLS_REQUIRE_VOUCH: 'true'}});
+  assert.equal(input.code, 1, 'the require-vouch input is a vouch rule too');
+  assert.match(input.summary, waiting);
+  const disabled = files('## GitBills', 'agents: vouch_required', 'scout_vouches: disabled');
+  const maintainer = await go(fakeGithub({diff: CLEAN, files: disabled, comments: [...scouts, boss]}));
+  assert.equal(maintainer.code, 0, maintainer.logs);
+  assert.match(maintainer.output, /^standing=vouched_commit$/m);
+  assert.ok(!maintainer.summary.includes('disables Scout co-signs'));
+  // allow (gitbills.com's default, and so no line at all) lets the co-sign count.
+  for (const policy of [files('## GitBills', 'agents: vouch_required', 'scout_vouches: allow'), files('## GitBills', 'agents: vouch_required')]) {
+    const r = await go(fakeGithub({diff: CLEAN, files: policy, comments: scouts}));
+    assert.equal(r.code, 0, r.logs);
+    assert.match(r.output, /^standing=scout_vouched$/m);
+    assert.ok(!r.summary.includes('disables Scout co-signs') && !r.summary.includes('Not vouched for yet'));
+  }
+  // Without the co-sign a returning contributor meets the vouch rule, so the co-sign that does not count cannot hold them.
+  const returning = await go(fakeGithub({diff: CLEAN, files: disabled, comments: scouts, assoc: 'CONTRIBUTOR'}));
+  assert.equal(returning.code, 0, returning.logs);
+  assert.match(returning.output, /^standing=scout_vouched$/m);
+  assert.match(returning.summary, /AGENTS\.md disables Scout co-signs \(`scout_vouches`\), so they do not count\./);
+  const bot = await go(fakeGithub({diff: CLEAN, files: disabled, comments: scouts, author: 'helper[bot]', assoc: 'NONE'}));
+  assert.equal(bot.code, 1);
+  assert.match(bot.summary, /bot accounts VOUCHED\.td does not list/);
+  assert.match(bot.summary, waiting);
+  const noRule = await go(fakeGithub({diff: CLEAN, files: files('### GitBills', 'scout_vouches: disabled'), comments: scouts}));
+  assert.equal(noRule.code, 0, 'no vouch rule, nothing to wait for');
+  assert.match(noRule.output, /^verdict=ready$/m);
+  assert.match(noRule.summary, /so they do not count/);
+  assert.match(noRule.summary, /Not vouched for yet/);
+});
+
 test('a base AGENTS.md or VOUCHED.td too large to read fails the run instead of being skipped', async () => {
   const big = `## Pull requests from agents\n- Tests: required\n${'x'.repeat(300_000)}\n`;
   await assert.rejects(go(fakeGithub({diff: CLEAN, files: {'AGENTS.md': big}})), e => e.code === 'base_file_too_large');

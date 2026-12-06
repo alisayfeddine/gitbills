@@ -13,7 +13,7 @@ Notes for coding agents working on gitbills.
   version; a release bumps them together with `package.json` and `pyproject.toml`.
 
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.1.1 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.1.2 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 40
 - Max lines changed: 1500
 - Tests: required for code changes

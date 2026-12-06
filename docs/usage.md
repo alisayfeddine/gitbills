@@ -3,9 +3,9 @@
 ## Install
 
 Every command runs a tagged release from GitHub, never a registry name (`gitbills` is not published on npm or PyPI yet):
-`npx --yes github:fitzss/gitbills#v0.1.1` and `uvx --from git+https://github.com/fitzss/gitbills@v0.1.1 gitbills` run it
-once; `npm install --global --ignore-scripts github:fitzss/gitbills#v0.1.1` or
-`pipx install git+https://github.com/fitzss/gitbills@v0.1.1` keep it installed.
+`npx --yes github:fitzss/gitbills#v0.1.2` and `uvx --from git+https://github.com/fitzss/gitbills@v0.1.2 gitbills` run it
+once; `npm install --global --ignore-scripts github:fitzss/gitbills#v0.1.2` or
+`pipx install git+https://github.com/fitzss/gitbills@v0.1.2` keep it installed.
 
 ## preflight
 
@@ -28,12 +28,12 @@ issue links, AI disclosure, `Dependencies: none`, vouches and who may open agent
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.1.1"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.1.2"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.1.1`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install "git+https://github.com/fitzss/gitbills@v0.1.1"`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.1.2`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install "git+https://github.com/fitzss/gitbills@v0.1.2"`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both. How git, files and the network are handled:
 [security.md](security.md).
