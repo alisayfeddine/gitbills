@@ -44,6 +44,20 @@ class FakeOpener:
         return self.route(req)
 
 
+def standing_opener(route, merged=7, closed=3, recent=2):
+    """GitHub's search (the three queries standing makes) in front of `route` (gitbills.com's passport, and the rest)."""
+    items = [{'repository_url': 'https://api.github.com/repos/Nodejs/Node'}, {'repository_url': 'https://api.github.com/repos/nodejs/node'},
+             {'repository_url': 'https://api.github.com/repos/python/cpython'}, {'repository_url': 'https://evil.example/repos/a b/c'}, {}, None, 'x']
+
+    def answer(req):
+        if '/search/issues?' not in req.full_url:
+            return route(req)
+        q = req.full_url
+        n = merged if 'is%3Amerged' in q else closed if 'is%3Aunmerged' in q else recent
+        return FakeResponse(200, {'total_count': n, 'incomplete_results': False, 'items': items if 'is%3Amerged' in q else []})
+    return FakeOpener(answer)
+
+
 def run(argv, cwd=None, env=None, stdin='', opener=None, run_impl=None):
     out, err = [], []
     base_env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', '')}
@@ -70,7 +84,7 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.1.2')
+        self.assertEqual(run(['--version'])[1], '0.2.0')
         code, out, _ = run([])
         self.assertEqual(code, 0)
         for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing'):
@@ -329,11 +343,62 @@ class CliTests(unittest.TestCase):
         self.assertIn('/gitbills vouch ' + SHA, out)
         self.assertIn('[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)', out)
         self.assertIn('https://github.com/octo/repo/pull/12/commits/' + SHA, out)
-        code, out, _ = run(['standing', 'octo-cat'], opener=opener)
-        self.assertEqual(code, 0)
+        code, out, err = run(['standing', 'octo-cat'], opener=standing_opener(route), env={'GITHUB_TOKEN': 't0k'})
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.split('\n')[:3], [
+            'GitBills standing: @octo-cat: proven_contributor',
+            '  GitHub: 7 pull request(s) merged and 3 closed unmerged outside their own repositories (merge rate 0.7), 2 opened in 7 days',
+            '  Merged into: nodejs/node (2), python/cpython (1)'])
         self.assertIn('Verified merge receipts: 2 (recent: a/b#1)', out)
         self.assertIn('Scout avals: 4 merged, 1 rejected as slop (recent: c/d#7 merged); vouch line 4', out)
         self.assertIn('Circuit breaker: clear (20% of 5 judged avals rejected as slop; trips above 22% once 3 are judged)', out)
+        searches = standing_opener(route)
+        code, out, _ = run(['standing', 'octo-cat', '--json'], opener=searches, env={'GITHUB_TOKEN': 't0k'})
+        s = json.loads(out)
+        self.assertEqual({k: v for k, v in s.items() if k != 'passport'}, {
+            'protocol': 'gitbills-standing/2', 'login': 'octo-cat', 'profile_url': 'https://gitbills.com/contributors/octo-cat',
+            'tier': 'proven_contributor', 'external_merged': 7, 'external_closed_unmerged': 3, 'external_merge_rate': 0.7,
+            'recent_7d_prs': 2, 'burst_warning': False, 'top_repos': [{'repo': 'nodejs/node', 'merged': 2}, {'repo': 'python/cpython', 'merged': 1}],
+            'incomplete_results': False})
+        self.assertEqual(s['passport']['merged_prs'], 2)
+        queries = [c for c in searches.calls if '/search/issues' in c[1]]  # sent from a thread pool: in any order
+        recent, closed, merged = sorted(c[1] for c in queries)
+        self.assertEqual(merged, 'https://api.github.com/search/issues?q=is%3Apr%20is%3Amerged%20author%3Aocto-cat%20-user%3Aocto-cat'
+                                 '&per_page=50&sort=created&order=desc')
+        self.assertEqual(closed, 'https://api.github.com/search/issues?q=is%3Apr%20is%3Aclosed%20is%3Aunmerged%20author%3Aocto-cat'
+                                 '%20-user%3Aocto-cat&per_page=1')
+        self.assertRegex(recent, r'^https://api\.github\.com/search/issues\?q=is%3Apr%20author%3Aocto-cat%20-user%3Aocto-cat%20created'
+                                 r'%3A%3E%3D\d{4}-\d\d-\d\dT\d\d%3A\d\d%3A\d\d%2B00%3A00&per_page=1$')
+        self.assertTrue(all(c[2].get('authorization') == 'Bearer t0k' for c in queries))
+        self.assertFalse(any('authorization' in c[2] for c in searches.calls if '/contributors/' in c[1]), 'the GitHub credential goes to GitHub only')
+        code, out, _ = run(['standing', 'octo-cat', '--markdown'], opener=standing_opener(route))
+        self.assertEqual(out, '**GitBills standing:** `octo-cat` is `proven_contributor`: 7 pull request(s) merged and 3 closed unmerged outside '
+                              'their own repositories (merge rate 0.7), 2 opened in 7 days.\nMerged into `nodejs/node` (2), `python/cpython` (1). '
+                              'From public GitHub data: [Contributor Passport](https://gitbills.com/contributors/octo-cat)')
+        self.assertEqual(run(['standing', 'octo-cat', '--json', '--markdown'], opener=standing_opener(route))[0], 2)
+        code, out, _ = run(['standing', 'octo-cat', '--markdown'], opener=standing_opener(lambda req: FakeResponse(404, {}), 1, 9, 30))
+        self.assertTrue(out.startswith('**GitBills standing:** `octo-cat` is `high_volume_low_merge` (**burst warning**): 1 pull request(s) merged'))
+        code, out, _ = run(['standing', 'octo-cat'], opener=standing_opener(lambda req: FakeResponse(404, {}), 0, 0, 0))
+        self.assertIn('GitBills standing: @octo-cat: newcomer\n  GitHub: 0 pull request(s) merged and 0 closed unmerged outside their own '
+                      'repositories (no merge rate yet)', out)
+        self.assertIn('gitbills.com passport: not available yet', out)
+        code, _, err = run(['standing', 'ghost'], opener=FakeOpener(lambda req: FakeResponse(422, {'message': 'Validation Failed'})))
+        self.assertEqual(code, 1)
+        self.assertIn('@ghost was not found on GitHub', err)
+        # The preflight receipt with the author's standing after it; the check itself sends nothing.
+        write(self.path('clean.diff'), file_diff('README.md', ['Hello.']))
+        args = ['preflight', '--diff', 'clean.diff', '--markdown', '--no-policy', '--repo', 'octo/repo', '--pr', '5']
+        plain = run(args, cwd=self.dir)[1]
+        code, out, err = run(args + ['--author', '@octo-cat'], cwd=self.dir, opener=standing_opener(route))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.split('\n')[:2], plain.split('\n'))
+        self.assertEqual(len(out.split('\n')), 4)
+        self.assertTrue(out.split('\n')[2].startswith('**GitBills standing:** `octo-cat` is `proven_contributor`'))
+        code, out, err = run(args + ['--author', 'octo-cat'], cwd=self.dir, opener=FakeOpener(lambda req: FakeResponse(403, {})))
+        self.assertEqual((code, out), (0, plain))
+        self.assertIn('note: no standing for @octo-cat: api.github.com refused the request (HTTP 403)', err)
+        self.assertEqual(run(['preflight', '--diff', 'clean.diff', '--author', 'octo-cat'], cwd=self.dir)[0], 2)
+        self.assertEqual(run(args + ['--author', 'bad_login'], cwd=self.dir)[0], 2)
         descriptor = FakeOpener(lambda req: FakeResponse(404, {}) if req.get_method() == 'POST'
                                 else FakeResponse(200, {'protocol': 'gitbills-triage/1', 'buckets': [{'id': 'ready_for_review'}]}))
         code, out, err = run(['triage', 'octo/repo'], opener=descriptor)
@@ -341,9 +406,12 @@ class CliTests(unittest.TestCase):
         self.assertIn('has no triage of octo/repo yet', err)
         self.assertEqual(run(['receipt', 'octo/repo#13'], opener=opener)[0], 1)
         page = FakeOpener(lambda req: FakeResponse(200, {'protocol': 'gitbills-triage/1', 'canonical_url': 'x'}))
+        code, out, err = run(['standing', 'octo-cat'], opener=standing_opener(lambda req: FakeResponse(200, {'protocol': 'gitbills-triage/1'})))
+        self.assertEqual(code, 0, err)
+        self.assertIn('gitbills.com passport: not available yet', out, 'another kind of answer is no passport, never blanks')
         code, _, err = run(['standing', 'octo-cat'], opener=page)
         self.assertEqual(code, 1)
-        self.assertIn('has no contributor standing for @octo-cat yet', err)
+        self.assertIn('GitHub search answered without a total_count', err)
         self.assertEqual(run(['receipt', 'octo/repo#1'], opener=page)[0], 1)
 
 

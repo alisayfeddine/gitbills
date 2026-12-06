@@ -9,4 +9,5 @@ export * from './vouch.js';
 export * from './remote.js';
 export * from './local.js';
 export * from './text.js';
+export * from './mcp.js';
 export {main} from './cli.js';

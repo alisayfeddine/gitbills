@@ -30,7 +30,7 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.1.2');
+  assert.equal((await run(['--version'])).out, '0.2.0');
   const help = await run([]);
   assert.equal(help.code, 0);
   for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing']) assert.match(help.out, new RegExp(`gitbills ${c}`));
@@ -422,6 +422,27 @@ test('triage: server buckets become the four-bucket cockpit with commit-pinned v
   assert.match(limited.err, /rate limited/);
 });
 
+// GitHub's search (the three queries standing makes) beside gitbills.com's passport, and any other fixed answers.
+function standingFetch(passport, more = {}, {merged = 7, closed = 3, recent = 2} = {}) {
+  const items = [{repository_url: 'https://api.github.com/repos/Nodejs/Node'}, {repository_url: 'https://api.github.com/repos/nodejs/node'},
+    {repository_url: 'https://api.github.com/repos/python/cpython'}, {repository_url: 'https://evil.example/repos/a b/c'}, {}, null, 'x'];
+  const f = async (url, opts) => {
+    const u = new URL(String(url));
+    if (Object.hasOwn(more, String(url))) return jsonResponse(200, more[String(url)]);
+    if (u.pathname === '/contributors/octo-cat') {
+      f.passportAuth = opts?.headers?.authorization;
+      return passport ? jsonResponse(200, passport) : jsonResponse(404, {});
+    }
+    if (u.host !== 'api.github.com' || u.pathname !== '/search/issues') return jsonResponse(404, {});
+    const q = u.searchParams.get('q');
+    f.searches.push({q, perPage: u.searchParams.get('per_page'), sort: u.searchParams.get('sort'), auth: opts?.headers?.authorization});
+    const n = q.includes('is:merged') ? merged : q.includes('is:unmerged') ? closed : recent;
+    return jsonResponse(200, {total_count: n, incomplete_results: false, items: q.includes('is:merged') ? items : []});
+  };
+  f.searches = [];
+  return f;
+}
+
 test('receipt and standing render checked fields only', async () => {
   const receipt = {verdict: 'awaiting_maintainer_vouch', verdict_label: 'Awaiting a maintainer vouch', state: 'open', merged: false,
     title: 'fix: thing', author: 'newbie', head_sha: SHA, security: {risk_grade: 'A', signal_count: 0}, layer1: {score: 0},
@@ -433,11 +454,7 @@ test('receipt and standing render checked fields only', async () => {
       active_scout_avals: 1, resolved_avals: 5, adverse_rate: 0.2},
     merge_receipts: [{kind: 'merge_receipt', repo: 'a/b', pr_number: 1}, {repo: 'bad repo', pr_number: 2}],
     scout_avals: [{kind: 'scout_aval', repo: 'c/d', pr_number: 7, status: 'merged'}, {repo: 'c/d', pr_number: 8, status: 'Not<OK>'}]};
-  const fetch = async url => {
-    if (String(url) === 'https://gitbills.com/octo/repo/pull/12?format=json') return jsonResponse(200, receipt);
-    if (String(url) === 'https://gitbills.com/contributors/octo-cat?format=json') return jsonResponse(200, passport);
-    return jsonResponse(404, {});
-  };
+  const fetch = standingFetch(passport, {'https://gitbills.com/octo/repo/pull/12?format=json': receipt});
   const t = await run(['receipt', 'https://github.com/Octo/Repo/pull/12'], {fetch});
   assert.equal(t.code, 0, t.err);
   assert.match(t.out, new RegExp(`Vouch \\(maintainers, after reading https://github\\.com/octo/repo/pull/12/commits/${SHA}\\): /gitbills vouch ${SHA}`));
@@ -447,29 +464,61 @@ test('receipt and standing render checked fields only', async () => {
   assert.equal(md.out, [`**GitBills receipt:** [octo/repo#12](https://gitbills.com/octo/repo/pull/12) \`awaiting_maintainer_vouch\` at commit \`${SHA.slice(0, 12)}\`, security grade \`A\`, slop 0/100`,
     '[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)'].join('\n'));
   assert.equal((await run(['receipt', 'octo/repo#13'], {fetch})).code, 1);
-  const s = await run(['standing', '@octo-cat'], {fetch});
+  const s = await run(['standing', '@octo-cat'], {fetch, env: {GITHUB_TOKEN: 't0k'}});
   assert.equal(s.code, 0, s.err);
+  assert.deepEqual(s.out.split('\n').slice(0, 3), ['GitBills standing: @octo-cat: proven_contributor',
+    '  GitHub: 7 pull request(s) merged and 3 closed unmerged outside their own repositories (merge rate 0.7), 2 opened in 7 days',
+    '  Merged into: nodejs/node (2), python/cpython (1)']);
   assert.match(s.out, /Verified merge receipts: 2 \(recent: a\/b#1\)/);
   assert.match(s.out, /Scout avals: 4 merged, 1 rejected as slop \(recent: c\/d#7 merged, c\/d#8\); vouch line 4/);
   assert.match(s.out, /Circuit breaker: clear \(20% of 5 judged avals rejected as slop; trips above 22% once 3 are judged\)/);
+  assert.match(s.out, /  Profile: https:\/\/gitbills\.com\/contributors\/octo-cat$/);
+  // Three searches outside the login's own repositories, the token sent to GitHub only.
+  const q = fetch.searches.map(x => x.q);
+  assert.deepEqual(q.slice(0, 2), ['is:pr is:merged author:octo-cat -user:octo-cat', 'is:pr is:closed is:unmerged author:octo-cat -user:octo-cat']);
+  assert.match(q[2], /^is:pr author:octo-cat -user:octo-cat created:>=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$/);
+  assert.deepEqual(fetch.searches.map(x => [x.perPage, x.sort, x.auth]), [['50', 'created', 'Bearer t0k'], ['1', null, 'Bearer t0k'], ['1', null, 'Bearer t0k']]);
+  assert.equal(fetch.passportAuth, undefined);
   const sj = JSON.parse((await run(['standing', 'octo-cat', '--json'], {fetch})).out);
-  assert.deepEqual(sj.circuit_breaker, {server: 'clear', local: 'clear', adverse_rate: 0.2, adverse_pct: 20, threshold_pct: 22, min_judged: 3});
-  assert.equal(sj.merged_prs, 2);
+  assert.deepEqual({...sj, passport: undefined}, {protocol: 'gitbills-standing/2', login: 'octo-cat', profile_url: 'https://gitbills.com/contributors/octo-cat',
+    tier: 'proven_contributor', external_merged: 7, external_closed_unmerged: 3, external_merge_rate: 0.7, recent_7d_prs: 2, burst_warning: false,
+    top_repos: [{repo: 'nodejs/node', merged: 2}, {repo: 'python/cpython', merged: 1}], incomplete_results: false, passport: undefined});
+  assert.deepEqual(sj.passport.circuit_breaker, {server: 'clear', local: 'clear', adverse_rate: 0.2, adverse_pct: 20, threshold_pct: 22, min_judged: 3});
+  assert.equal(sj.passport.merged_prs, 2);
+  const smd = await run(['standing', 'octo-cat', '--markdown'], {fetch});
+  assert.equal(smd.out, ['**GitBills standing:** `octo-cat` is `proven_contributor`: 7 pull request(s) merged and 3 closed unmerged outside their own '
+    + 'repositories (merge rate 0.7), 2 opened in 7 days.',
+  'Merged into `nodejs/node` (2), `python/cpython` (1). From public GitHub data: [Contributor Passport](https://gitbills.com/contributors/octo-cat)'].join('\n'));
+  assert.equal((await run(['standing', 'octo-cat', '--json', '--markdown'], {fetch})).code, 2);
+  // A burst: 15 or more opened in 7 days with a merge rate under 0.25 (or none resolved).
+  const burst = await run(['standing', 'octo-cat', '--markdown'], {fetch: standingFetch(null, {}, {merged: 1, closed: 9, recent: 30})});
+  assert.match(burst.out, /^\*\*GitBills standing:\*\* `octo-cat` is `high_volume_low_merge` \(\*\*burst warning\*\*\): 1 pull request\(s\) merged and 9 closed/);
+  const none = await run(['standing', 'octo-cat'], {fetch: standingFetch(null, {}, {merged: 0, closed: 0, recent: 0})});
+  assert.match(none.out, /^GitBills standing: @octo-cat: newcomer\n  GitHub: 0 pull request\(s\) merged and 0 closed unmerged outside their own repositories \(no merge rate yet\)/);
+  assert.match(none.out, /gitbills\.com passport: not available yet/);
   // The server's breaker wins; when the counts disagree, both are shown.
   const tripped = {...passport, circuit_breaker: {...passport.circuit_breaker, tripped: true}};
-  const both = await run(['standing', 'octo-cat'], {fetch: async () => jsonResponse(200, tripped)});
+  const both = await run(['standing', 'octo-cat'], {fetch: standingFetch(tripped)});
   assert.match(both.out, /Circuit breaker: tripped; the counts here say clear/);
-  const fresh = await run(['standing', 'octo-cat'], {fetch: async () => jsonResponse(200, {protocol: 'gitbills-standing/1', login: 'octo-cat', known: false,
+  const fresh = await run(['standing', 'octo-cat'], {fetch: standingFetch({protocol: 'gitbills-standing/1', login: 'octo-cat', known: false,
     vouch_line_capacity: 0, available_avals: 0, circuit_breaker: {tripped: false}, stats: {merged_prs: 0, scouted_merged_prs: 0, scouted_rejected_prs: 0},
     merge_receipts: [], scout_avals: []})});
-  assert.match(fresh.out, /@octo-cat \(no record yet: every count starts at 0\)/);
+  assert.match(fresh.out, /gitbills\.com passport \(no record yet: every count starts at 0\):/);
   assert.match(fresh.out, /; vouch line 0$/m);
   assert.equal((await run(['standing', 'bad_login'])).code, 2);
-  // An answer of another kind (the server's repository-page descriptor) is reported as not available, never as blanks.
+  // An answer of another kind (the server's repository-page descriptor) is no passport, never blanks; GitHub's failures fail.
   const page = async () => jsonResponse(200, {protocol: 'gitbills-triage/1', canonical_url: 'https://gitbills.com/contributors/x'});
-  const na = await run(['standing', 'octo-cat'], {fetch: page});
-  assert.equal(na.code, 1);
-  assert.match(na.err, /has no contributor standing for @octo-cat yet/);
+  const na = await run(['standing', 'octo-cat'], {fetch: standingFetch({protocol: 'gitbills-triage/1', canonical_url: 'x'})});
+  assert.equal(na.code, 0, na.err);
+  assert.match(na.out, /gitbills\.com passport: not available yet/);
+  const odd = await run(['standing', 'octo-cat'], {fetch: page});
+  assert.equal(odd.code, 1);
+  assert.match(odd.err, /GitHub search answered without a total_count/);
+  const missing = await run(['standing', 'ghost'], {fetch: async () => jsonResponse(422, {message: 'Validation Failed'})});
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /@ghost was not found on GitHub/);
+  const limited = await run(['standing', 'octo-cat'], {fetch: async () => jsonResponse(403, {message: 'API rate limit exceeded'})});
+  assert.match(limited.err, /rate limited/);
   assert.equal((await run(['receipt', 'octo/repo#1'], {fetch: page})).code, 1);
   assert.equal((await run(['triage', 'octo/repo'], {fetch: page})).code, 1);
   // The GET fallback answers with the repository page's descriptor: buckets as labels, no rows. That is no scan (no "0 open").
@@ -479,6 +528,32 @@ test('receipt and standing render checked fields only', async () => {
   assert.equal(d.code, 1);
   assert.match(d.err, /has no triage of octo\/repo yet/);
   assert.ok(!d.out.includes('0 open pull request'));
+});
+
+test('preflight --markdown --author adds two standing lines after the receipt; the check itself sends nothing', async () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'clean.diff'), fileDiff('README.md', ['Hello.']));
+  fs.writeFileSync(path.join(dir, 'bad.diff'), fileDiff('src/x.js', ['const v = eval(input);']));
+  const args = ['preflight', '--diff', 'clean.diff', '--markdown', '--no-policy', '--repo', 'octo/repo', '--pr', '5'];
+  const plain = await run(args, {cwd: dir});
+  const md = await run([...args, '--author', '@octo-cat'], {cwd: dir, fetch: standingFetch(null)});
+  assert.equal(md.code, 0, md.err);
+  const lines = md.out.split('\n');
+  assert.equal(lines.length, 4);
+  assert.equal(lines.slice(0, 2).join('\n'), plain.out, 'the receipt is the same');
+  assert.match(lines[2], /^\*\*GitBills standing:\*\* `octo-cat` is `proven_contributor`: 7 pull request\(s\) merged/);
+  assert.match(lines[3], /\[Contributor Passport\]\(https:\/\/gitbills\.com\/contributors\/octo-cat\)$/);
+  const blocked = await run(['preflight', '--diff', 'bad.diff', '--markdown', '--no-policy', '--author', 'octo-cat'], {cwd: dir, fetch: standingFetch(null)});
+  assert.equal(blocked.code, 1, 'the exit code is the preflight\'s');
+  assert.equal(blocked.out.split('\n').length, 4);
+  // A lookup that fails leaves the receipt as it is, with a note; --author goes with --markdown only.
+  const down = await run([...args, '--author', 'octo-cat'], {cwd: dir});
+  assert.equal(down.code, 0);
+  assert.equal(down.out, plain.out);
+  assert.match(down.err, /note: no standing for @octo-cat: Could not reach api\.github\.com/);
+  assert.equal((await run(['preflight', '--diff', 'clean.diff', '--author', 'octo-cat'], {cwd: dir})).code, 2);
+  assert.equal((await run(['preflight', '--diff', 'clean.diff', '--json', '--author', 'octo-cat'], {cwd: dir})).code, 2);
+  assert.equal((await run([...args, '--author', 'bad_login'], {cwd: dir})).code, 2);
 });
 
 test('GITBILLS_ORIGIN redirects the online commands only to a clean origin', async () => {

@@ -30,9 +30,9 @@ export function mdCode(value, max = 120) {
   return `\`${s || '?'}\``;
 }
 
-/** JSON with two-space indent and every non-ASCII character escaped (what Python's json.dumps writes). */
-export function asciiJson(value) {
-  return JSON.stringify(value, null, 2).replace(/[\u0080-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+/** JSON (two-space indent; 0: compact) with DEL and every non-ASCII character escaped, as Python's json.dumps writes it. */
+export function asciiJson(value, indent = 2) {
+  return JSON.stringify(value, null, indent).replace(/[\x7f-\uffff]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 export const sha256Hex = data => createHash('sha256').update(typeof data === 'string' ? Buffer.from(data, 'utf8') : data).digest('hex');

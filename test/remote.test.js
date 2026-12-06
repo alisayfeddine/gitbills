@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin, VERSION} from '../src/index.js';
+import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin, standingTier, VERSION}
+  from '../src/index.js';
 
 function serve(handler) {
   return new Promise(resolve => {
@@ -72,6 +73,20 @@ test('the Scout circuit breaker is gitbills.com\'s: tripped above 22% rejected a
   assert.equal(s.scout.judged, 40);
   assert.equal(s.merged_prs, 1, 'a count the server garbles falls back to the receipts listed');
   assert.deepEqual(s.circuit_breaker, {server: 'tripped', local: 'tripped', adverse_rate: 0.25, adverse_pct: 25, threshold_pct: 22, min_judged: 3});
+});
+
+// [merged, closed unmerged, opened in 7 days, tier, merge rate, burst warning]; python/tests/test_repo.py holds the same table.
+const TIERS = [[0, 0, 0, 'newcomer', null, false], [1, 0, 0, 'emerging_contributor', 1, false], [5, 2, 0, 'proven_contributor', 0.7143, false],
+  [5, 3, 0, 'emerging_contributor', 0.625, false], [7, 3, 0, 'proven_contributor', 0.7, false], [4, 0, 0, 'emerging_contributor', 1, false],
+  [0, 5, 0, 'high_volume_low_merge', 0, false], [0, 4, 0, 'newcomer', 0, false], [0, 0, 15, 'high_volume_low_merge', null, true],
+  [0, 0, 14, 'newcomer', null, false], [1, 9, 20, 'high_volume_low_merge', 0.1, true], [10, 0, 20, 'proven_contributor', 1, false],
+  [1, 3, 15, 'emerging_contributor', 0.25, false], [1, 4, 15, 'high_volume_low_merge', 0.2, true], [1, 31, 0, 'high_volume_low_merge', 0.0313, false],
+  [1, 2, 0, 'emerging_contributor', 0.3333, false], [2, 1, 0, 'emerging_contributor', 0.6667, false], [1, 15, 0, 'high_volume_low_merge', 0.0625, false]];
+
+test('standing tiers: the first that holds, from the counts; the merge rate rounds half up to 4 places', () => {
+  for (const [m, c, w, tier, rate, burst] of TIERS) {
+    assert.deepEqual(standingTier(m, c, w), {tier, external_merge_rate: rate, burst_warning: burst}, `${m} merged, ${c} closed, ${w} in 7 days`);
+  }
 });
 
 test('origins and API bases: https or loopback http only, no paths for origins', () => {

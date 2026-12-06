@@ -7,8 +7,9 @@ import {evaluatePreflight, formatPreflightTerminal, renderAgentRule, cleanOrigin
 import {parsePolicy, formatPolicyTerminal, appendPolicyBlock, POLICY_BLOCK, POLICY_PROTOCOL} from './policy.js';
 import {cleanRepo, cleanLogin, cleanSha, parsePrRef, vouchCommand} from './vouch.js';
 import {VERSION} from './version.js';
-import {cleanApiBase, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
-  fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal} from './remote.js';
+import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
+  fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal, formatStandingMarkdown} from './remote.js';
+import {serveMcp} from './mcp.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
@@ -18,15 +19,17 @@ const USAGE = `gitbills ${VERSION}: PR security X-Ray, AGENTS.md policy, queue t
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
                      [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
-                     [--markdown | --json | --claude-rule]
+                     [--markdown [--author LOGIN] | --json | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
-  gitbills standing LOGIN [--json]
+  gitbills standing LOGIN [--json | --markdown]
+  gitbills mcp
 
 preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
-(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set).
+(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set). mcp serves them
+as Model Context Protocol tools.
 Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
 Run gitbills <command> --help for one command.`;
 
@@ -40,6 +43,7 @@ const HELP = {
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
+  --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.`,
   policy: `Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
 Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's (from GitHub, with
@@ -51,8 +55,9 @@ Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbil
 A pull request's commit-pinned GitBills receipt and badge Markdown.`,
   vouch: `Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
-  standing: `Usage: gitbills standing LOGIN [--json]
-Verified merge receipts, Scout avals, vouch line and circuit breaker (trips above 22% slop once 3 avals are judged).`,
+  standing: `Usage: gitbills standing LOGIN [--json | --markdown]
+Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.`,
+  mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
 const USAGE_CODES = new Set(['usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field',
@@ -105,13 +110,14 @@ function readInput(src, ctx, max, what) {
 
 async function cmdPreflight(args, ctx) {
   const {opts, pos} = parseArgs(args, {
-    values: ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd'],
+    values: ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd', '--author'],
     bools: ['--json', '--markdown', '--claude-rule', '--no-policy']});
   if (opts['--help']) { ctx.out(HELP.preflight); return 0; }
   if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
   for (const group of [['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']]) {
     exclusive(opts, group);
   }
+  const author = opts['--author'] === undefined ? null : opts['--markdown'] ? cleanLogin(opts['--author']) : usage('--author needs --markdown');
   const workDir = path.resolve(ctx.cwd, opts['--cwd'] ?? '.');
   if (!isDir(workDir)) usage('--cwd is not a folder');
   const root = findRepoRoot(workDir);
@@ -156,7 +162,13 @@ async function cmdPreflight(args, ctx) {
   const report = evaluatePreflight({diff, title: opts['--title'] ?? '', body, repo, prNumber, policy, policySource, policyPath,
     knownAiConfigRoots: roots, origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), allowEmpty: true});
   if (opts['--json']) ctx.out(asciiJson(report));
-  else if (opts['--markdown']) ctx.out(report.markdown_receipt);
+  else if (opts['--markdown']) {
+    const s = author && await fetchStanding(author, remoteOpts(ctx)).catch(e => {
+      if (!(e instanceof GitBillsError)) throw e;
+      ctx.err(`gitbills preflight: note: no standing for @${author}: ${e.message}`);
+    });
+    ctx.out(s ? `${report.markdown_receipt}\n${formatStandingMarkdown(s)}` : report.markdown_receipt);
+  }
   else ctx.out(`${formatPreflightTerminal(report)}\n  Diff: ${label}`);
   if (note) ctx.err(`gitbills preflight: note: ${note}`);
   return report.exit_code;
@@ -207,8 +219,7 @@ async function cmdPolicy(args, ctx) {
   const t = policyTarget(pos[0] ?? null, ctx);
   let text, source, server;
   if (t.kind === 'remote') {
-    const r = await fetchRemotePolicy(t.repo, {origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN),
-      githubApi: cleanApiBase(ctx.env.GITBILLS_GITHUB_API), token: ctx.env.GITHUB_TOKEN || ctx.env.GH_TOKEN || null, fetchImpl: ctx.fetchImpl});
+    const r = await fetchRemotePolicy(t.repo, remoteOpts(ctx));
     text = r.text ?? '';
     source = r.text === null ? `${r.source} (no AGENTS.md)` : r.source;
     server = r.server;
@@ -225,8 +236,7 @@ async function cmdPolicy(args, ctx) {
   return p.found ? 0 : 1;
 }
 
-const remoteOpts = ctx => ({origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), githubApi: cleanApiBase(ctx.env.GITBILLS_GITHUB_API),
-  token: ctx.env.GITHUB_TOKEN || ctx.env.GH_TOKEN || null, fetchImpl: ctx.fetchImpl});
+const remoteOpts = ctx => remoteOptions(ctx.env, ctx.fetchImpl);
 
 async function cmdTriage(args, ctx) {
   const {opts, pos} = parseArgs(args, {values: ['--limit'], bools: ['--json', '--markdown']});
@@ -297,15 +307,24 @@ async function cmdVouch(args, ctx) {
 }
 
 async function cmdStanding(args, ctx) {
-  const {opts, pos} = parseArgs(args, {bools: ['--json']});
+  const {opts, pos} = parseArgs(args, {bools: ['--json', '--markdown']});
   if (opts['--help']) { ctx.out(HELP.standing); return 0; }
+  exclusive(opts, ['--json', '--markdown']);
   if (pos.length !== 1) usage('name one GitHub login: gitbills standing LOGIN');
   const s = await fetchStanding(cleanLogin(pos[0]), remoteOpts(ctx));
-  ctx.out(opts['--json'] ? asciiJson(s) : formatStandingTerminal(s));
+  ctx.out(opts['--json'] ? asciiJson(s) : opts['--markdown'] ? formatStandingMarkdown(s) : formatStandingTerminal(s));
   return 0;
 }
 
-const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding};
+async function cmdMcp(args, ctx) {
+  const {opts, pos} = parseArgs(args, {});
+  if (opts['--help']) { ctx.out(HELP.mcp); return 0; }
+  if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+  return serveMcp({input: ctx.stdin, output: ctx.stdout, env: ctx.env, fetchImpl: ctx.fetchImpl});
+}
+
+const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
+  mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {
@@ -316,6 +335,8 @@ export async function main(argv, io = {}) {
     fetchImpl: io.fetch ?? globalThis.fetch,
     readStdin: io.readStdin ?? readStdinBounded,
     run: io.run ?? defaultRun,
+    stdin: io.stdin ?? process.stdin,
+    stdout: io.stdout ?? process.stdout,
   };
   const [cmd, ...rest] = argv;
   if (cmd === undefined || cmd === '--help' || cmd === '-h' || cmd === 'help') { ctx.out(USAGE); return 0; }

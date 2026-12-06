@@ -10,10 +10,10 @@ Notes for coding agents working on gitbills.
 - Tests: `node --test test/` and `python -B -m unittest discover -s python/tests`.
 
 - The release pins (`src/version.js`, `python/gitbills/version.py`, the hook's `PIN`, `install.sh`'s default) name one
-  version; a release bumps them together with `package.json` and `pyproject.toml`.
+  version; a release bumps them together with `package.json`, `pyproject.toml` and `server.json` (the MCP Registry entry).
 
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.1.2 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.2.0 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 40
 - Max lines changed: 1500
 - Tests: required for code changes

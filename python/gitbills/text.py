@@ -76,8 +76,9 @@ def md_code(value, max_len: int = 120) -> str:
     return '`%s`' % (s or '?')
 
 
-def ascii_json(value) -> str:
-    return json.dumps(value, indent=2, ensure_ascii=True)
+def ascii_json(value, indent: int = 2) -> str:
+    """JSON (two-space indent; 0: compact) with every non-ASCII character escaped (src/text.js asciiJson)."""
+    return json.dumps(value, indent=indent or None, separators=None if indent else (',', ':'), ensure_ascii=True)
 
 
 def sha256_hex(data) -> str:

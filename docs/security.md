@@ -1,11 +1,17 @@
 # Security model
 
 - **Offline by default.** `preflight`, local `policy`, `policy --init` and `vouch` without `--post` make no network
-  request. `triage`, `receipt`, `standing` and `policy OWNER/REPO` read gitbills.com and the GitHub API only.
-- **Installed from a pinned tag.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md rule,
-  the receipt, the hook, the devcontainer feature) runs `github:fitzss/gitbills#v0.1.2` or
-  `git+https://github.com/fitzss/gitbills@v0.1.2`, never an unpinned registry name. Releases are built and tested in a
-  job without an OIDC token, from hash-pinned build tools, and published as those exact files with `--ignore-scripts`.
+  request. `triage`, `receipt`, `standing` and `policy OWNER/REPO` read gitbills.com and the GitHub API only
+  (`standing`: three public searches and the passport). `preflight --author` adds that standing lookup and nothing else.
+- **The MCP server is read-only.** `gitbills mcp` answers on standard input and output only, with read-only tools:
+  `gitbills_preflight` runs offline exactly as `preflight` does (an absolute `cwd`, the same hardened git) and the
+  others make the requests their commands make. Arguments are checked and unknown ones refused, a message is capped at
+  8 MiB (an oversized line or body is answered with an error and skipped), and nothing it reads becomes an instruction.
+- **Installed from a pinned release.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md
+  rule, the receipt, the hook, the devcontainer feature, `server.json`) runs PyPI's `gitbills==0.2.0` (published by this
+  project), `github:fitzss/gitbills#v0.2.0` or `git+https://github.com/fitzss/gitbills@v0.2.0`, never an unpinned
+  registry name. Releases are built and tested in a job without an OIDC token, from hash-pinned build tools, and
+  published as those exact files with `--ignore-scripts`.
 - **No code from the checkout runs.** git is taken from an absolute `PATH` entry outside the checkout (never a planted
   `./git` or `node_modules/.bin/git`, which npx puts first) and run in the checkout's top folder without a shell, with
   `core.fsmonitor` off, hooks pointed at the null device, no index refresh, `GIT_NO_LAZY_FETCH=1` and

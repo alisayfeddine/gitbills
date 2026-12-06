@@ -13,10 +13,11 @@ from .diff import MAX_DIFF_BYTES
 from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_executable, find_repo_root, read_policy_file,
                     read_stdin_bounded, repo_path, safe_read_file)
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
+from .mcp import serve_mcp
 from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
-from .remote import (clean_api_base, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
-                     fill_head_shas, format_receipt_markdown, format_receipt_terminal, format_server_policy,
-                     format_standing_terminal, format_triage_markdown, format_triage_terminal)
+from .remote import (fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, format_receipt_markdown,
+                     format_receipt_terminal, format_server_policy, format_standing_markdown, format_standing_terminal,
+                     format_triage_markdown, format_triage_terminal, remote_options)
 from .text import GitBillsError, ascii_json, decode_utf8, display_text
 from .version import VERSION
 from .vouch import clean_login, clean_repo, clean_sha, parse_pr_ref, vouch_command
@@ -26,15 +27,17 @@ USAGE = '''gitbills %s: PR security X-Ray, AGENTS.md policy, queue triage and st
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
                      [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
-                     [--markdown | --json | --claude-rule]
+                     [--markdown [--author LOGIN] | --json | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
-  gitbills standing LOGIN [--json]
+  gitbills standing LOGIN [--json | --markdown]
+  gitbills mcp
 
 preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
-(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set).
+(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set). mcp serves them
+as Model Context Protocol tools.
 Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
 Run gitbills <command> --help for one command.''' % VERSION
 
@@ -48,6 +51,7 @@ HELP = {
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
+  --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.""" % MAX_DIFF_BYTES,
     'policy': """Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
 Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's (from GitHub, with
@@ -59,8 +63,9 @@ Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbil
 A pull request's commit-pinned GitBills receipt and badge Markdown.""",
     'vouch': """Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.""",
-    'standing': """Usage: gitbills standing LOGIN [--json]
-Verified merge receipts, Scout avals, vouch line and circuit breaker (trips above 22% slop once 3 avals are judged).""",
+    'standing': """Usage: gitbills standing LOGIN [--json | --markdown]
+Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.""",
+    'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
 _USAGE_CODES = {'usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field', 'invalid_diff',
@@ -129,8 +134,8 @@ def _read_input(src, ctx, max_bytes, what):
 
 
 def _cmd_preflight(args, ctx):
-    opts, pos = _parse_args(args, ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd'],
-                            ['--json', '--markdown', '--claude-rule', '--no-policy'])
+    opts, pos = _parse_args(args, ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd',
+                                   '--author'], ['--json', '--markdown', '--claude-rule', '--no-policy'])
     if opts.get('--help'):
         ctx['out'](HELP['preflight'])
         return 0
@@ -138,6 +143,8 @@ def _cmd_preflight(args, ctx):
         _usage('unexpected argument %s' % display_text(pos[0], 60))
     for group in (['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']):
         _exclusive(opts, group)
+    author = (None if '--author' not in opts else clean_login(opts['--author']) if opts.get('--markdown')
+              else _usage('--author needs --markdown'))
     work = os.path.abspath(os.path.join(ctx['cwd'], opts.get('--cwd', '.')))
     if not os.path.isdir(work):
         _usage('--cwd is not a folder')
@@ -189,7 +196,13 @@ def _cmd_preflight(args, ctx):
     if opts.get('--json'):
         ctx['out'](ascii_json(report))
     elif opts.get('--markdown'):
-        ctx['out'](report['markdown_receipt'])
+        s = None
+        if author:
+            try:
+                s = _standing(author, ctx)
+            except GitBillsError as e:
+                ctx['err']('gitbills preflight: note: no standing for @%s: %s' % (author, e.message))
+        ctx['out']('%s\n%s' % (report['markdown_receipt'], format_standing_markdown(s)) if s else report['markdown_receipt'])
     else:
         ctx['out']('%s\n  Diff: %s' % (format_preflight_terminal(report), label))
     if note:
@@ -211,9 +224,12 @@ def _policy_target(target, ctx):
 
 
 def _remote_opts(ctx):
-    env = ctx['env']
-    return {'origin': clean_origin(env.get('GITBILLS_ORIGIN')), 'github_api': clean_api_base(env.get('GITBILLS_GITHUB_API')),
-            'token': env.get('GITHUB_TOKEN') or env.get('GH_TOKEN') or None}
+    return remote_options(ctx['env'])
+
+
+def _standing(login, ctx):
+    o = _remote_opts(ctx)
+    return fetch_standing(login, o['origin'], ctx['opener'], o['github_api'], o['token'])
 
 
 def _cmd_policy(args, ctx):
@@ -362,19 +378,30 @@ def _cmd_vouch(args, ctx):
 
 
 def _cmd_standing(args, ctx):
-    opts, pos = _parse_args(args, (), ['--json'])
+    opts, pos = _parse_args(args, (), ['--json', '--markdown'])
     if opts.get('--help'):
         ctx['out'](HELP['standing'])
         return 0
+    _exclusive(opts, ['--json', '--markdown'])
     if len(pos) != 1:
         _usage('name one GitHub login: gitbills standing LOGIN')
-    s = fetch_standing(clean_login(pos[0]), _remote_opts(ctx)['origin'], ctx['opener'])
-    ctx['out'](ascii_json(s) if opts.get('--json') else format_standing_terminal(s))
+    s = _standing(clean_login(pos[0]), ctx)
+    ctx['out'](ascii_json(s) if opts.get('--json') else format_standing_markdown(s) if opts.get('--markdown') else format_standing_terminal(s))
     return 0
 
 
+def _cmd_mcp(args, ctx):
+    opts, pos = _parse_args(args)
+    if opts.get('--help'):
+        ctx['out'](HELP['mcp'])
+        return 0
+    if pos:
+        _usage('unexpected argument %s' % display_text(pos[0], 60))
+    return serve_mcp(ctx['stdin'], ctx['stdout'], ctx['env'], ctx['opener'])
+
+
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
-             'vouch': _cmd_vouch, 'standing': _cmd_standing}
+             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):
@@ -384,7 +411,7 @@ def _print_to(stream):
     return write
 
 
-def main(argv=None, out=None, err=None, env=None, cwd=None, read_stdin=None, run=None, opener=None) -> int:
+def main(argv=None, out=None, err=None, env=None, cwd=None, read_stdin=None, run=None, opener=None, stdin=None, stdout=None) -> int:
     if out is None or err is None:
         for stream in (sys.stdout, sys.stderr):
             try:
@@ -393,7 +420,8 @@ def main(argv=None, out=None, err=None, env=None, cwd=None, read_stdin=None, run
                 pass
     ctx = {'out': out or _print_to(sys.stdout), 'err': err or _print_to(sys.stderr),
            'env': dict(os.environ) if env is None else env, 'cwd': cwd or os.getcwd(),
-           'read_stdin': read_stdin or read_stdin_bounded, 'run': run or _default_run, 'opener': opener}
+           'read_stdin': read_stdin or read_stdin_bounded, 'run': run or _default_run, 'opener': opener,
+           'stdin': stdin or sys.stdin.buffer, 'stdout': stdout or sys.stdout.buffer}
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('--help', '-h', 'help'):
         ctx['out'](USAGE)

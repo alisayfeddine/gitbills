@@ -5,7 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {execFileSync} from 'node:child_process';
 import {ROOT} from './helpers.js';
-import {evaluatePreflight, VERSION, RULES, NPX_COMMAND, UVX_COMMAND} from '../src/index.js';
+import {evaluatePreflight, VERSION, RULES, NPX_COMMAND, UVX_COMMAND, MCP_TOOLS, asciiJson} from '../src/index.js';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build']);
 function allFiles(dir = ROOT, out = []) {
@@ -63,12 +63,14 @@ test('pyproject.toml: same name and version, no dependencies, console script, pa
   assert.match(read(path.join(ROOT, 'python/gitbills/version.py')), new RegExp(`^VERSION = '${VERSION}'$`, 'm'));
   assert.match(read(path.join(ROOT, 'src/version.js')), new RegExp(`^export const VERSION = '${VERSION}';$`, 'm'));
   assert.equal(NPX_COMMAND, `npx --yes github:fitzss/gitbills#v${VERSION}`);
-  assert.equal(UVX_COMMAND, `uvx --from git+https://github.com/fitzss/gitbills@v${VERSION} gitbills`);
+  assert.equal(UVX_COMMAND, `uvx --from gitbills==${VERSION} gitbills`);
 });
 
-test('nothing installs gitbills by an unpinned name: every command names the GitHub tag of this release', () => {
+test('nothing installs gitbills by an unpinned name: every command names this release (on PyPI, or its GitHub tag)', () => {
   const bad = [];
-  const unpinnedRegistry = /\b(?:npm\s+(?:i|install)\b[^\n`]*?\s|pipx?\s+install\s+|uvx\s+|npx\s+(?:--yes\s+)?)gitbills(?![\w@#\/.-])|\bimport\(\s*['"]gitbills['"]\s*\)|install `gitbills` from ClawHub/;
+  // PyPI's gitbills is this project's, so `gitbills==X.Y.Z` is a pin; npm's name is not, so npm installs take the tag.
+  const unpinnedRegistry = /\b(?:npm\s+(?:i|install)\b[^\n`]*?\s|pipx?\s+install\s+|uvx\s+|npx\s+(?:--yes\s+)?)gitbills(?![\w@#\/.=-])|\bimport\(\s*['"]gitbills['"]\s*\)|install `gitbills` from ClawHub|\bnpm\s+(?:i|install)\b[^\n`]*\sgitbills==/;
+  const stalePypi = new RegExp(`gitbills==(?!${VERSION.replace(/\./g, '\\.')}\\b|\\$\\{VERSION\\}|%s|X\\.Y\\.Z\\b)`);
   // A spec is pinned to a release tag (literally, or from VERSION in the version modules), or to install.sh's $REF; the
   // package.json repository URL names no release and installs nothing.
   const pinnedSpec = /github:fitzss\/gitbills(?!#v(?:\d+\.\d+\.\d+\b|\$\{VERSION\}|%s)|#\$REF\b)|git\+https:\/\/github\.com\/fitzss\/gitbills(?!@v(?:\d+\.\d+\.\d+\b|\$\{VERSION\}|%s)|@\$REF\b|\.git")/;
@@ -76,7 +78,7 @@ test('nothing installs gitbills by an unpinned name: every command names the Git
     const r = rel(f);
     if (r.startsWith('test/') || r.startsWith('python/tests/')) continue;
     read(f).split('\n').forEach((line, i) => {
-      if (unpinnedRegistry.test(line) || pinnedSpec.test(line)) bad.push(`${r}:${i + 1}: ${line.trim().slice(0, 120)}`);
+      if (unpinnedRegistry.test(line) || pinnedSpec.test(line) || stalePypi.test(line)) bad.push(`${r}:${i + 1}: ${line.trim().slice(0, 120)}`);
     });
   }
   assert.deepEqual(bad, []);
@@ -104,6 +106,22 @@ test('the release builds without an OIDC token and publishes only the tested fil
     assert.ok(!/actions\/checkout@|pip install|npm (?:ci|install)|python -m build/.test(body), `${name} checks out and builds nothing`);
   }
   assert.match(npm, /npm publish npm\/gitbills-\*\.tgz --provenance --access public --ignore-scripts/);
+  // The MCP Registry: server.json checked against the tag in verify, published from its artifact after PyPI, with a pinned,
+  // checksummed and Sigstore-verified mcp-publisher, once PyPI serves the README's ownership marker.
+  assert.match(verify, /require\('\.\/server\.json'\)\.version/);
+  assert.match(verify, /require\('\.\/server\.json'\)\.packages\[0\]\.version/);
+  assert.match(verify, /name: mcp-server\n\s+path: server\.json/);
+  const mcp = job('mcp-registry');
+  assert.match(mcp, /needs: \[verify, pypi\]/);
+  assert.match(mcp, /if: vars\.GITBILLS_PUBLISH_PYPI == 'true'/);
+  assert.match(mcp, /id-token: write/);
+  assert.match(mcp, /MCP_PUBLISHER_VERSION: v1\.8\.4\n/);
+  assert.match(mcp, /MCP_PUBLISHER_SHA256: 5dc2fd415369c73551259f31cd33e2aacc9e0d1021e7f08fef1492d93b781628\b/);
+  assert.match(mcp, /sha256sum -c -/);
+  assert.match(mcp, /cosign verify-blob --bundle/);
+  assert.match(mcp, /https:\/\/pypi\.org\/pypi\/gitbills\/\$v\/json/);
+  assert.match(mcp, /\.\/mcp-publisher validate\n\s+\.\/mcp-publisher login github-oidc\n\s+\.\/mcp-publisher publish/);
+  assert.ok(!/actions\/checkout@|pip install|npm (?:ci|install)|python -m build/.test(mcp), 'mcp-registry checks out and builds nothing');
   const reqs = read(path.join(ROOT, '.github/release-build-requirements.txt')).split('\n').filter(l => l && !l.startsWith('#'));
   assert.equal(reqs.length, 4);
   for (const l of reqs) assert.match(l, /^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$/);
@@ -111,6 +129,30 @@ test('the release builds without an OIDC token and publishes only the tested fil
   for (const p of ['.github/', 'action.yml', 'action/', 'bin/', 'package.json', 'pyproject.toml', 'devcontainer-features/', 'integrations/']) {
     assert.ok(policy.includes(p), `AGENTS.md protects ${p}`);
   }
+});
+
+test('server.json lists this release in the MCP Registry, and the README PyPI shows names the server', () => {
+  const s = JSON.parse(fs.readFileSync(path.join(ROOT, 'server.json'), 'utf8'));
+  assert.equal(s.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
+  assert.equal(s.name, 'io.github.fitzss/gitbills');
+  assert.equal(s.title, 'GitBills');
+  assert.ok(s.description.length >= 1 && s.description.length <= 100, 'the schema allows 1 to 100 characters');
+  assert.equal(s.version, VERSION);
+  assert.deepEqual(s.repository, {url: 'https://github.com/fitzss/gitbills', source: 'github'});
+  assert.deepEqual(s.packages, [{registryType: 'pypi', registryBaseUrl: 'https://pypi.org', identifier: 'gitbills', version: VERSION,
+    runtimeHint: 'uvx', transport: {type: 'stdio'}, packageArguments: [{type: 'positional', value: 'mcp'}]}]);
+  assert.match(read(path.join(ROOT, 'pyproject.toml')), /^readme = "README\.md"$/m, 'PyPI shows the README');
+  const readme = read(path.join(ROOT, 'README.md'));
+  assert.ok(readme.split('\n').slice(0, 5).includes(`<!-- mcp-name: ${s.name} -->`), 'the ownership marker near the top');
+});
+
+test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pythonCmd() && 'python is not installed'}, () => {
+  const code = 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.mcp import MCP_TOOLS; from gitbills.text import ascii_json; print(ascii_json(MCP_TOOLS, 0))';
+  const out = execFileSync(pythonCmd(), ['-B', '-c', code, path.join(ROOT, 'python')], {encoding: 'utf8'});
+  assert.equal(out.trim(), asciiJson(MCP_TOOLS, 0));
+  assert.deepEqual(MCP_TOOLS.map(t => [t.name, t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.openWorldHint]),
+    [['gitbills_preflight', true, false, false], ['gitbills_policy', true, false, true], ['gitbills_triage', true, false, true],
+      ['gitbills_standing', true, false, true]]);
 });
 
 test('the skill: SKILL.md at the root and in skills/gitbills are identical, with the agreed frontmatter', () => {

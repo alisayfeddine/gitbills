@@ -13,12 +13,14 @@ import math
 import re
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlsplit
+from datetime import datetime, timezone
+from urllib.parse import quote, urlsplit
 
-from .preflight import DEFAULT_ORIGIN
+from .preflight import DEFAULT_ORIGIN, clean_origin
 from .text import GitBillsError, decode_utf8, display_text, fail, js_num, md_code
 from .version import VERSION
 from .vouch import clean_login, clean_repo, vouch_command
@@ -641,36 +643,130 @@ def normalize_standing(j, login, origin) -> dict:
     }
 
 
-def fetch_standing(login, origin=DEFAULT_ORIGIN, opener=None) -> dict:
+# The CLI's view: pull requests on GitHub outside the login's own repositories, beside the passport.
+STANDING_VIEW = 'gitbills-standing/2'
+
+
+def standing_tier(merged, closed_unmerged, recent_7d) -> dict:
+    """Merge rate (half up, 4 places; None with none resolved), burst warning and tier from the counts (the first tier that
+    holds: proven_contributor, high_volume_low_merge, emerging_contributor, newcomer)."""
+    resolved = merged + closed_unmerged
+    bp = (merged * 20_000 + resolved) // (resolved * 2) if resolved else None  # basis points, rounded half up
+    burst = recent_7d >= 15 and (bp is None or bp < 2500)
+    tier = ('proven_contributor' if merged >= 5 and bp >= 7000 and not burst
+            else 'high_volume_low_merge' if burst or (resolved >= 5 and bp < 2500)
+            else 'emerging_contributor' if merged >= 1 else 'newcomer')
+    rate = None if bp is None else bp // 10_000 if bp % 10_000 == 0 else bp / 10_000  # 1, not 1.0, as JavaScript prints it
+    return {'tier': tier, 'external_merge_rate': rate, 'burst_warning': burst}
+
+
+def fetch_standing(login, origin=DEFAULT_ORIGIN, opener=None, github_api=DEFAULT_GITHUB_API, token=None, now=None) -> dict:
+    """GitHub's public search (`now`, in seconds, ends the 7-day window) and the gitbills.com passport (None when it has
+    none), as the gitbills-standing/2 view (src/remote.js fetchStanding)."""
     who = clean_login(login)
-    r = request_json('%s/contributors/%s?format=json' % (origin, who), timeout_s=30, opener=opener)
-    if r['status'] != 200 or not _is_obj(r['json']):
-        _http_fail(502 if r['status'] == 200 else r['status'], urlsplit(origin).netloc, '@%s' % who)
-    # Only a passport: the same path once answered with the repository page's descriptor, which is no standing.
-    if r['json'].get('protocol') != STANDING_PROTOCOL or not _is_obj(r['json'].get('stats')):
-        fail('not_available', 'gitbills.com has no contributor standing for @%s yet.' % who)
-    return normalize_standing(r['json'], who, origin)
+    ext = 'author:%s -user:%s' % (who, who)
+    since = datetime.fromtimestamp((time.time() if now is None else now) - 604_800, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')
+
+    def search(q, n=1):
+        url = '%s/search/issues?q=%s&per_page=%d%s' % (github_api, quote('is:pr ' + q, safe=''), n, '&sort=created&order=desc' if n > 1 else '')
+        r = request_json(url, headers=_github_headers(token), max_bytes=4_194_304, opener=opener)
+        if r['status'] == 422:
+            fail('not_found', '@%s was not found on GitHub.' % who)
+        if r['status'] != 200:
+            _http_fail(r['status'], urlsplit(url).netloc, 'the pull request search')
+        if not _is_obj(r['json']) or _count(r['json'].get('total_count')) is None:
+            fail('invalid_response', 'GitHub search answered without a total_count.')
+        return r['json']
+
+    def passport():
+        # Only a passport counts: the same path once answered with the repository page's descriptor, which is no standing.
+        try:
+            r = request_json('%s/contributors/%s?format=json' % (origin, who), timeout_s=30, opener=opener)
+        except GitBillsError:
+            return None
+        j = r['json']
+        if r['status'] == 200 and _is_obj(j) and j.get('protocol') == STANDING_PROTOCOL and _is_obj(j.get('stats')):
+            return normalize_standing(j, who, origin)
+        return None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(search, 'is:merged ' + ext, 50), pool.submit(search, 'is:closed is:unmerged ' + ext),
+                pool.submit(search, '%s created:>=%s+00:00' % (ext, since)), pool.submit(passport)]
+        m, c, w, card = [job.result() for job in jobs]  # the first failure in this order, as in Node
+    tally = {}
+    for it in (m['items'] if isinstance(m.get('items'), list) else [])[:50]:
+        u = it.get('repository_url') if _is_obj(it) else None
+        try:
+            repo = clean_repo(u.split('/repos/')[-1] if isinstance(u, str) else '')
+        except GitBillsError:
+            continue
+        tally[repo] = tally.get(repo, 0) + 1
+    t = standing_tier(m['total_count'], c['total_count'], w['total_count'])
+    return {
+        'protocol': STANDING_VIEW,
+        'login': who,
+        'profile_url': '%s/contributors/%s' % (origin, who),
+        'tier': t['tier'],
+        'external_merged': m['total_count'],
+        'external_closed_unmerged': c['total_count'],
+        'external_merge_rate': t['external_merge_rate'],
+        'recent_7d_prs': w['total_count'],
+        'burst_warning': t['burst_warning'],
+        'top_repos': [{'repo': r, 'merged': n} for r, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))[:5]],
+        'incomplete_results': any(j.get('incomplete_results') is True for j in (m, c, w)),
+        'passport': card,
+    }
+
+
+def _counts(s):
+    rate = 'no merge rate yet' if s['external_merge_rate'] is None else 'merge rate %s' % s['external_merge_rate']
+    return '%d pull request(s) merged and %d closed unmerged outside their own repositories (%s), %d opened in 7 days' % (
+        s['external_merged'], s['external_closed_unmerged'], rate, s['recent_7d_prs'])
 
 
 def format_standing_terminal(s) -> str:
-    def n(v):
-        return '?' if v is None else str(v)
+    lines = ['GitBills standing: @%s: %s' % (s['login'], s['tier']), '  GitHub: %s' % _counts(s)]
+    if s['top_repos']:
+        lines.append('  Merged into: %s' % ', '.join('%s (%d)' % (r['repo'], r['merged']) for r in s['top_repos']))
+    if s['burst_warning']:
+        lines.append('  Burst warning: 15 or more in 7 days at a merge rate under 0.25')
+    p = s['passport']
+    if not p:
+        lines.append('  gitbills.com passport: not available yet')
+    else:
+        def n(v):
+            return '?' if v is None else str(v)
 
-    def recent(lst):
-        return ' (recent: %s)' % ', '.join(lst) if lst else ''
+        def recent(lst):
+            return ' (recent: %s)' % ', '.join(lst) if lst else ''
 
-    cb, sc = s['circuit_breaker'], s['scout']
-    shown = cb['server'] or ('clear' if cb['local'] == 'warming_up' else cb['local'])
-    differs = cb['server'] is not None and cb['local'] != 'unknown' and (cb['server'] == 'tripped') != (cb['local'] == 'tripped')
-    pct = ('adverse rate unknown' if cb['adverse_pct'] is None
-           else '%s%% of %s judged avals rejected as slop' % (js_num(cb['adverse_pct']), n(sc['judged'])))
-    return '\n'.join([
-        'GitBills standing: @%s%s' % (s['login'], ' (no record yet: every count starts at 0)' if s['known'] is False else ''),
-        '  Verified merge receipts: %d%s' % (s['merged_prs'], recent(s['recent_receipts'])),
-        '  Scout avals: %s merged, %s rejected as slop%s; vouch line %s' % (n(sc['merged']), n(sc['rejected']), recent(s['recent_avals']),
-                                                                         n(s['vouch_line_capacity'])),
-        '  Circuit breaker: %s%s%s (%s; trips above %d%% once %d are judged)' % (
-            shown, ' (from the counts)' if cb['server'] is None else '', '; the counts here say %s' % cb['local'] if differs else '',
-            pct, cb['threshold_pct'], cb['min_judged']),
-        '  Profile: %s' % s['profile_url'],
-    ])
+        cb, sc = p['circuit_breaker'], p['scout']
+        shown = cb['server'] or ('clear' if cb['local'] == 'warming_up' else cb['local'])
+        differs = cb['server'] is not None and cb['local'] != 'unknown' and (cb['server'] == 'tripped') != (cb['local'] == 'tripped')
+        pct = ('adverse rate unknown' if cb['adverse_pct'] is None
+               else '%s%% of %s judged avals rejected as slop' % (js_num(cb['adverse_pct']), n(sc['judged'])))
+        lines += [
+            '  gitbills.com passport%s:' % (' (no record yet: every count starts at 0)' if p['known'] is False else ''),
+            '  Verified merge receipts: %d%s' % (p['merged_prs'], recent(p['recent_receipts'])),
+            '  Scout avals: %s merged, %s rejected as slop%s; vouch line %s' % (n(sc['merged']), n(sc['rejected']), recent(p['recent_avals']),
+                                                                             n(p['vouch_line_capacity'])),
+            '  Circuit breaker: %s%s%s (%s; trips above %d%% once %d are judged)' % (
+                shown, ' (from the counts)' if cb['server'] is None else '', '; the counts here say %s' % cb['local'] if differs else '',
+                pct, cb['threshold_pct'], cb['min_judged']),
+        ]
+    lines.append('  Profile: %s' % s['profile_url'])
+    return '\n'.join(lines)
+
+
+def format_standing_markdown(s) -> str:
+    """Two Markdown lines for a pull request description (src/remote.js formatStandingMarkdown)."""
+    top = ', '.join('`%s` (%d)' % (r['repo'], r['merged']) for r in s['top_repos'])
+    return '**GitBills standing:** `%s` is `%s`%s: %s.\n%sFrom public GitHub data: [Contributor Passport](%s)' % (
+        s['login'], s['tier'], ' (**burst warning**)' if s['burst_warning'] else '', _counts(s),
+        'Merged into %s. ' % top if top else '', s['profile_url'])
+
+
+def remote_options(env) -> dict:
+    """The online options from GITBILLS_ORIGIN, GITBILLS_GITHUB_API and GITHUB_TOKEN or GH_TOKEN (src/remote.js)."""
+    return {'origin': clean_origin(env.get('GITBILLS_ORIGIN')), 'github_api': clean_api_base(env.get('GITBILLS_GITHUB_API')),
+            'token': env.get('GITHUB_TOKEN') or env.get('GH_TOKEN') or None}

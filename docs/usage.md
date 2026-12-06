@@ -2,10 +2,11 @@
 
 ## Install
 
-Every command runs a tagged release from GitHub, never a registry name (`gitbills` is not published on npm or PyPI yet):
-`npx --yes github:fitzss/gitbills#v0.1.2` and `uvx --from git+https://github.com/fitzss/gitbills@v0.1.2 gitbills` run it
-once; `npm install --global --ignore-scripts github:fitzss/gitbills#v0.1.2` or
-`pipx install git+https://github.com/fitzss/gitbills@v0.1.2` keep it installed.
+Every command names one release. Python takes it from PyPI, where this project publishes `gitbills`:
+`uvx --from gitbills==0.2.0 gitbills` runs it once and `pipx install gitbills==0.2.0` keeps it installed. The npm name
+is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.2.0`
+runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.2.0` keeps it. Never install
+`gitbills` from npm by name.
 
 ## preflight
 
@@ -22,18 +23,41 @@ repository's [AGENTS.md policy](agents-md.md): file and line caps, tests, protec
 issue links, AI disclosure, `Dependencies: none`, vouches and who may open agent pull requests. A change that edits
 `AGENTS.md` or `VOUCHED.td` under a policy is flagged.
 
+## standing
+
+`gitbills standing LOGIN` asks GitHub's public search (three requests: set `GITHUB_TOKEN` for more than 10 a minute)
+about the pull requests LOGIN opened outside its own repositories (`-user:LOGIN`: merges into repositories the account
+owns never count, while organizations it belongs to still do): merged (`external_merged`), closed unmerged
+(`external_closed_unmerged`), `external_merge_rate` (merged over both, half up to 4 places; `null` with neither) and
+`recent_7d_prs` (opened in the last 7 days). `burst_warning` is true at 15 or more in 7 days with a merge rate under
+0.25, or none resolved. The tier is the first that holds (so 1 merged and many closed is still `emerging_contributor`
+unless a burst says otherwise):
+
+| Tier | When |
+|---|---|
+| `proven_contributor` | 5 or more merged, at a merge rate of 0.7 or more |
+| `emerging_contributor` | 1 or more merged, and no burst warning |
+| `high_volume_low_merge` | a burst warning, or 5 or more resolved at a merge rate under 0.25 |
+| `newcomer` | anything else |
+
+`top_repos` counts the 50 most recent merged pull requests by repository. gitbills.com's passport (merge receipts,
+Scout avals, circuit breaker) sits beside it as `passport`, or `null` while gitbills.com has none. `--json` prints this
+`gitbills-standing/2` view; `--markdown` prints two lines for a pull request description that link the Contributor
+Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --author LOGIN` adds them to the receipt.
+
 ## For agents, editors and containers
 
 - [SKILL.md](../SKILL.md): `hermes skills install fitzss/gitbills`.
+- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage and standing as tools.
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.1.2"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.2.0"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.1.2`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install "git+https://github.com/fitzss/gitbills@v0.1.2"`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.2.0`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.2.0`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both. How git, files and the network are handled:
 [security.md](security.md).

@@ -34,7 +34,9 @@ export function vouchCommand(sha: string, scout?: boolean): string;
 export function parsePrRef(ref: string): {repo: string; number: number};
 export function fetchTriage(repo: string, options?: {origin?: string; limit?: number}): Promise<Record<string, unknown>>;
 export function fetchReceipt(repo: string, number: number, options?: {origin?: string}): Promise<Record<string, unknown>>;
-export function fetchStanding(login: string, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchStanding(login: string, options?: {origin?: string; githubApi?: string; token?: string | null}):
+  Promise<Record<string, unknown>>;
 export function fetchRemotePolicy(repo: string, options?: {origin?: string; githubApi?: string; token?: string | null}):
   Promise<{repo: string; source: string; text: string | null; server: Record<string, unknown> | null}>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
+export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

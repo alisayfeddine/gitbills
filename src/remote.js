@@ -1,6 +1,6 @@
 // Online commands: bounded requests (no redirects, timeouts, byte caps) and views of checked fields only.
 import {cleanLogin, cleanRepo, vouchCommand} from './vouch.js';
-import {DEFAULT_ORIGIN} from './preflight.js';
+import {DEFAULT_ORIGIN, cleanOrigin} from './preflight.js';
 import {VERSION} from './version.js';
 import {decodeUtf8, displayText, mdCode, fail, GitBillsError} from './text.js';
 
@@ -370,7 +370,7 @@ export function formatReceiptMarkdown(r) {
     ...badgeMarkdown(r)].join('\n');
 }
 
-// standing LOGIN: gitbills.com's gitbills-standing/1 passport (counts of commit-pinned records, never a score).
+// standing LOGIN: GitHub's counts, and gitbills.com's gitbills-standing/1 passport (counts of commit-pinned records).
 export const STANDING_PROTOCOL = 'gitbills-standing/1';
 // gitbills.com's breaker: 3 or more judged avals and over 22% rejected as slop (rejected * 10,000 > judged * 2,200).
 export const BREAKER = Object.freeze({threshold_pct: 22, min_judged: 3});
@@ -417,27 +417,81 @@ export function normalizeStanding(json, login, origin) {
   };
 }
 
-export async function fetchStanding(login, {origin = DEFAULT_ORIGIN, fetchImpl} = {}) {
-  const who = cleanLogin(login);
-  const r = await requestJson(`${origin}/contributors/${who}?format=json`, {fetchImpl, timeoutMs: 30_000});
-  if (r.status !== 200 || !isObj(r.json)) httpFail(r.status === 200 ? 502 : r.status, new URL(origin).host, `@${who}`);
-  // Only a passport: the same path once answered with the repository page's descriptor, which is no standing.
-  if (r.json.protocol !== STANDING_PROTOCOL || !isObj(r.json.stats)) fail('not_available', `gitbills.com has no contributor standing for @${who} yet.`);
-  return normalizeStanding(r.json, who, origin);
+// The CLI's view: pull requests on GitHub outside the login's own repositories, beside the passport.
+export const STANDING_VIEW = 'gitbills-standing/2';
+/** Merge rate (half up, 4 places; null with none resolved), burst warning and tier from the counts. */
+export function standingTier(merged, closedUnmerged, recent7d) {
+  const resolved = merged + closedUnmerged;
+  const bp = resolved ? Math.floor((merged * 20_000 + resolved) / (resolved * 2)) : null;
+  const burst = recent7d >= 15 && (bp === null || bp < 2500);
+  return {tier: merged >= 5 && bp >= 7000 && !burst ? 'proven_contributor'
+    : burst || (resolved >= 5 && bp < 2500) ? 'high_volume_low_merge'
+    : merged >= 1 ? 'emerging_contributor' : 'newcomer',
+  external_merge_rate: bp === null ? null : bp / 10_000, burst_warning: burst};
 }
 
-export function formatStandingTerminal(s) {
-  const n = v => (v === null ? '?' : String(v));
-  const cb = s.circuit_breaker, sc = s.scout;
-  const shown = cb.server ?? (cb.local === 'warming_up' ? 'clear' : cb.local);
-  const differs = cb.server !== null && cb.local !== 'unknown' && (cb.server === 'tripped') !== (cb.local === 'tripped');
-  const recent = list => (list.length ? ` (recent: ${list.join(', ')})` : '');
-  return [
-    `GitBills standing: @${s.login}${s.known === false ? ' (no record yet: every count starts at 0)' : ''}`,
-    `  Verified merge receipts: ${s.merged_prs}${recent(s.recent_receipts)}`,
-    `  Scout avals: ${n(sc.merged)} merged, ${n(sc.rejected)} rejected as slop${recent(s.recent_avals)}; vouch line ${n(s.vouch_line_capacity)}`,
-    `  Circuit breaker: ${shown}${cb.server === null ? ' (from the counts)' : ''}${differs ? `; the counts here say ${cb.local}` : ''} (`
-      + `${cb.adverse_pct === null ? 'adverse rate unknown' : `${cb.adverse_pct}% of ${n(sc.judged)} judged avals rejected as slop`}; trips above ${cb.threshold_pct}% once ${cb.min_judged} are judged)`,
-    `  Profile: ${s.profile_url}`,
-  ].join('\n');
+/** GitHub's search (`now`, in ms, ends the 7-day window) and the passport (null when there is none). */
+export async function fetchStanding(login, {origin = DEFAULT_ORIGIN, githubApi = DEFAULT_GITHUB_API, token = null, fetchImpl,
+  now = Date.now()} = {}) {
+  const who = cleanLogin(login), ext = `author:${who} -user:${who}`;
+  const search = async (q, n = 1) => {
+    const url = `${githubApi}/search/issues?q=${encodeURIComponent(`is:pr ${q}`)}&per_page=${n}${n > 1 ? '&sort=created&order=desc' : ''}`;
+    const r = await requestJson(url, {fetchImpl, headers: githubHeaders(token), maxBytes: 4_194_304});
+    if (r.status === 422) fail('not_found', `@${who} was not found on GitHub.`);
+    if (r.status !== 200) httpFail(r.status, new URL(url).host, 'the pull request search');
+    if (!isObj(r.json) || count(r.json.total_count) === null) fail('invalid_response', 'GitHub search answered without a total_count.');
+    return r.json;
+  };
+  // Only a passport counts: the same path once answered with the repository page's descriptor, which is no standing.
+  const passport = requestJson(`${origin}/contributors/${who}?format=json`, {fetchImpl, timeoutMs: 30_000}).then(r => (r.status === 200
+    && isObj(r.json) && r.json.protocol === STANDING_PROTOCOL && isObj(r.json.stats) ? normalizeStanding(r.json, who, origin) : null), () => null);
+  const [m, c, w] = (await Promise.allSettled([search(`is:merged ${ext}`, 50), search(`is:closed is:unmerged ${ext}`),
+    search(`${ext} created:>=${new Date(now - 604_800_000).toISOString().slice(0, 19)}+00:00`)]))
+    .map(r => { if (r.status === 'rejected') throw r.reason; return r.value; });
+  const tally = new Map();
+  for (const it of (Array.isArray(m.items) ? m.items : []).slice(0, 50)) {
+    const u = isObj(it) ? it.repository_url : null;
+    try { const r = cleanRepo(typeof u === 'string' ? u.split('/repos/').pop() : ''); tally.set(r, (tally.get(r) ?? 0) + 1); } catch { /* none */ }
+  }
+  const t = standingTier(m.total_count, c.total_count, w.total_count);
+  return {protocol: STANDING_VIEW, login: who, profile_url: `${origin}/contributors/${who}`, tier: t.tier,
+    external_merged: m.total_count, external_closed_unmerged: c.total_count, external_merge_rate: t.external_merge_rate,
+    recent_7d_prs: w.total_count, burst_warning: t.burst_warning,
+    top_repos: [...tally].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 5).map(([repo, n]) => ({repo, merged: n})),
+    incomplete_results: [m, c, w].some(j => j.incomplete_results === true), passport: await passport};
 }
+
+const counts = s => `${s.external_merged} pull request(s) merged and ${s.external_closed_unmerged} closed unmerged outside their own `
+  + `repositories (${s.external_merge_rate === null ? 'no merge rate yet' : `merge rate ${s.external_merge_rate}`}), ${s.recent_7d_prs} opened in 7 days`;
+export function formatStandingTerminal(s) {
+  const lines = [`GitBills standing: @${s.login}: ${s.tier}`, `  GitHub: ${counts(s)}`];
+  if (s.top_repos.length) lines.push(`  Merged into: ${s.top_repos.map(r => `${r.repo} (${r.merged})`).join(', ')}`);
+  if (s.burst_warning) lines.push('  Burst warning: 15 or more in 7 days at a merge rate under 0.25');
+  const p = s.passport;
+  if (!p) lines.push('  gitbills.com passport: not available yet');
+  else {
+    const n = v => (v === null ? '?' : String(v));
+    const cb = p.circuit_breaker, sc = p.scout;
+    const shown = cb.server ?? (cb.local === 'warming_up' ? 'clear' : cb.local);
+    const differs = cb.server !== null && cb.local !== 'unknown' && (cb.server === 'tripped') !== (cb.local === 'tripped');
+    const recent = list => (list.length ? ` (recent: ${list.join(', ')})` : '');
+    lines.push(`  gitbills.com passport${p.known === false ? ' (no record yet: every count starts at 0)' : ''}:`,
+      `  Verified merge receipts: ${p.merged_prs}${recent(p.recent_receipts)}`,
+      `  Scout avals: ${n(sc.merged)} merged, ${n(sc.rejected)} rejected as slop${recent(p.recent_avals)}; vouch line ${n(p.vouch_line_capacity)}`,
+      `  Circuit breaker: ${shown}${cb.server === null ? ' (from the counts)' : ''}${differs ? `; the counts here say ${cb.local}` : ''} (`
+        + `${cb.adverse_pct === null ? 'adverse rate unknown' : `${cb.adverse_pct}% of ${n(sc.judged)} judged avals rejected as slop`}; trips above ${cb.threshold_pct}% once ${cb.min_judged} are judged)`);
+  }
+  lines.push(`  Profile: ${s.profile_url}`);
+  return lines.join('\n');
+}
+
+/** Two Markdown lines for a pull request description. */
+export function formatStandingMarkdown(s) {
+  const top = s.top_repos.map(r => `\`${r.repo}\` (${r.merged})`).join(', ');
+  return `**GitBills standing:** \`${s.login}\` is \`${s.tier}\`${s.burst_warning ? ' (**burst warning**)' : ''}: ${counts(s)}.\n`
+    + `${top ? `Merged into ${top}. ` : ''}From public GitHub data: [Contributor Passport](${s.profile_url})`;
+}
+
+/** The online options from GITBILLS_ORIGIN, GITBILLS_GITHUB_API and GITHUB_TOKEN or GH_TOKEN. */
+export const remoteOptions = (env, fetchImpl) => ({origin: cleanOrigin(env.GITBILLS_ORIGIN), githubApi: cleanApiBase(env.GITBILLS_GITHUB_API),
+  token: env.GITHUB_TOKEN || env.GH_TOKEN || null, fetchImpl});

@@ -76,3 +76,4 @@ jobs:
           /tmp/venv/bin/pip install dist/*.whl
           /tmp/venv/bin/gitbills --version
           /tmp/venv/bin/gitbills policy --init
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | /tmp/venv/bin/gitbills mcp | grep -q '"gitbills_standing"'

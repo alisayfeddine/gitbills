@@ -6,7 +6,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from vectors import ROOT
-from gitbills import NPX_COMMAND, VERSION, normalize_receipt, normalize_standing, normalize_triage
+from gitbills import NPX_COMMAND, VERSION, normalize_receipt, normalize_standing, normalize_triage, standing_tier
 from gitbills.remote import breaker_health, normalize_server_policy, request_json
 from gitbills.text import GitBillsError
 
@@ -143,6 +143,20 @@ class RemoteTests(unittest.TestCase):
                                 'stats': {'scouted_merged_prs': 30, 'scouted_rejected_prs': 10, 'adverse_rate': 0.25}}, 'x', 'https://gitbills.com')
         self.assertEqual(s['circuit_breaker'], {'server': 'tripped', 'local': 'tripped', 'adverse_rate': 0.25, 'adverse_pct': 25,
                                                 'threshold_pct': 22, 'min_judged': 3})
+
+    def test_standing_tiers_match_node(self):
+        # [merged, closed unmerged, opened in 7 days, tier, merge rate, burst warning]: test/remote.test.js holds the same table.
+        tiers = [(0, 0, 0, 'newcomer', None, False), (1, 0, 0, 'emerging_contributor', 1, False), (5, 2, 0, 'proven_contributor', 0.7143, False),
+                 (5, 3, 0, 'emerging_contributor', 0.625, False), (7, 3, 0, 'proven_contributor', 0.7, False), (4, 0, 0, 'emerging_contributor', 1, False),
+                 (0, 5, 0, 'high_volume_low_merge', 0, False), (0, 4, 0, 'newcomer', 0, False), (0, 0, 15, 'high_volume_low_merge', None, True),
+                 (0, 0, 14, 'newcomer', None, False), (1, 9, 20, 'high_volume_low_merge', 0.1, True), (10, 0, 20, 'proven_contributor', 1, False),
+                 (1, 3, 15, 'emerging_contributor', 0.25, False), (1, 4, 15, 'high_volume_low_merge', 0.2, True),
+                 (1, 31, 0, 'high_volume_low_merge', 0.0313, False), (1, 2, 0, 'emerging_contributor', 0.3333, False),
+                 (2, 1, 0, 'emerging_contributor', 0.6667, False), (1, 15, 0, 'high_volume_low_merge', 0.0625, False)]
+        for m, c, w, tier, rate, burst in tiers:
+            got = standing_tier(m, c, w)
+            self.assertEqual(got, {'tier': tier, 'external_merge_rate': rate, 'burst_warning': burst}, (m, c, w))
+            self.assertEqual(json.dumps(got['external_merge_rate']), json.dumps(rate), 'printed as JavaScript prints it (1, not 1.0)')
 
     def test_a_trailing_newline_never_passes_a_check(self):
         sha = 'a' * 40
