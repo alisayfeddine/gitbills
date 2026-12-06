@@ -1,0 +1,20 @@
+{
+  "id": "gitbills",
+  "version": "0.1.0",
+  "name": "GitBills",
+  "description": "Installs the gitbills CLI: offline PR security X-Ray, AGENTS.md policy preflight, queue triage and contributor standing.",
+  "documentationURL": "https://github.com/fitzss/gitbills#devcontainers-and-codespaces",
+  "licenseURL": "https://github.com/fitzss/gitbills/blob/main/LICENSE",
+  "keywords": ["github", "pull-requests", "security", "agents-md"],
+  "options": {
+    "version": {
+      "type": "string",
+      "default": "latest",
+      "description": "gitbills version: latest, a release such as 0.1.0, or a git tag such as v0.1.0"
+    }
+  },
+  "installsAfter": [
+    "ghcr.io/devcontainers/features/node",
+    "ghcr.io/devcontainers/features/python"
+  ]
+}

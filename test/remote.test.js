@@ -1,0 +1,82 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin} from '../src/index.js';
+
+function serve(handler) {
+  return new Promise(resolve => {
+    const server = http.createServer(handler);
+    server.listen(0, '127.0.0.1', () => resolve({server, base: `http://127.0.0.1:${server.address().port}`}));
+  });
+}
+
+test('requestJson refuses redirects, caps the answer and times out', async () => {
+  const {server, base} = await serve((req, res) => {
+    if (req.url === '/redirect') { res.writeHead(302, {location: 'https://evil.example/'}); res.end(); return; }
+    if (req.url === '/big') { res.writeHead(200); res.end('x'.repeat(5000)); return; }
+    if (req.url === '/slow') { setTimeout(() => { res.writeHead(200); res.end('{}'); }, 1500); return; }
+    res.writeHead(200, {'content-type': 'application/json'});
+    res.end(JSON.stringify({ok: true, ua: req.headers['user-agent']}));
+  });
+  try {
+    const ok = await requestJson(`${base}/ok`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.json.ok, true);
+    assert.match(ok.json.ua, /^gitbills-cli\/0\.1\.0$/);
+    await assert.rejects(requestJson(`${base}/redirect`), e => e.code === 'network_error' && /redirects are refused/.test(e.message));
+    await assert.rejects(requestJson(`${base}/big`, {maxBytes: 1000}), e => e.code === 'response_too_large');
+    await assert.rejects(requestJson(`${base}/slow`, {timeoutMs: 200}), e => e.code === 'timeout');
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test('hostile triage answers are cleaned: unknown buckets, prototype keys, bad SHAs, long titles', () => {
+  const t = normalizeTriage({
+    buckets: {__proto__: [1], constructor: [2], ready_for_review: [3, -1, 'x']},
+    prs: [{pr_number: 3, title: 'x'.repeat(500), author: 'bad login!', head_sha: 'nothex', bucket_reasons: ['ok_reason', 'Bad Reason', 5]},
+      {number: 4, bucket: 'needs_vouch_or_bond', head: {sha: 'A'.repeat(40)}, user: {login: 'dependabot[bot]'}}],
+  }, 'octo/repo', 'https://gitbills.com/octo/repo');
+  assert.equal(t.buckets.ready_for_review.length, 1);
+  const row = t.buckets.ready_for_review[0];
+  assert.equal(row.title.length, 123);
+  assert.equal(row.author, null);
+  assert.deepEqual(row.reasons, ['ok_reason']);
+  assert.equal(t.buckets.needs_vouch[0].vouch_command, `/gitbills vouch ${'a'.repeat(40)}`);
+  assert.equal(t.buckets.needs_vouch[0].author, 'dependabot[bot]');
+  assert.equal(t.scanned, 2);
+});
+
+test('receipts rebuild every URL from the repository and number', () => {
+  const r = normalizeReceipt({verdict: '<script>', head_sha: 'z', badge_png_url: 'https://gitbills.com/og/x.png',
+    receipt_url: 'https://evil.example', security: {risk_grade: 'Z'}}, 'octo/repo', 5, 'https://gitbills.com');
+  assert.equal(r.verdict, 'unknown');
+  assert.equal(r.receipt_url, 'https://gitbills.com/octo/repo/pull/5');
+  assert.equal(r.badge_png_url, 'https://gitbills.com/og/x.png');
+  assert.equal(r.risk_grade, '?');
+  assert.equal(r.vouch_command, null);
+});
+
+test('the Scout circuit breaker trips above 22% faults once 25 outcomes are judged', () => {
+  assert.deepEqual(breakerHealth(10, 5), {status: 'warming_up', fault_pct: 50});
+  assert.deepEqual(breakerHealth(25, 5), {status: 'healthy', fault_pct: 20});
+  assert.deepEqual(breakerHealth(100, 22), {status: 'healthy', fault_pct: 22});
+  assert.deepEqual(breakerHealth(100, 23), {status: 'tripped', fault_pct: 23});
+  assert.deepEqual(breakerHealth(30, 7), {status: 'tripped', fault_pct: 23.3});
+  assert.deepEqual(breakerHealth(5, 9), {status: 'unknown', fault_pct: null});
+  const s = normalizeStanding({scout: {cosigned: 40, merged: 30, faulted: 10}, circuit_breaker: {status: 'suspended'}}, 'x', 'https://gitbills.com');
+  assert.equal(s.scout.judged, 40);
+  assert.equal(s.circuit_breaker.status, 'suspended');
+  assert.equal(s.circuit_breaker.fault_pct, 25);
+});
+
+test('origins and API bases: https or loopback http only, no paths for origins', () => {
+  assert.equal(cleanOrigin('https://GitBills.com/'), 'https://gitbills.com');
+  assert.equal(cleanOrigin('http://localhost:8080'), 'http://localhost:8080');
+  for (const bad of ['http://gitbills.com', 'https://gitbills.com/x', 'https://user@gitbills.com', 'https://xn--gtbills-xya.com', 'javascript:alert(1)']) {
+    assert.equal(cleanOrigin(bad), 'https://gitbills.com', bad);
+  }
+  assert.equal(cleanApiBase('https://ghe.example.com/api/v3/'), 'https://ghe.example.com/api/v3');
+  assert.equal(cleanApiBase('http://evil.example'), 'https://api.github.com');
+});

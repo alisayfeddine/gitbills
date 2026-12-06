@@ -1,0 +1,74 @@
+name: "GitBills PR Gate"
+description: "Fork-safe PR gate: 14-rule security X-Ray, anti-slop, AGENTS.md policy and VOUCHED.td standing, with a sticky summary. No checkout, no secrets."
+author: "fitzss"
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  github-token:
+    description: "Token for the GitHub API. The default read-only job token is enough; pull-requests: write adds the sticky comment."
+    required: false
+    default: ${{ github.token }}
+  comment:
+    description: "Sticky pull request comment: auto (when the token may write), true (warn when it cannot) or false."
+    required: false
+    default: "auto"
+  fail-on:
+    description: "Fail the check when the verdict is blocked (default), anything but ready (review), or never."
+    required: false
+    default: "blocked"
+  policy-file:
+    description: "Policy file read from the base branch."
+    required: false
+    default: "AGENTS.md"
+  vouch-file:
+    description: "VOUCHED.td read from the base branch (default: .github/VOUCHED.td, then VOUCHED.td)."
+    required: false
+    default: ""
+  require-vouch:
+    description: "Block first-time contributors until a maintainer comments /gitbills vouch <sha> (AGENTS.md can require it too)."
+    required: false
+    default: "false"
+  pr-number:
+    description: "Pull request number, for workflow_dispatch runs."
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "ready, review_recommended, blocked_policy, blocked_slop or blocked_security"
+    value: ${{ steps.gate.outputs.verdict }}
+  risk-grade:
+    description: "Security grade A to F"
+    value: ${{ steps.gate.outputs.risk-grade }}
+  risk-score:
+    description: "Security risk 0 to 100"
+    value: ${{ steps.gate.outputs.risk-score }}
+  slop-score:
+    description: "Slop score 0 to 100 (50 or more is slop)"
+    value: ${{ steps.gate.outputs.slop-score }}
+  standing:
+    description: "maintainer, vouched, vouched_commit, scout_vouched, returning_contributor, bot, newcomer or denounced"
+    value: ${{ steps.gate.outputs.standing }}
+  head-sha:
+    description: "The commit that was checked"
+    value: ${{ steps.gate.outputs.head-sha }}
+  receipt-url:
+    description: "The pull request's GitBills receipt"
+    value: ${{ steps.gate.outputs.receipt-url }}
+
+runs:
+  using: "composite"
+  steps:
+    - id: gate
+      shell: bash
+      run: node "${{ github.action_path }}/bin/gitbills-action.js"
+      env:
+        GITBILLS_TOKEN: ${{ inputs.github-token }}
+        GITBILLS_COMMENT: ${{ inputs.comment }}
+        GITBILLS_FAIL_ON: ${{ inputs.fail-on }}
+        GITBILLS_POLICY_FILE: ${{ inputs.policy-file }}
+        GITBILLS_VOUCH_FILE: ${{ inputs.vouch-file }}
+        GITBILLS_REQUIRE_VOUCH: ${{ inputs.require-vouch }}
+        GITBILLS_PR_NUMBER: ${{ inputs.pr-number }}

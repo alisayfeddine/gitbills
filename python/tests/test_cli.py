@@ -1,0 +1,263 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import vectors  # noqa: F401  (puts python/ on sys.path)
+from gitbills import POLICY_BLOCK
+from gitbills.cli import main
+from gitbills.local import find_executable
+
+SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+WIN = sys.platform == 'win32'
+
+
+def file_diff(path, lines):
+    return '\n'.join(['diff --git a/%s b/%s' % (path, path), 'new file mode 100644', '--- /dev/null', '+++ b/%s' % path,
+                      '@@ -0,0 +1,%d @@' % len(lines)] + ['+' + line for line in lines]) + '\n'
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body if isinstance(body, bytes) else json.dumps(body).encode('utf-8')
+
+    def read(self, n=-1):
+        return self._body if n < 0 else self._body[:n]
+
+    def getcode(self):
+        return self.status
+
+    def close(self):
+        pass
+
+
+class FakeOpener:
+    def __init__(self, route):
+        self.route, self.calls = route, []
+
+    def open(self, req, timeout=None):
+        self.calls.append((req.get_method(), req.full_url, {k.lower(): v for k, v in req.header_items()}, req.data))
+        return self.route(req)
+
+
+def run(argv, cwd=None, env=None, stdin='', opener=None, run_impl=None):
+    out, err = [], []
+    base_env = {'PATH': os.environ.get('PATH', ''), 'SYSTEMROOT': os.environ.get('SYSTEMROOT', '')}
+    base_env.update(env or {})
+    code = main(argv, out=out.append, err=err.append, env=base_env, cwd=cwd or os.getcwd(),
+                read_stdin=lambda n: {'bytes': stdin.encode('utf-8')}, opener=opener or FakeOpener(lambda r: FakeResponse(404, {})),
+                run=run_impl or (lambda *a, **k: {'ok': False, 'stdout': ''}))
+    return code, '\n'.join(out), '\n'.join(err)
+
+
+def write(path, text):
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='gitbills-')
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def path(self, *parts):
+        return os.path.join(self.dir, *parts)
+
+    def test_help_version_unknown(self):
+        self.assertEqual(run(['--version'])[1], '0.1.0')
+        code, out, _ = run([])
+        self.assertEqual(code, 0)
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing'):
+            self.assertIn('gitbills ' + c, out)
+            self.assertEqual(run([c, '--help'])[0], 0)
+        self.assertEqual(run(['frobnicate'])[0], 2)
+
+    def test_preflight_views_and_exit_codes(self):
+        write(self.path('clean.diff'), file_diff('README.md', ['Hello.']))
+        write(self.path('bad.diff'), file_diff('src/x.js', ['const v = eval(input);']))
+        code, out, err = run(['preflight', '--diff', 'clean.diff', '--title', 'docs: hello', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r'^GitBills preflight: ready \(gitbills-preflight/1, [0-9.]+ ms, nothing sent\)')
+        code, out, _ = run(['preflight', '--diff', 'bad.diff', '--json', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)['verdict'], 'blocked_security')
+        code, out, _ = run(['preflight', '--diff', 'clean.diff', '--markdown', '--repo', 'Octo/Repo', '--pr', '5', '--no-policy'], cwd=self.dir)
+        self.assertEqual(len(out.split('\n')), 2)
+        self.assertTrue(out.endswith('(https://gitbills.com/octo/repo/pull/5)'))
+        code, out, _ = run(['preflight', '--diff', '-', '--json', '--no-policy'], stdin=file_diff('src/a.js', ['export const a = 1;']))
+        self.assertEqual(json.loads(out)['files_changed'], 1)
+
+    def test_usage_errors(self):
+        for argv in (['--diff', 'a', '--base', 'main'], ['--pr', 'abc', '--diff', 'x'], ['--diff', 'missing.diff'],
+                     ['--bogus'], ['--json', '--markdown'], ['--diff'], ['extra']):
+            self.assertEqual(run(['preflight'] + argv, cwd=self.dir)[0], 2, argv)
+
+    def test_root_agents_md_policy(self):
+        os.mkdir(self.path('.git'))
+        os.mkdir(self.path('sub'))
+        write(self.path('AGENTS.md'), '# Agents\n\n## Pull requests from agents\n- Tests: required\n')
+        write(self.path('d.diff'), file_diff('src/a.js', ['export const a = 1;']))
+        code, out, _ = run(['preflight', '--diff', '../d.diff', '--json'], cwd=self.path('sub'))
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)['policy']['violations'], ['tests_required'])
+        self.assertEqual(run(['preflight', '--diff', 'd.diff', '--no-policy'], cwd=self.dir)[0], 0)
+
+    def _link_dir(self, target, link):
+        if WIN:
+            import _winapi
+            _winapi.CreateJunction(target, link)
+        else:
+            os.symlink(target, link)
+
+    def test_links_and_junctions_are_refused(self):
+        os.mkdir(self.path('.git'))
+        os.mkdir(self.path('elsewhere'))
+        write(self.path('real.diff'), file_diff('a.txt', ['x']))
+        self._link_dir(self.path('elsewhere'), self.path('AGENTS.md'))
+        self._link_dir(self.path('elsewhere'), self.path('d.diff'))
+        code, _, err = run(['preflight', '--diff', 'real.diff'], cwd=self.dir)
+        self.assertEqual(code, 2)
+        self.assertIn('AGENTS.md: a symbolic link or junction is not followed', err)
+        code, _, err = run(['preflight', '--diff', 'd.diff', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 2)
+        self.assertIn('junction', err)
+
+    def test_policy_init_write_and_read(self):
+        os.mkdir(self.path('.git'))
+        self.assertEqual(run(['policy', '--init'], cwd=self.dir)[1], POLICY_BLOCK)
+        self.assertEqual(run(['policy'], cwd=self.dir)[0], 1)
+        write(self.path('AGENTS.md'), '# Agent notes\n')
+        self.assertEqual(run(['policy', '--init', '--write'], cwd=self.dir)[0], 0)
+        with open(self.path('AGENTS.md'), encoding='utf-8', newline='') as f:
+            self.assertEqual(f.read(), '# Agent notes\n\n' + POLICY_BLOCK + '\n')
+        code, _, err = run(['policy', '--init', '--write'], cwd=self.dir)
+        self.assertEqual(code, 1)
+        self.assertIn('already has', err)
+        code, out, _ = run(['policy', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['rules']['max_lines_changed'], 800)
+
+    def test_remote_policy_falls_back_to_github(self):
+        import base64
+
+        def route(req):
+            if req.full_url.startswith('https://gitbills.com/'):
+                return FakeResponse(404, {})
+            return FakeResponse(200, {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(POLICY_BLOCK.encode()).decode()})
+        opener = FakeOpener(route)
+        code, out, err = run(['policy', 'Octo/Repo'], cwd=self.dir, opener=opener)
+        self.assertEqual(code, 0, err)
+        self.assertIn('max_files_changed: 25', out)
+        self.assertEqual([c[1] for c in opener.calls], ['https://gitbills.com/api/v1/policy/octo/repo',
+                                                        'https://api.github.com/repos/octo/repo/contents/AGENTS.md'])
+
+    @unittest.skipUnless(shutil.which('git'), 'git is not installed')
+    def test_git_preflight_and_hardened_git(self):
+        def git(*args):
+            subprocess.run(['git', *args], cwd=self.dir, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.email', 'test@example.invalid')
+        git('config', 'user.name', 'Test')
+        git('config', 'commit.gpgsign', 'false')
+        write(self.path('README.md'), '# Demo\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'init')
+        git('checkout', '-q', '-b', 'feature')
+        os.mkdir(self.path('src'))
+        write(self.path('src', 'calc.py'), 'def run(s):\n    return eval(s)\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'calc')
+        code, out, err = run(['preflight', '--base', 'main', '--json', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(json.loads(out)['verdict'], 'blocked_security')
+        with open(self.path('README.md'), 'a', encoding='utf-8', newline='\n') as f:
+            f.write('More.\n')
+        code, out, _ = run(['preflight', '--no-policy'], cwd=self.dir)
+        self.assertIn('Diff: HEAD...working tree', out)
+        self.assertIn('1 file(s), +1 -0', out)
+        for bad in ('-x', 'main..feature', 'nope-no-such-ref'):
+            self.assertEqual(run(['preflight', '--base', bad], cwd=self.dir)[0], 2, bad)
+        planted = self.path('tools')
+        os.mkdir(planted)
+        exe = 'git.exe' if WIN else 'git'
+        write(os.path.join(planted, exe), '#!/bin/sh\nexit 0\n')
+        os.chmod(os.path.join(planted, exe), 0o755)
+        real = find_executable('git')
+        self.assertTrue(real)
+        found = find_executable('git', {'PATH': os.pathsep.join([planted, '.', os.path.dirname(real)])}, (self.dir,))
+        self.assertEqual(os.path.normcase(found), os.path.normcase(real))
+
+    def test_vouch_print_and_post(self):
+        self.assertEqual(run(['vouch', 'octo/repo#3', SHA])[1], '/gitbills vouch ' + SHA)
+        self.assertEqual(run(['vouch', 'octo/repo#3', SHA[:7]])[0], 2)
+        bindir = tempfile.mkdtemp(prefix='gitbills-bin-')
+        self.addCleanup(shutil.rmtree, bindir, True)
+        gh = os.path.join(bindir, 'gh.exe' if WIN else 'gh')
+        write(gh, '#!/bin/sh\nexit 1\n')
+        os.chmod(gh, 0o755)
+        calls = []
+
+        def fake(head):
+            def run_impl(file, args, cwd, env, input_text=None):
+                calls.append((file, args, input_text))
+                return {'ok': True, 'stdout': head + '\n'} if args[0] == 'api' else {'ok': True, 'stdout': ''}
+            return run_impl
+        code, _, err = run(['vouch', 'octo/repo#3', SHA, '--post'], cwd=self.dir, env={'PATH': bindir}, run_impl=fake('f' * 40))
+        self.assertEqual(code, 1)
+        self.assertIn('not posted', err)
+        self.assertEqual(len(calls), 1)
+        calls.clear()
+        code, out, err = run(['vouch', 'octo/repo#3', SHA, '--post', '--scout'], cwd=self.dir, env={'PATH': bindir}, run_impl=fake(SHA))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(calls[1][1], ['pr', 'comment', '3', '--repo', 'octo/repo', '--body-file', '-'])
+        self.assertEqual(calls[1][2], '/gitbills vouch %s --scout\n' % SHA)
+
+    def test_triage_receipt_standing(self):
+        triage = {'summary': {'total_scanned': 3},
+                  'buckets': {'ready_for_review': [1], 'newcomers_awaiting_vouch': [2], 'attention_required': [3]},
+                  'prs': [{'pr_number': 1, 'title': 'feat: a', 'author': 'alice', 'bucket': 'ready_for_review'},
+                          {'pr_number': 2, 'title': 'fix: b', 'author': 'newbie', 'bucket': 'newcomers_awaiting_vouch'},
+                          {'pr_number': 3, 'title': 'x', 'author': 'mallory', 'bucket': 'attention_required', 'bucket_reasons': ['security_signal']}]}
+
+        def route(req):
+            url = req.full_url
+            if url.endswith('/pilot/v1/gate/triage-repo'):
+                self.assertEqual(json.loads(req.data), {'repo': 'octo/repo', 'limit': 12})
+                return FakeResponse(200, triage)
+            if url.endswith('/repos/octo/repo/pulls/2'):
+                return FakeResponse(200, {'head': {'sha': 'C' * 40}})
+            if url == 'https://gitbills.com/octo/repo/pull/12?format=json':
+                return FakeResponse(200, {'verdict': 'awaiting_maintainer_vouch', 'state': 'open', 'head_sha': SHA,
+                                          'security': {'risk_grade': 'A', 'signal_count': 0}, 'layer1': {'score': 0}})
+            if url == 'https://gitbills.com/contributors/octo-cat?format=json':
+                return FakeResponse(200, {'merge_receipts': 3, 'scout': {'cosigned': 30, 'merged': 24, 'faulted': 6}})
+            return FakeResponse(404, {})
+        opener = FakeOpener(route)
+        code, out, err = run(['triage', 'octo/repo'], opener=opener)
+        self.assertEqual(code, 0, err)
+        self.assertLess(out.index('Ready for review (1)'), out.index('Needs vouch (1)'))
+        self.assertLess(out.index('Needs vouch (1)'), out.index('Attention required (1)'))
+        self.assertIn('/gitbills vouch ' + 'c' * 40, out)
+        code, out, _ = run(['receipt', 'https://github.com/octo/repo/pull/12'], opener=opener)
+        self.assertEqual(code, 0)
+        self.assertIn('/gitbills vouch ' + SHA, out)
+        self.assertIn('[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)', out)
+        code, out, _ = run(['standing', 'octo-cat'], opener=opener)
+        self.assertEqual(code, 0)
+        self.assertIn('Circuit breaker: healthy (20% faults; trips above 22% once 25 outcomes are judged)', out)
+        self.assertEqual(run(['receipt', 'octo/repo#13'], opener=opener)[0], 1)
+        page = FakeOpener(lambda req: FakeResponse(200, {'protocol': 'gitbills-triage/1', 'canonical_url': 'x'}))
+        code, _, err = run(['standing', 'octo-cat'], opener=page)
+        self.assertEqual(code, 1)
+        self.assertIn('has no contributor standing for @octo-cat yet', err)
+        self.assertEqual(run(['receipt', 'octo/repo#1'], opener=page)[0], 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

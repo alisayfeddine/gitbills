@@ -1,0 +1,324 @@
+// The gitbills CLI: main(argv, io) returns the exit code (0 done, 1 blocked or remote failure, 2 bad usage).
+import fs from 'node:fs';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {MAX_DIFF_BYTES} from './diff.js';
+import {evaluatePreflight, formatPreflightTerminal, renderAgentRule, cleanOrigin, MAX_BODY_CHARS} from './preflight.js';
+import {parsePolicy, formatPolicyTerminal, appendPolicyBlock, POLICY_BLOCK, POLICY_PROTOCOL} from './policy.js';
+import {cleanRepo, cleanLogin, cleanSha, parsePrRef, vouchCommand} from './vouch.js';
+import {VERSION, cleanApiBase, fetchRemotePolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
+  fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal} from './remote.js';
+import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, safeReadFile,
+  READ_ERRORS} from './local.js';
+import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
+
+const USAGE = `gitbills ${VERSION}: PR security X-Ray, AGENTS.md policy, queue triage and standing for GitHub pull requests.
+
+Usage:
+  gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
+                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
+                     [--markdown | --json | --claude-rule]
+  gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
+  gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
+  gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
+  gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
+  gitbills standing LOGIN [--json]
+
+preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
+(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set).
+Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
+Run gitbills <command> --help for one command.`;
+
+const HELP = {
+  preflight: `Usage: gitbills preflight [options]   (offline: the 14 security rules, slop heuristics, AGENTS.md policy)
+  --diff FILE|-      a unified diff file, or - for standard input (at most ${MAX_DIFF_BYTES} bytes)
+  --base REF         git diff REF...HEAD (default: the working tree against the merge base with origin's default branch)
+  --title, --body    the pull request title and body (--body-file FILE|- reads the body)
+  --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
+  --policy FILE      a policy file instead of the root AGENTS.md; --no-policy skips the policy
+  --cwd DIR          run in DIR
+  --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
+Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.`,
+  policy: `Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
+Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's. --init prints the
+six-line block; --init --write appends it to the local AGENTS.md. Exit 0: found or written; 1: none; 2: bad input.`,
+  triage: `Usage: gitbills triage OWNER/REPO [--limit 1-20] [--json | --markdown]
+Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbills vouch <sha>), Batch / defer, Attention required.`,
+  receipt: `Usage: gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
+A pull request's commit-pinned GitBills receipt and badge Markdown.`,
+  vouch: `Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
+The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
+  standing: `Usage: gitbills standing LOGIN [--json]
+Verified merge receipts, Scout aval record and circuit-breaker health (22% faults at 25 judged).`,
+};
+
+const USAGE_CODES = new Set(['usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field',
+  'invalid_diff', 'diff_too_large', 'invalid_options']);
+const usage = message => { throw new GitBillsError('usage', message); };
+
+function parseArgs(args, {values = [], bools = []}) {
+  const opts = {}, pos = [];
+  const v = new Set(values), b = new Set([...bools, '--help', '-h']);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--') { pos.push(...args.slice(i + 1)); break; }
+    if (b.has(a)) { opts[a === '-h' ? '--help' : a] = true; continue; }
+    const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+    const name = eq > 0 ? a.slice(0, eq) : a;
+    if (v.has(name)) {
+      if (Object.hasOwn(opts, name)) usage(`${name} given twice`);
+      if (eq > 0) opts[name] = a.slice(eq + 1);
+      else {
+        const next = args[i + 1];
+        if (next === undefined || (next.startsWith('--') && next.length > 2)) usage(`${name} needs a value`);
+        opts[name] = next;
+        i++;
+      }
+      continue;
+    }
+    if (b.has(name)) usage(`${name} takes no value`);
+    if (a.startsWith('-') && a !== '-') usage(`unknown option ${displayText(a, 60)}`);
+    pos.push(a);
+  }
+  return {opts, pos};
+}
+const exclusive = (opts, names) => {
+  const given = names.filter(n => Object.hasOwn(opts, n));
+  if (given.length > 1) usage(`${given.join(' and ')} cannot be combined`);
+};
+const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+
+function readInput(src, ctx, max, what) {
+  if (src === '') usage(`${what} needs a file path, or - for standard input`);
+  if (src === '-') {
+    const r = ctx.readStdin(max);
+    if (r.over) usage(`${what} from standard input is over ${max} bytes`);
+    return decodeUtf8(r.bytes);
+  }
+  const r = safeReadFile(path.resolve(ctx.cwd, src), max);
+  if (r.error) usage(`${what} ${displayText(src, 200)}: ${READ_ERRORS[r.error]}`);
+  return decodeUtf8(r.bytes);
+}
+
+async function cmdPreflight(args, ctx) {
+  const {opts, pos} = parseArgs(args, {
+    values: ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd'],
+    bools: ['--json', '--markdown', '--claude-rule', '--no-policy']});
+  if (opts['--help']) { ctx.out(HELP.preflight); return 0; }
+  if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+  for (const group of [['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']]) {
+    exclusive(opts, group);
+  }
+  const workDir = path.resolve(ctx.cwd, opts['--cwd'] ?? '.');
+  if (!isDir(workDir)) usage('--cwd is not a folder');
+  const root = findRepoRoot(workDir);
+  let repo = null;
+  if (opts['--repo'] !== undefined) repo = cleanRepo(opts['--repo']);
+  else { try { const d = detectGithubRepo(root); repo = d ? cleanRepo(d) : null; } catch { repo = null; } }
+  if (opts['--claude-rule']) {
+    if (['--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy'].some(k => Object.hasOwn(opts, k))) {
+      usage('--claude-rule takes only --repo and --cwd');
+    }
+    ctx.out(renderAgentRule({repo}));
+    return 0;
+  }
+  let prNumber = null;
+  if (opts['--pr'] !== undefined) {
+    if (!/^[1-9][0-9]{0,8}$/.test(opts['--pr'])) usage('--pr must be a whole number from 1');
+    prNumber = Number(opts['--pr']);
+  }
+  const body = opts['--body-file'] !== undefined ? readInput(opts['--body-file'], ctx, MAX_BODY_CHARS * 4, '--body-file') : (opts['--body'] ?? '');
+  let diff, roots = [], note = null, label;
+  if (opts['--diff'] !== undefined) {
+    diff = readInput(opts['--diff'], ctx, MAX_DIFF_BYTES, '--diff');
+    label = opts['--diff'] === '-' ? 'standard input' : displayText(opts['--diff'], 200);
+  } else {
+    const r = collectGitDiff({cwd: workDir, base: opts['--base'] ?? null, env: ctx.env, maxBytes: MAX_DIFF_BYTES});
+    if (r.error) { ctx.err(`gitbills preflight: ${r.error}`); return 2; }
+    ({diff, roots, note, label} = r);
+  }
+  let policy = null, policySource = null;
+  if (!opts['--no-policy']) {
+    const file = opts['--policy'] === undefined ? null : path.resolve(ctx.cwd, opts['--policy']);
+    const p = readPolicyFile(root ?? workDir, file);
+    if (p.error) usage(`${file === null ? 'AGENTS.md' : displayText(opts['--policy'], 200)}: ${READ_ERRORS[p.error]}`);
+    policy = p.text;
+    policySource = p.text === null ? null : (file === null ? 'AGENTS.md' : displayText(opts['--policy'], 200));
+  }
+  const report = evaluatePreflight({diff, title: opts['--title'] ?? '', body, repo, prNumber, policy, policySource,
+    knownAiConfigRoots: roots, origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), allowEmpty: true});
+  if (opts['--json']) ctx.out(asciiJson(report));
+  else if (opts['--markdown']) ctx.out(report.markdown_receipt);
+  else ctx.out(`${formatPreflightTerminal(report)}\n  Diff: ${label}`);
+  if (note) ctx.err(`gitbills preflight: note: ${note}`);
+  return report.exit_code;
+}
+
+function policyTarget(target, ctx) {
+  if (target === null) {
+    const root = findRepoRoot(ctx.cwd) ?? ctx.cwd;
+    return {kind: 'local', file: path.join(root, 'AGENTS.md'), label: 'AGENTS.md'};
+  }
+  const abs = path.resolve(ctx.cwd, target);
+  let st = null;
+  try { st = fs.lstatSync(abs); } catch { st = null; }
+  if (st) return {kind: 'local', file: st.isDirectory() ? path.join(abs, 'AGENTS.md') : abs, label: displayText(target, 200)};
+  if (/^https:\/\//i.test(target) || /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(target)) return {kind: 'remote', repo: cleanRepo(target)};
+  return usage(`${displayText(target, 200)}: no such file, and not OWNER/REPO`);
+}
+
+async function cmdPolicy(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--init', '--write', '--json']});
+  if (opts['--help']) { ctx.out(HELP.policy); return 0; }
+  if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+  if (opts['--write'] && !opts['--init']) usage('--write needs --init');
+  if (opts['--init']) {
+    if (!opts['--write']) {
+      ctx.out(opts['--json'] ? asciiJson({protocol: POLICY_PROTOCOL, block: POLICY_BLOCK}) : POLICY_BLOCK);
+      return 0;
+    }
+    const t = policyTarget(pos[0] ?? null, ctx);
+    if (t.kind !== 'local') usage('--init --write writes a local AGENTS.md: pass a folder or a file path');
+    let existing = '';
+    let st = null;
+    try { st = fs.lstatSync(t.file); } catch { st = null; }
+    if (st) {
+      const r = safeReadFile(t.file, 262_144);
+      if (r.error) usage(`${t.label}: ${READ_ERRORS[r.error]}`);
+      existing = decodeUtf8(r.bytes);
+    }
+    let next;
+    try { next = appendPolicyBlock(existing); } catch (e) { ctx.err(`gitbills policy: ${e.message}`); return 1; }
+    const suffix = next.slice(existing.length);
+    const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
+    const fd = fs.openSync(t.file, flags, 0o644);
+    try { fs.writeSync(fd, suffix); } finally { fs.closeSync(fd); }
+    ctx.out(`gitbills policy: added "## Pull requests from agents" to ${t.label}`);
+    return 0;
+  }
+  const t = policyTarget(pos[0] ?? null, ctx);
+  let text, source;
+  if (t.kind === 'remote') {
+    const r = await fetchRemotePolicy(t.repo, {origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN),
+      githubApi: cleanApiBase(ctx.env.GITBILLS_GITHUB_API), token: ctx.env.GITHUB_TOKEN || ctx.env.GH_TOKEN || null, fetchImpl: ctx.fetchImpl});
+    text = r.text ?? '';
+    source = r.text === null ? `${r.source} (no AGENTS.md)` : r.source;
+  } else {
+    const r = safeReadFile(t.file, 262_144);
+    if (r.error === 'missing') text = '';
+    else if (r.error) usage(`${t.label}: ${READ_ERRORS[r.error]}`);
+    else text = decodeUtf8(r.bytes);
+    source = r.error === 'missing' ? `${t.label} (missing)` : t.label;
+  }
+  const p = parsePolicy(text);
+  ctx.out(opts['--json'] ? asciiJson({...p, source}) : formatPolicyTerminal(p, source));
+  return p.found ? 0 : 1;
+}
+
+const remoteOpts = ctx => ({origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), githubApi: cleanApiBase(ctx.env.GITBILLS_GITHUB_API),
+  token: ctx.env.GITHUB_TOKEN || ctx.env.GH_TOKEN || null, fetchImpl: ctx.fetchImpl});
+
+async function cmdTriage(args, ctx) {
+  const {opts, pos} = parseArgs(args, {values: ['--limit'], bools: ['--json', '--markdown']});
+  if (opts['--help']) { ctx.out(HELP.triage); return 0; }
+  exclusive(opts, ['--json', '--markdown']);
+  if (pos.length !== 1) usage('name one repository: gitbills triage OWNER/REPO');
+  const repo = cleanRepo(pos[0]);
+  let limit = 12;
+  if (opts['--limit'] !== undefined) {
+    if (!/^[0-9]{1,2}$/.test(opts['--limit']) || Number(opts['--limit']) < 1 || Number(opts['--limit']) > 20) usage('--limit must be 1 to 20');
+    limit = Number(opts['--limit']);
+  }
+  const o = remoteOpts(ctx);
+  const t = await fetchTriage(repo, {origin: o.origin, limit, fetchImpl: o.fetchImpl});
+  await fillHeadShas(t, o);
+  ctx.out(opts['--json'] ? asciiJson(t) : opts['--markdown'] ? formatTriageMarkdown(t) : formatTriageTerminal(t));
+  return 0;
+}
+
+async function cmdReceipt(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--json', '--markdown']});
+  if (opts['--help']) { ctx.out(HELP.receipt); return 0; }
+  exclusive(opts, ['--json', '--markdown']);
+  if (pos.length !== 1) usage('name one pull request: gitbills receipt OWNER/REPO#N');
+  const {repo, number} = parsePrRef(pos[0]);
+  const r = await fetchReceipt(repo, number, remoteOpts(ctx));
+  ctx.out(opts['--json'] ? asciiJson(r) : opts['--markdown'] ? formatReceiptMarkdown(r) : formatReceiptTerminal(r));
+  return 0;
+}
+
+const GH_ENV = {GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1', GH_PAGER: 'cat'};
+/** Run a program without a shell: {ok, stdout}. The body travels on stdin, never through argv or a shell. */
+function defaultRun(file, args, {cwd, env, input = null} = {}) {
+  try {
+    const stdout = execFileSync(file, args, {cwd, env: {...env, ...GH_ENV}, input: input ?? '', shell: false,
+      windowsHide: true, timeout: 60_000, maxBuffer: 1_048_576, stdio: ['pipe', 'pipe', 'pipe']});
+    return {ok: true, stdout: decodeUtf8(stdout)};
+  } catch (e) {
+    return {ok: false, stdout: e?.stdout ? decodeUtf8(e.stdout) : '', stderr: e?.stderr ? decodeUtf8(e.stderr) : ''};
+  }
+}
+
+async function cmdVouch(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--scout', '--post']});
+  if (opts['--help']) { ctx.out(HELP.vouch); return 0; }
+  if (pos.length !== 2) usage('usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]');
+  const {repo, number} = parsePrRef(pos[0]);
+  const sha = cleanSha(pos[1]);
+  const command = vouchCommand(sha, Boolean(opts['--scout']));
+  if (!opts['--post']) { ctx.out(command); return 0; }
+  const gh = findExecutable('gh', ctx.env, [ctx.cwd, findRepoRoot(ctx.cwd) ?? ctx.cwd]);
+  if (!gh) {
+    ctx.err('gitbills vouch: gh (GitHub CLI) was not found on PATH outside this checkout; paste this comment yourself:');
+    ctx.out(command);
+    return 1;
+  }
+  const head = ctx.run(gh, ['api', `repos/${repo}/pulls/${number}`, '--jq', '.head.sha'], {cwd: ctx.cwd, env: ctx.env});
+  const headSha = head.ok ? head.stdout.trim().toLowerCase() : '';
+  if (!/^[0-9a-f]{40}$/.test(headSha)) { ctx.err(`gitbills vouch: could not read the head commit of ${repo}#${number} with gh api`); return 1; }
+  if (headSha !== sha) {
+    ctx.err(`gitbills vouch: not posted: ${repo}#${number} is now at ${headSha}, not ${sha}. Review that commit, then vouch for it.`);
+    return 1;
+  }
+  const posted = ctx.run(gh, ['pr', 'comment', String(number), '--repo', repo, '--body-file', '-'], {cwd: ctx.cwd, env: ctx.env, input: `${command}\n`});
+  if (!posted.ok) { ctx.err(`gitbills vouch: gh pr comment failed for ${repo}#${number}`); return 1; }
+  ctx.out(`Posted on ${repo}#${number}: ${command}`);
+  return 0;
+}
+
+async function cmdStanding(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--json']});
+  if (opts['--help']) { ctx.out(HELP.standing); return 0; }
+  if (pos.length !== 1) usage('name one GitHub login: gitbills standing LOGIN');
+  const s = await fetchStanding(cleanLogin(pos[0]), remoteOpts(ctx));
+  ctx.out(opts['--json'] ? asciiJson(s) : formatStandingTerminal(s));
+  return 0;
+}
+
+const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding};
+
+export async function main(argv, io = {}) {
+  const ctx = {
+    out: io.out ?? (s => process.stdout.write(`${s}\n`)),
+    err: io.err ?? (s => process.stderr.write(`${s}\n`)),
+    env: io.env ?? process.env,
+    cwd: io.cwd ?? process.cwd(),
+    fetchImpl: io.fetch ?? globalThis.fetch,
+    readStdin: io.readStdin ?? readStdinBounded,
+    run: io.run ?? defaultRun,
+  };
+  const [cmd, ...rest] = argv;
+  if (cmd === undefined || cmd === '--help' || cmd === '-h' || cmd === 'help') { ctx.out(USAGE); return 0; }
+  if (cmd === '--version' || cmd === '-v' || cmd === 'version') { ctx.out(VERSION); return 0; }
+  const handler = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
+  if (!handler) { ctx.err(`gitbills: unknown command ${displayText(cmd, 60)}\n\n${USAGE}`); return 2; }
+  try {
+    return await handler(rest, ctx);
+  } catch (e) {
+    if (e instanceof GitBillsError) {
+      ctx.err(`gitbills ${cmd}: ${e.message}`);
+      return USAGE_CODES.has(e.code) ? 2 : 1;
+    }
+    throw e;
+  }
+}

@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gitbills"
+version = "0.1.0"
+description = "Offline PR security X-Ray (14 rules), anti-slop and AGENTS.md policy preflight, queue triage and contributor standing for GitHub pull requests. Standard library only."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Fitz Doud"}]
+keywords = ["github", "pull-requests", "security", "code-review", "agents-md", "ai-agents", "preflight", "triage"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Version Control :: Git",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://gitbills.com"
+Repository = "https://github.com/fitzss/gitbills"
+Issues = "https://github.com/fitzss/gitbills/issues"
+
+[project.scripts]
+gitbills = "gitbills.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["python"]
+include = ["gitbills*"]

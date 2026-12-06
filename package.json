@@ -1,0 +1,50 @@
+{
+  "name": "gitbills",
+  "version": "0.1.0",
+  "description": "Offline PR security X-Ray (14 rules), anti-slop and AGENTS.md policy preflight, queue triage and contributor standing for GitHub pull requests. Zero dependencies.",
+  "type": "module",
+  "bin": {
+    "gitbills": "./bin/gitbills.js"
+  },
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin/gitbills.js",
+    "src/"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "keywords": [
+    "github",
+    "pull-requests",
+    "security",
+    "code-review",
+    "agents-md",
+    "ai-agents",
+    "preflight",
+    "triage",
+    "github-action"
+  ],
+  "homepage": "https://gitbills.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fitzss/gitbills.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fitzss/gitbills/issues"
+  },
+  "author": "Fitz Doud",
+  "license": "MIT"
+}

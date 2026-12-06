@@ -1,0 +1,404 @@
+"""The gitbills command line (src/cli.js): main(argv) returns the exit code.
+
+0 ready or done, 1 blocked or a remote failure, 2 invalid usage or input.
+"""
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+
+from .diff import MAX_DIFF_BYTES
+from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_executable, find_repo_root, read_policy_file,
+                    read_stdin_bounded, safe_read_file)
+from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
+from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
+from .remote import (VERSION, clean_api_base, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
+                     fill_head_shas, format_receipt_markdown, format_receipt_terminal, format_standing_terminal,
+                     format_triage_markdown, format_triage_terminal)
+from .text import GitBillsError, ascii_json, decode_utf8, display_text
+from .vouch import clean_login, clean_repo, clean_sha, parse_pr_ref, vouch_command
+
+USAGE = '''gitbills %s: PR security X-Ray, AGENTS.md policy, queue triage and standing for GitHub pull requests.
+
+Usage:
+  gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
+                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
+                     [--markdown | --json | --claude-rule]
+  gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
+  gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
+  gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
+  gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
+  gitbills standing LOGIN [--json]
+
+preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
+(GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set).
+Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
+Run gitbills <command> --help for one command.''' % VERSION
+
+HELP = {
+    'preflight': """Usage: gitbills preflight [options]   (offline: the 14 security rules, slop heuristics, AGENTS.md policy)
+  --diff FILE|-      a unified diff file, or - for standard input (at most %d bytes)
+  --base REF         git diff REF...HEAD (default: the working tree against the merge base with origin's default branch)
+  --title, --body    the pull request title and body (--body-file FILE|- reads the body)
+  --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
+  --policy FILE      a policy file instead of the root AGENTS.md; --no-policy skips the policy
+  --cwd DIR          run in DIR
+  --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
+Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.""" % MAX_DIFF_BYTES,
+    'policy': """Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
+Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's. --init prints the
+six-line block; --init --write appends it to the local AGENTS.md. Exit 0: found or written; 1: none; 2: bad input.""",
+    'triage': """Usage: gitbills triage OWNER/REPO [--limit 1-20] [--json | --markdown]
+Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbills vouch <sha>), Batch / defer, Attention required.""",
+    'receipt': """Usage: gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
+A pull request's commit-pinned GitBills receipt and badge Markdown.""",
+    'vouch': """Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
+The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.""",
+    'standing': """Usage: gitbills standing LOGIN [--json]
+Verified merge receipts, Scout aval record and circuit-breaker health (22% faults at 25 judged).""",
+}
+
+_USAGE_CODES = {'usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field', 'invalid_diff',
+                'diff_too_large', 'invalid_options'}
+
+
+def _usage(message):
+    raise GitBillsError('usage', message)
+
+
+def _parse_args(args, values=(), bools=()):
+    opts, pos = {}, []
+    v, b = set(values), set(bools) | {'--help', '-h'}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == '--':
+            pos += args[i + 1:]
+            break
+        if a in b:
+            opts['--help' if a == '-h' else a] = True
+            i += 1
+            continue
+        eq = a.find('=') if a.startswith('--') else -1
+        name = a[:eq] if eq > 0 else a
+        if name in v:
+            if name in opts:
+                _usage('%s given twice' % name)
+            if eq > 0:
+                opts[name] = a[eq + 1:]
+            else:
+                nxt = args[i + 1] if i + 1 < len(args) else None
+                if nxt is None or (nxt.startswith('--') and len(nxt) > 2):
+                    _usage('%s needs a value' % name)
+                opts[name] = nxt
+                i += 1
+            i += 1
+            continue
+        if name in b:
+            _usage('%s takes no value' % name)
+        if a.startswith('-') and a != '-':
+            _usage('unknown option %s' % display_text(a, 60))
+        pos.append(a)
+        i += 1
+    return opts, pos
+
+
+def _exclusive(opts, names):
+    given = [n for n in names if n in opts]
+    if len(given) > 1:
+        _usage('%s cannot be combined' % ' and '.join(given))
+
+
+def _read_input(src, ctx, max_bytes, what):
+    if src == '':
+        _usage('%s needs a file path, or - for standard input' % what)
+    if src == '-':
+        r = ctx['read_stdin'](max_bytes)
+        if r.get('over'):
+            _usage('%s from standard input is over %d bytes' % (what, max_bytes))
+        return decode_utf8(r['bytes'])
+    r = safe_read_file(os.path.join(ctx['cwd'], src), max_bytes)
+    if 'error' in r:
+        _usage('%s %s: %s' % (what, display_text(src, 200), READ_ERRORS[r['error']]))
+    return decode_utf8(r['bytes'])
+
+
+def _cmd_preflight(args, ctx):
+    opts, pos = _parse_args(args, ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd'],
+                            ['--json', '--markdown', '--claude-rule', '--no-policy'])
+    if opts.get('--help'):
+        ctx['out'](HELP['preflight'])
+        return 0
+    if pos:
+        _usage('unexpected argument %s' % display_text(pos[0], 60))
+    for group in (['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']):
+        _exclusive(opts, group)
+    work = os.path.abspath(os.path.join(ctx['cwd'], opts.get('--cwd', '.')))
+    if not os.path.isdir(work):
+        _usage('--cwd is not a folder')
+    root = find_repo_root(work)
+    repo = None
+    if '--repo' in opts:
+        repo = clean_repo(opts['--repo'])
+    else:
+        try:
+            d = detect_github_repo(root)
+            repo = clean_repo(d) if d else None
+        except GitBillsError:
+            repo = None
+    if opts.get('--claude-rule'):
+        if any(k in opts for k in ('--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy')):
+            _usage('--claude-rule takes only --repo and --cwd')
+        ctx['out'](render_agent_rule(repo))
+        return 0
+    pr_number = None
+    if '--pr' in opts:
+        if not re.match(r'^[1-9][0-9]{0,8}$', opts['--pr'], re.ASCII) or not opts['--pr'].isascii():
+            _usage('--pr must be a whole number from 1')
+        pr_number = int(opts['--pr'])
+    body = _read_input(opts['--body-file'], ctx, MAX_BODY_CHARS * 4, '--body-file') if '--body-file' in opts else opts.get('--body', '')
+    roots, note = [], None
+    if '--diff' in opts:
+        diff = _read_input(opts['--diff'], ctx, MAX_DIFF_BYTES, '--diff')
+        label = 'standard input' if opts['--diff'] == '-' else display_text(opts['--diff'], 200)
+    else:
+        r = collect_git_diff(work, opts.get('--base'), ctx['env'], MAX_DIFF_BYTES)
+        if 'error' in r:
+            ctx['err']('gitbills preflight: %s' % r['error'])
+            return 2
+        diff, roots, note, label = r['diff'], r['roots'], r['note'], r['label']
+    policy = source = None
+    if not opts.get('--no-policy'):
+        file = None if '--policy' not in opts else os.path.abspath(os.path.join(ctx['cwd'], opts['--policy']))
+        p = read_policy_file(root or work, file)
+        if 'error' in p:
+            _usage('%s: %s' % ('AGENTS.md' if file is None else display_text(opts['--policy'], 200), READ_ERRORS[p['error']]))
+        policy = p['text']
+        source = None if policy is None else ('AGENTS.md' if file is None else display_text(opts['--policy'], 200))
+    report = evaluate_preflight(diff, opts.get('--title', ''), body, repo, pr_number, policy, source, roots,
+                                clean_origin(ctx['env'].get('GITBILLS_ORIGIN')), True)
+    if opts.get('--json'):
+        ctx['out'](ascii_json(report))
+    elif opts.get('--markdown'):
+        ctx['out'](report['markdown_receipt'])
+    else:
+        ctx['out']('%s\n  Diff: %s' % (format_preflight_terminal(report), label))
+    if note:
+        ctx['err']('gitbills preflight: note: %s' % note)
+    return report['exit_code']
+
+
+def _policy_target(target, ctx):
+    if target is None:
+        root = find_repo_root(ctx['cwd']) or ctx['cwd']
+        return {'kind': 'local', 'file': os.path.join(root, 'AGENTS.md'), 'label': 'AGENTS.md'}
+    path = os.path.abspath(os.path.join(ctx['cwd'], target))
+    if os.path.lexists(path):
+        return {'kind': 'local', 'file': os.path.join(path, 'AGENTS.md') if os.path.isdir(path) and not os.path.islink(path) else path,
+                'label': display_text(target, 200)}
+    if re.match(r'^https://', target, re.I) or re.match(r'^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$', target, re.ASCII):
+        return {'kind': 'remote', 'repo': clean_repo(target)}
+    _usage('%s: no such file, and not OWNER/REPO' % display_text(target, 200))
+
+
+def _remote_opts(ctx):
+    env = ctx['env']
+    return {'origin': clean_origin(env.get('GITBILLS_ORIGIN')), 'github_api': clean_api_base(env.get('GITBILLS_GITHUB_API')),
+            'token': env.get('GITHUB_TOKEN') or env.get('GH_TOKEN') or None}
+
+
+def _cmd_policy(args, ctx):
+    opts, pos = _parse_args(args, (), ['--init', '--write', '--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['policy'])
+        return 0
+    if len(pos) > 1:
+        _usage('unexpected argument %s' % display_text(pos[1], 60))
+    if opts.get('--write') and not opts.get('--init'):
+        _usage('--write needs --init')
+    if opts.get('--init'):
+        if not opts.get('--write'):
+            ctx['out'](ascii_json({'protocol': POLICY_PROTOCOL, 'block': POLICY_BLOCK}) if opts.get('--json') else POLICY_BLOCK)
+            return 0
+        t = _policy_target(pos[0] if pos else None, ctx)
+        if t['kind'] != 'local':
+            _usage('--init --write writes a local AGENTS.md: pass a folder or a file path')
+        existing = ''
+        if os.path.lexists(t['file']):
+            r = safe_read_file(t['file'], 262_144)
+            if 'error' in r:
+                _usage('%s: %s' % (t['label'], READ_ERRORS[r['error']]))
+            existing = decode_utf8(r['bytes'])
+        try:
+            nxt = append_policy_block(existing)
+        except ValueError as e:
+            ctx['err']('gitbills policy: %s' % e)
+            return 1
+        suffix = nxt[len(existing):]
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
+        fd = os.open(t['file'], flags, 0o644)
+        try:
+            os.write(fd, suffix.encode('utf-8'))
+        finally:
+            os.close(fd)
+        ctx['out']('gitbills policy: added "## Pull requests from agents" to %s' % t['label'])
+        return 0
+    t = _policy_target(pos[0] if pos else None, ctx)
+    if t['kind'] == 'remote':
+        o = _remote_opts(ctx)
+        r = fetch_remote_policy(t['repo'], o['origin'], o['github_api'], o['token'], ctx['opener'])
+        text = r['text'] or ''
+        source = '%s (no AGENTS.md)' % r['source'] if r['text'] is None else r['source']
+    else:
+        r = safe_read_file(t['file'], 262_144)
+        if r.get('error') == 'missing':
+            text, source = '', '%s (missing)' % t['label']
+        elif 'error' in r:
+            _usage('%s: %s' % (t['label'], READ_ERRORS[r['error']]))
+        else:
+            text, source = decode_utf8(r['bytes']), t['label']
+    p = parse_policy(text)
+    ctx['out'](ascii_json(dict(p, source=source)) if opts.get('--json') else format_policy_terminal(p, source))
+    return 0 if p['found'] else 1
+
+
+def _cmd_triage(args, ctx):
+    opts, pos = _parse_args(args, ['--limit'], ['--json', '--markdown'])
+    if opts.get('--help'):
+        ctx['out'](HELP['triage'])
+        return 0
+    _exclusive(opts, ['--json', '--markdown'])
+    if len(pos) != 1:
+        _usage('name one repository: gitbills triage OWNER/REPO')
+    repo = clean_repo(pos[0])
+    limit = 12
+    if '--limit' in opts:
+        if not re.match(r'^[0-9]{1,2}$', opts['--limit'], re.ASCII) or not 1 <= int(opts['--limit']) <= 20:
+            _usage('--limit must be 1 to 20')
+        limit = int(opts['--limit'])
+    o = _remote_opts(ctx)
+    t = fetch_triage(repo, o['origin'], limit, ctx['opener'])
+    fill_head_shas(t, o['github_api'], o['token'], ctx['opener'])
+    ctx['out'](ascii_json(t) if opts.get('--json') else format_triage_markdown(t) if opts.get('--markdown') else format_triage_terminal(t))
+    return 0
+
+
+def _cmd_receipt(args, ctx):
+    opts, pos = _parse_args(args, (), ['--json', '--markdown'])
+    if opts.get('--help'):
+        ctx['out'](HELP['receipt'])
+        return 0
+    _exclusive(opts, ['--json', '--markdown'])
+    if len(pos) != 1:
+        _usage('name one pull request: gitbills receipt OWNER/REPO#N')
+    repo, number = parse_pr_ref(pos[0])
+    r = fetch_receipt(repo, number, _remote_opts(ctx)['origin'], ctx['opener'])
+    ctx['out'](ascii_json(r) if opts.get('--json') else format_receipt_markdown(r) if opts.get('--markdown') else format_receipt_terminal(r))
+    return 0
+
+
+_GH_ENV = {'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1', 'NO_COLOR': '1', 'GH_PAGER': 'cat'}
+
+
+def _default_run(file, args, cwd, env, input_text=None):
+    """Run a program without a shell: {'ok', 'stdout'}. The body travels on stdin, never through argv or a shell."""
+    full = dict(env)
+    full.update(_GH_ENV)
+    try:
+        p = subprocess.run([file, *args], cwd=cwd, env=full, input=(input_text or '').encode('utf-8'),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60, shell=False, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return {'ok': False, 'stdout': ''}
+    return {'ok': p.returncode == 0, 'stdout': decode_utf8(p.stdout)}
+
+
+def _cmd_vouch(args, ctx):
+    opts, pos = _parse_args(args, (), ['--scout', '--post'])
+    if opts.get('--help'):
+        ctx['out'](HELP['vouch'])
+        return 0
+    if len(pos) != 2:
+        _usage('usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]')
+    repo, number = parse_pr_ref(pos[0])
+    sha = clean_sha(pos[1])
+    command = vouch_command(sha, bool(opts.get('--scout')))
+    if not opts.get('--post'):
+        ctx['out'](command)
+        return 0
+    gh = find_executable('gh', ctx['env'], (ctx['cwd'], find_repo_root(ctx['cwd']) or ctx['cwd']))
+    if not gh:
+        ctx['err']('gitbills vouch: gh (GitHub CLI) was not found on PATH outside this checkout; paste this comment yourself:')
+        ctx['out'](command)
+        return 1
+    head = ctx['run'](gh, ['api', 'repos/%s/pulls/%d' % (repo, number), '--jq', '.head.sha'], ctx['cwd'], ctx['env'])
+    head_sha = head['stdout'].strip().lower() if head['ok'] else ''
+    if not re.match(r'^[0-9a-f]{40}$', head_sha, re.ASCII):
+        ctx['err']('gitbills vouch: could not read the head commit of %s#%d with gh api' % (repo, number))
+        return 1
+    if head_sha != sha:
+        ctx['err']('gitbills vouch: not posted: %s#%d is now at %s, not %s. Review that commit, then vouch for it.' % (repo, number, head_sha, sha))
+        return 1
+    posted = ctx['run'](gh, ['pr', 'comment', str(number), '--repo', repo, '--body-file', '-'], ctx['cwd'], ctx['env'], command + '\n')
+    if not posted['ok']:
+        ctx['err']('gitbills vouch: gh pr comment failed for %s#%d' % (repo, number))
+        return 1
+    ctx['out']('Posted on %s#%d: %s' % (repo, number, command))
+    return 0
+
+
+def _cmd_standing(args, ctx):
+    opts, pos = _parse_args(args, (), ['--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['standing'])
+        return 0
+    if len(pos) != 1:
+        _usage('name one GitHub login: gitbills standing LOGIN')
+    s = fetch_standing(clean_login(pos[0]), _remote_opts(ctx)['origin'], ctx['opener'])
+    ctx['out'](ascii_json(s) if opts.get('--json') else format_standing_terminal(s))
+    return 0
+
+
+_COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
+             'vouch': _cmd_vouch, 'standing': _cmd_standing}
+
+
+def _print_to(stream):
+    def write(s):
+        stream.write(s + '\n')
+        stream.flush()
+    return write
+
+
+def main(argv=None, out=None, err=None, env=None, cwd=None, read_stdin=None, run=None, opener=None) -> int:
+    if out is None or err is None:
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace', newline='\n')
+            except (AttributeError, ValueError):  # pragma: no cover
+                pass
+    ctx = {'out': out or _print_to(sys.stdout), 'err': err or _print_to(sys.stderr),
+           'env': dict(os.environ) if env is None else env, 'cwd': cwd or os.getcwd(),
+           'read_stdin': read_stdin or read_stdin_bounded, 'run': run or _default_run, 'opener': opener}
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv or argv[0] in ('--help', '-h', 'help'):
+        ctx['out'](USAGE)
+        return 0
+    if argv[0] in ('--version', '-v', 'version'):
+        ctx['out'](VERSION)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    handler = _COMMANDS.get(cmd)
+    if handler is None:
+        ctx['err']('gitbills: unknown command %s\n\n%s' % (display_text(cmd, 60), USAGE))
+        return 2
+    try:
+        return handler(rest, ctx)
+    except GitBillsError as e:
+        ctx['err']('gitbills %s: %s' % (cmd, e.message))
+        return 2 if e.code in _USAGE_CODES else 1
+
+
+if __name__ == '__main__':  # pragma: no cover
+    raise SystemExit(main())
