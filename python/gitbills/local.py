@@ -25,7 +25,7 @@ from .vouch import clean_repo
 GIT_ENV = {'GIT_TERMINAL_PROMPT': '0', 'GIT_OPTIONAL_LOCKS': '0', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': 'none',
            'GIT_PAGER': 'cat', 'PAGER': 'cat'}
 # Before every command: no fsmonitor, no hooks, no index refresh, and submodules as one line each (see src/local.js).
-GIT_PRE = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=%s' % os.devnull, '-c', 'diff.autoRefreshIndex=false',
+GIT_PRE = ('-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=%s' % ('//./NUL' if sys.platform == 'win32' else '/dev/null'), '-c', 'diff.autoRefreshIndex=false',
            '-c', 'diff.submodule=short')
 _BASE_RE = re.compile(r'^[A-Za-z0-9_@][A-Za-z0-9._/@{}~^+-]{0,254}\Z', re.ASCII)
 _SHA_RE = re.compile(r'^[0-9a-f]{40,64}\Z', re.ASCII)

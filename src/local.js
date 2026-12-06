@@ -12,7 +12,7 @@ import {cleanRepo} from './vouch.js';
 export const GIT_ENV = Object.freeze({GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1',
   GIT_ALLOW_PROTOCOL: 'none', GIT_PAGER: 'cat', PAGER: 'cat'});
 // No fsmonitor, hooks or index refresh, and submodules as one line (a recursive diff obeys the submodule's own config).
-export const GIT_PRE = Object.freeze(['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${process.platform === 'win32' ? 'nul' : '/dev/null'}`,
+export const GIT_PRE = Object.freeze(['-c', 'core.fsmonitor=false', '-c', `core.hooksPath=${process.platform === 'win32' ? '//./NUL' : '/dev/null'}`,
   '-c', 'diff.autoRefreshIndex=false', '-c', 'diff.submodule=short']);
 const BASE_RE = /^[A-Za-z0-9_@][A-Za-z0-9._\/@{}~^+-]{0,254}$/;
 const SHA_RE = /^[0-9a-f]{40,64}$/;
