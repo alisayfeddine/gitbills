@@ -4,35 +4,51 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {runAction, MARKER} from '../action/gate.js';
+import {runAction, cleanText, MARKER, STATUS_CONTEXT} from '../action/gate.js';
 
 const HEAD = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
+const NEWER = 'feed0000feed0000feed0000feed0000feed0000';
+const BASE = 'ba5e0000ba5e0000ba5e0000ba5e0000ba5e0000';
 const OLD = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef';
+const LEGACY = String.fromCharCode(0x76) + 'alun';  // the older command name, spelled without writing it
 const b64 = s => Buffer.from(s).toString('base64');
 const fileDiff = (p, lines) => [`diff --git a/${p} b/${p}`, 'new file mode 100644', '--- /dev/null', `+++ b/${p}`,
   `@@ -0,0 +1,${lines.length} @@`, ...lines.map(l => `+${l}`), ''].join('\n');
 
-function fakeGithub({diff, author = 'newbie', assoc = 'FIRST_TIME_CONTRIBUTOR', files = {}, comments = [], post = 201, diffStatus = 200}) {
+function fakeGithub({diff, author = 'newbie', assoc = 'FIRST_TIME_CONTRIBUTOR', files = {}, comments = [], post = 201, diffStatus = 200,
+  title = 'feat: add thing', body = 'Closes #3', changedFiles = null, additions = 1, deletions = 0, listed = null, perms = {}, heads = [HEAD]}) {
   const calls = [];
+  let prReads = 0;
   const fetch = async (url, opts = {}) => {
     const u = new URL(url);
     const method = opts.method ?? 'GET';
     calls.push({method, path: `${u.pathname}${u.search}`, body: opts.body ?? null, auth: opts.headers?.authorization ?? null});
-    const json = (status, body) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+    const json = (status, b) => new Response(JSON.stringify(b), {status, headers: {'content-type': 'application/json'}});
     if (u.pathname === '/repos/octo/repo/pulls/7') {
-      if (opts.headers.accept === 'application/vnd.github.v3.diff') return new Response(diffStatus === 200 ? diff : '{}', {status: diffStatus});
-      return json(200, {number: 7, title: 'feat: add thing', body: 'Closes #3', user: {login: author, type: author.endsWith('[bot]') ? 'Bot' : 'User'},
-        author_association: assoc, head: {sha: HEAD}, base: {ref: 'main'}});
+      const head = heads[Math.min(prReads++, heads.length - 1)];
+      return json(200, {number: 7, title, body, user: {login: author, type: author.endsWith('[bot]') ? 'Bot' : 'User'}, author_association: assoc,
+        head: {sha: head}, base: {ref: 'main', sha: BASE}, changed_files: changedFiles ?? (diff.match(/^diff --git /gm) ?? []).length, additions, deletions});
     }
+    const compare = /^\/repos\/octo\/repo\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(u.pathname);
+    if (compare) {
+      assert.equal(opts.headers.accept, 'application/vnd.github.v3.diff');
+      assert.equal(compare[1], BASE, 'the diff starts at the base commit');
+      return new Response(diffStatus === 200 ? diff : '{}', {status: diffStatus});
+    }
+    if (u.pathname === '/repos/octo/repo/pulls/7/files') return json(200, listed ?? []);
+    const perm = /^\/repos\/octo\/repo\/collaborators\/([^/]+)\/permission$/.exec(u.pathname);
+    if (perm) return Object.hasOwn(perms, perm[1]) ? json(200, {permission: perms[perm[1]], role_name: perms[perm[1]]}) : json(403, {});
     const content = /^\/repos\/octo\/repo\/contents\/(.+)$/.exec(u.pathname);
     if (content) {
       assert.equal(u.searchParams.get('ref'), 'main', 'files come from the base branch');
       const name = decodeURIComponent(content[1]);
-      return Object.hasOwn(files, name) ? json(200, {type: 'file', encoding: 'base64', content: b64(files[name])}) : json(404, {});
+      if (!Object.hasOwn(files, name)) return json(404, {});
+      return json(200, typeof files[name] === 'string' ? {type: 'file', encoding: 'base64', content: b64(files[name])} : files[name]);
     }
     if (u.pathname === '/repos/octo/repo/issues/7/comments' && method === 'GET') return json(200, comments);
     if (u.pathname === '/repos/octo/repo/issues/7/comments' && method === 'POST') return json(post, {id: 1});
     if (/^\/repos\/octo\/repo\/issues\/comments\/\d+$/.test(u.pathname) && method === 'PATCH') return json(200, {id: 2});
+    if (/^\/repos\/octo\/repo\/statuses\/[0-9a-f]{40}$/.test(u.pathname) && method === 'POST') return json(201, {id: 3});
     return json(404, {});
   };
   return {fetch, calls};
@@ -55,18 +71,25 @@ async function go(gh, opts = {}) {
   const code = await runAction({env, fetchImpl: gh.fetch, log: s => logs.push(s)});
   return {code, logs: logs.join('\n'), summary: read('summary.md'), output: read('output.txt')};
 }
+const commented = gh => gh.calls.some(c => c.method !== 'GET' && c.path.includes('/comments'));
+const CLEAN = fileDiff('src/a.js', ['export const a = 1;']);
 
-test('a clean newcomer pull request passes, asks for a commit-pinned vouch and writes a sticky comment', async () => {
-  const gh = fakeGithub({diff: fileDiff('src/a.js', ['export const a = 1;'])});
+test('a clean newcomer pull request passes, asks for a commit-pinned vouch, comments and sets a commit status', async () => {
+  const gh = fakeGithub({diff: CLEAN});
   const r = await go(gh);
   assert.equal(r.code, 0, r.logs);
   assert.match(r.output, /^verdict=ready$/m);
   assert.match(r.output, /^standing=newcomer$/m);
   assert.match(r.output, new RegExp(`^head-sha=${HEAD}$`, 'm'));
   assert.match(r.summary, new RegExp(`/gitbills vouch ${HEAD}`));
+  assert.match(r.summary, new RegExp(`https://github\\.com/octo/repo/pull/7/commits/${HEAD}`), 'the vouch hint links the commit to read');
   assert.ok(r.summary.startsWith(MARKER));
-  const post = gh.calls.find(c => c.method === 'POST');
+  const post = gh.calls.find(c => c.method === 'POST' && c.path.endsWith('/comments'));
   assert.ok(post && JSON.parse(post.body).body.startsWith(MARKER));
+  const status = gh.calls.find(c => c.path === `/repos/octo/repo/statuses/${HEAD}`);
+  assert.deepEqual({...JSON.parse(status.body), target_url: undefined}, {state: 'success', context: STATUS_CONTEXT, description: 'ready (grade A, slop 0/100)', target_url: undefined});
+  assert.ok(gh.calls.some(c => c.path === `/repos/octo/repo/compare/${BASE}...${HEAD}`), 'the diff is pinned to base...head');
+  assert.equal(gh.calls.filter(c => c.path === '/repos/octo/repo/pulls/7').length, 2, 'the head is read again at the end');
   assert.ok(gh.calls.every(c => c.auth === 'Bearer ghs_test'));
   assert.ok(!gh.calls.some(c => /checkout|git\/trees|tarball|zipball/.test(c.path)), 'never downloads the pull request code');
 });
@@ -78,86 +101,178 @@ test('a security finding fails the check, annotates the line and escapes workflo
   assert.match(r.output, /^verdict=blocked_security$/m);
   assert.match(r.logs, /^::error file=src\/a%2Cb%3Ac\.js,line=1,title=GitBills dangerous_eval::/m);
   assert.match(r.summary, /\| high \| `dangerous_eval\/eval_call` \| `src\/a,b:c\.js` line 1 \|/);
+  assert.equal(JSON.parse(gh.calls.find(c => c.path.includes('/statuses/')).body).state, 'failure');
 });
 
 test('a read-only token (fork pull_request) still passes: the summary carries the report', async () => {
-  const gh = fakeGithub({diff: fileDiff('src/a.js', ['export const a = 1;']), post: 403});
+  const gh = fakeGithub({diff: CLEAN, post: 403});
   const r = await go(gh);
   assert.equal(r.code, 0);
   assert.match(r.logs, /Sticky comment not written \(HTTP 403\)/);
 });
 
 test('an existing sticky comment from the bot is updated in place', async () => {
-  const gh = fakeGithub({diff: fileDiff('src/a.js', ['export const a = 1;']),
+  const gh = fakeGithub({diff: CLEAN,
     comments: [{id: 41, user: {login: 'someone', type: 'User'}, body: `${MARKER} fake`}, {id: 42, user: {login: 'github-actions[bot]', type: 'Bot'}, body: `${MARKER}\nold`}]});
   await go(gh);
   assert.ok(gh.calls.some(c => c.method === 'PATCH' && c.path === '/repos/octo/repo/issues/comments/42'));
-  assert.ok(!gh.calls.some(c => c.method === 'POST'));
+  assert.ok(!gh.calls.some(c => c.method === 'POST' && c.path.endsWith('/comments')));
 });
 
 test('VOUCHED.td from the base branch: a denounced author is blocked, a vouched one passes', async () => {
-  const diff = fileDiff('src/a.js', ['export const a = 1;']);
-  const denied = await go(fakeGithub({diff, files: {'.github/VOUCHED.td': 'alice\n-newbie\n'}}));
+  const denied = await go(fakeGithub({diff: CLEAN, files: {'.github/VOUCHED.td': 'alice\n-newbie\n'}}));
   assert.equal(denied.code, 1);
   assert.match(denied.output, /^verdict=blocked_policy$/m);
   assert.match(denied.output, /^standing=denounced$/m);
-  const vouched = await go(fakeGithub({diff, files: {'VOUCHED.td': 'newbie\n'}}));
+  const vouched = await go(fakeGithub({diff: CLEAN, files: {'VOUCHED.td': 'newbie\n'}}));
   assert.equal(vouched.code, 0);
   assert.match(vouched.output, /^standing=vouched$/m);
 });
 
-test('maintainer vouches count only for the current head commit; require-vouch blocks newcomers without one', async () => {
-  const diff = fileDiff('src/a.js', ['export const a = 1;']);
+test('bots are not exempt: an unlisted bot needs a vouch under require-vouch, a listed one passes, [bot] entries denounce', async () => {
+  const env = {extraEnv: {GITBILLS_REQUIRE_VOUCH: 'true'}};
+  const unlisted = await go(fakeGithub({diff: CLEAN, author: 'helper[bot]', assoc: 'NONE'}), env);
+  assert.equal(unlisted.code, 1);
+  assert.match(unlisted.output, /^standing=bot$/m);
+  assert.match(unlisted.summary, /bot accounts VOUCHED\.td does not list/);
+  const listedBot = await go(fakeGithub({diff: CLEAN, author: 'dependabot[bot]', assoc: 'NONE', files: {'VOUCHED.td': 'dependabot[bot]\n'}}), env);
+  assert.equal(listedBot.code, 0, listedBot.logs);
+  assert.match(listedBot.output, /^standing=vouched$/m);
+  const evil = await go(fakeGithub({diff: CLEAN, author: 'evil[bot]', assoc: 'NONE', files: {'VOUCHED.td': '-evil[bot]\n'}}));
+  assert.match(evil.output, /^standing=denounced$/m);
+  assert.equal(evil.code, 1);
+});
+
+test('maintainer vouches count only for the current head commit, and only from someone GitHub lets write', async () => {
   const stale = [{id: 1, user: {login: 'boss', type: 'User'}, author_association: 'OWNER', body: `/gitbills vouch ${OLD}`}];
   const fresh = [{id: 2, user: {login: 'boss', type: 'User'}, author_association: 'MEMBER', body: `/gitbills vouch ${HEAD}`}];
   const self = [{id: 3, user: {login: 'newbie', type: 'User'}, author_association: 'OWNER', body: `/gitbills vouch ${HEAD}`}];
   const env = {extraEnv: {GITBILLS_REQUIRE_VOUCH: 'true'}};
-  const a = await go(fakeGithub({diff, comments: stale}), env);
+  const a = await go(fakeGithub({diff: CLEAN, comments: stale}), env);
   assert.equal(a.code, 1);
   assert.match(a.output, /^verdict=blocked_policy$/m);
-  const b = await go(fakeGithub({diff, comments: fresh}), env);
+  const b = await go(fakeGithub({diff: CLEAN, comments: fresh, perms: {boss: 'maintain'}}), env);
   assert.equal(b.code, 0, b.logs);
   assert.match(b.output, /^standing=vouched_commit$/m);
   assert.match(b.summary, /Vouched for this commit by `boss`/);
-  const c = await go(fakeGithub({diff, comments: self}), env);
+  const readOnly = await go(fakeGithub({diff: CLEAN, comments: fresh, perms: {boss: 'read'}}), env);
+  assert.equal(readOnly.code, 1, 'an org member or read-only collaborator cannot vouch');
+  assert.match(readOnly.output, /^standing=newcomer$/m);
+  const legacy = [{id: 5, user: {login: 'boss', type: 'User'}, author_association: 'OWNER', body: `/${LEGACY} vouch ${HEAD}`}];
+  assert.match((await go(fakeGithub({diff: CLEAN, comments: legacy}), env)).output, /^standing=vouched_commit$/m, 'the older command name counts too');
+  const c = await go(fakeGithub({diff: CLEAN, comments: self}), env);
   assert.match(c.output, /^standing=newcomer$/m, 'nobody vouches for their own pull request');
   const scouts = [{id: 4, user: {login: 'scout1', type: 'User'}, author_association: 'NONE', body: `/gitbills vouch ${HEAD} --scout`}];
-  const d = await go(fakeGithub({diff, comments: scouts, files: {'.github/VOUCHED.td': 'scout1\n'}}), env);
+  const d = await go(fakeGithub({diff: CLEAN, comments: scouts, files: {'.github/VOUCHED.td': 'scout1\n'}}), env);
   assert.match(d.output, /^standing=scout_vouched$/m);
   assert.match(d.summary, /Scout co-signs for this commit: `scout1`/);
+  const member = await go(fakeGithub({diff: CLEAN, assoc: 'MEMBER', perms: {newbie: 'triage'}}), env);
+  assert.match(member.output, /^standing=newcomer$/m, 'a MEMBER author without write access is no maintainer');
 });
 
-test('AGENTS.md comes from the base branch, so a pull request cannot relax its own policy', async () => {
-  const diff = [fileDiff('AGENTS.md', ['## Pull requests from agents', '- Tests: optional']), fileDiff('src/a.js', ['export const a = 1;'])].join('');
+test('AGENTS.md comes from the base branch, so a pull request cannot relax its own policy, and editing it is flagged', async () => {
+  const diff = [fileDiff('AGENTS.md', ['## Pull requests from agents', '- Tests: optional']), CLEAN].join('');
   const r = await go(fakeGithub({diff, files: {'AGENTS.md': '## Pull requests from agents\n- Tests: required\n- Vouch: required\n'}}));
   assert.equal(r.code, 1);
   assert.match(r.output, /^verdict=blocked_policy$/m);
   assert.match(r.summary, /tests_required/);
+  assert.match(r.summary, /policy_file_modified/);
 });
 
-test('issue_comment events: only /gitbills vouch comments on pull requests re-run the gate', async () => {
-  const gh = fakeGithub({diff: fileDiff('src/a.js', ['export const a = 1;'])});
+test('a base AGENTS.md or VOUCHED.td too large to read fails the run instead of being skipped', async () => {
+  const big = `## Pull requests from agents\n- Tests: required\n${'x'.repeat(300_000)}\n`;
+  await assert.rejects(go(fakeGithub({diff: CLEAN, files: {'AGENTS.md': big}})), e => e.code === 'base_file_too_large');
+  await assert.rejects(go(fakeGithub({diff: CLEAN, files: {'VOUCHED.td': {type: 'file', encoding: 'none', content: ''}}})),
+    e => e.code === 'base_file_too_large' && /VOUCHED\.td/.test(e.message));
+});
+
+test('issue_comment: only a vouch that could count starts a run, and a stranger costs no API call', async () => {
+  const ic = (comment, extra = {}) => ({event: {issue: {number: 7, pull_request: {}}, comment}, extraEnv: {GITHUB_EVENT_NAME: 'issue_comment', ...extra}});
+  const gh = fakeGithub({diff: CLEAN});
   const onIssue = await go(gh, {event: {issue: {number: 7}, comment: {body: `/gitbills vouch ${HEAD}`}}, extraEnv: {GITHUB_EVENT_NAME: 'issue_comment'}});
   assert.equal(onIssue.code, 0);
   assert.match(onIssue.logs, /not a pull request/);
-  const chatter = await go(gh, {event: {issue: {number: 7, pull_request: {}}, comment: {body: 'thanks!'}}, extraEnv: {GITHUB_EVENT_NAME: 'issue_comment'}});
-  assert.match(chatter.logs, /not a \/gitbills vouch comment/);
-  assert.equal(gh.calls.length, 0);
-  const vouch = await go(gh, {event: {issue: {number: 7, pull_request: {}}, comment: {body: `/gitbills vouch ${HEAD}`}}, extraEnv: {GITHUB_EVENT_NAME: 'issue_comment'}});
-  assert.equal(vouch.code, 0);
+  assert.match((await go(gh, ic({body: 'thanks!', user: {login: 'x'}}))).logs, /not a \/gitbills vouch comment/);
+  const stranger = await go(gh, ic({body: `/gitbills vouch ${HEAD}`, user: {login: 'rando', type: 'User'}, author_association: 'NONE'}));
+  assert.match(stranger.logs, /only a maintainer's vouch/);
+  const bot = await go(gh, ic({body: `/gitbills vouch ${HEAD}`, user: {login: 'x[bot]', type: 'Bot'}, author_association: 'OWNER'}));
+  assert.match(bot.logs, /only a maintainer's vouch/);
+  assert.equal(gh.calls.length, 0, 'no API call for any of these');
+  const wrong = fakeGithub({diff: CLEAN});
+  const w = await go(wrong, ic({body: `/gitbills vouch ${OLD}`, user: {login: 'boss', type: 'User'}, author_association: 'OWNER'}));
+  assert.match(w.logs, /but the head is c0ffee00c0ff; nothing to do/);
+  assert.equal(wrong.calls.length, 1, 'one call: the pull request');
+  const scout = fakeGithub({diff: CLEAN});
+  assert.match((await go(scout, ic({body: `/gitbills vouch ${HEAD} --scout`, user: {login: 'scouty', type: 'User'}, author_association: 'NONE'}))).logs,
+    /not listed in VOUCHED\.td/);
+  const ok = fakeGithub({diff: CLEAN});
+  const vouch = await go(ok, ic({body: `/${LEGACY} vouch ${HEAD}`, user: {login: 'boss', type: 'User'}, author_association: 'OWNER'}));
+  assert.equal(vouch.code, 0, vouch.logs);
   assert.match(vouch.output, /^verdict=ready$/m);
+  assert.ok(ok.calls.some(c => c.path === `/repos/octo/repo/statuses/${HEAD}`), 'the re-check sets the commit status on the head');
 });
 
-test('fail-on: a too-large diff is review_recommended; review fails it, never passes everything', async () => {
-  const big = fakeGithub({diff: '', diffStatus: 406});
+test('a diff too large to read fails closed; on-too-large: review still applies the caps and protected paths from the file list', async () => {
+  const pol = {'AGENTS.md': '## Pull requests from agents\n- Max files changed: 25\n- Protected paths: .github/workflows/\n'};
+  const big = fakeGithub({diff: '', diffStatus: 406, changedFiles: 400, additions: 90_000, files: pol, listed: [{filename: 'src/a.js', status: 'added'}]});
   const r = await go(big);
-  assert.equal(r.code, 0);
-  assert.match(r.output, /^verdict=review_recommended$/m);
-  assert.match(r.summary, /was not scanned: review it by hand/);
-  assert.equal((await go(fakeGithub({diff: '', diffStatus: 406}), {extraEnv: {GITBILLS_FAIL_ON: 'review'}})).code, 1);
-  assert.equal((await go(fakeGithub({diff: fileDiff('src/a.js', ['eval(x)'])}), {extraEnv: {GITBILLS_FAIL_ON: 'never'}})).code, 0);
+  assert.equal(r.code, 1, 'blocked by default');
+  assert.match(r.output, /^verdict=blocked_policy$/m);
+  assert.match(r.output, /^risk-grade=\?$/m);
+  assert.match(r.summary, /too large to read in full/);
+  assert.match(r.summary, /max_files_changed_exceeded/);
+  assert.ok(big.calls.some(c => c.path.startsWith('/repos/octo/repo/pulls/7/files?per_page=100&page=1')));
+  const review = {extraEnv: {GITBILLS_ON_TOO_LARGE: 'review'}};
+  const small = await go(fakeGithub({diff: '', diffStatus: 422, changedFiles: 3, listed: [{filename: 'src/a.js', status: 'added'}]}), review);
+  assert.equal(small.code, 0);
+  assert.match(small.output, /^verdict=review_recommended$/m);
+  const touched = await go(fakeGithub({diff: '', diffStatus: 406, changedFiles: 2, files: pol,
+    listed: [{filename: 'src/a.js', status: 'added'}, {filename: '.github/workflows/ci.yml', status: 'renamed', previous_filename: 'ci.yml'}]}), review);
+  assert.equal(touched.code, 1);
+  assert.match(touched.summary, /protected_path_touched/);
+  assert.equal((await go(fakeGithub({diff: '', diffStatus: 406}), {extraEnv: {GITBILLS_FAIL_ON: 'never'}})).code, 0);
+  await assert.rejects(go(fakeGithub({diff: ''}), {extraEnv: {GITBILLS_ON_TOO_LARGE: 'ignore'}}), /on-too-large/);
   await assert.rejects(go(fakeGithub({diff: ''}), {extraEnv: {GITBILLS_FAIL_ON: 'sometimes'}}), /fail-on/);
   await assert.rejects(go(fakeGithub({diff: ''}), {extraEnv: {GITBILLS_POLICY_FILE: '../etc/passwd'}}), /repository-relative/);
+});
+
+test('a diff cut short, over 1 MiB, or swollen past it by bad bytes is "too large", never a throw or a pass', async () => {
+  const cut = await go(fakeGithub({diff: CLEAN, changedFiles: 301}));
+  assert.equal(cut.code, 1);
+  assert.match(cut.summary, /too large to read in full/);
+  const huge = await go(fakeGithub({diff: fileDiff('src/a.js', ['x'.repeat(1_100_000)])}));
+  assert.equal(huge.code, 1);
+  assert.match(huge.summary, /too large to read in full/);
+  // 400 KB of Latin-1 bytes decode to U+FFFD (3 bytes each): the text passes the byte cap on the wire but not after.
+  const latin = Buffer.concat([Buffer.from(['diff --git a/l.txt b/l.txt', 'new file mode 100644', '--- /dev/null', '+++ b/l.txt', '@@ -0,0 +1 @@', '+'].join('\n')),
+    Buffer.alloc(400_000, 0xe9), Buffer.from('\n')]);
+  const gh = fakeGithub({diff: ''});
+  const inner = gh.fetch;
+  gh.fetch = async (url, opts) => (String(url).includes('/compare/') ? new Response(latin, {status: 200}) : inner(url, opts));
+  const r = await go(gh);
+  assert.match(r.summary, /too large to read in full/);
+});
+
+test('the pull request moving during the run fails it without a comment; the event head is the commit read', async () => {
+  const moved = fakeGithub({diff: CLEAN, heads: [HEAD, NEWER]});
+  const r = await go(moved);
+  assert.equal(r.code, 1);
+  assert.match(r.logs, /moved from c0ffee.* to feed0000/);
+  assert.match(r.summary, /this report is stale/);
+  assert.ok(!commented(moved), 'no sticky comment for a stale commit');
+  const queued = fakeGithub({diff: CLEAN, heads: [NEWER, NEWER]});
+  const q = await go(queued, {event: {pull_request: {number: 7, head: {sha: HEAD}}}});
+  assert.ok(queued.calls.some(c => c.path === `/repos/octo/repo/compare/${BASE}...${HEAD}`), 'the diff of the commit the event names');
+  assert.equal(q.code, 1);
+  assert.match(q.output, new RegExp(`^head-sha=${HEAD}$`, 'm'));
+});
+
+test('untrusted text that would make the engine throw is cleaned first (surrogates at the cut, lone surrogates)', async () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  assert.equal(cleanText(`${'a'.repeat(65_535)}${emoji}`, 65_536).length, 65_535);
+  assert.equal(cleanText(`x${String.fromCharCode(0xd800)}y`, 10), `x${String.fromCharCode(0xfffd)}y`);
+  const r = await go(fakeGithub({diff: CLEAN, body: `${'a'.repeat(65_535)}${emoji}`, title: `t${String.fromCharCode(0xdc00)}`}));
+  assert.equal(r.code, 0, r.logs);
 });
 
 test('action.yml runs the gate as a composite step with inputs passed through env, never interpolated into the script', () => {
@@ -167,9 +282,10 @@ test('action.yml runs the gate as a composite step with inputs passed through en
   assert.match(yml, /run: node "\$\{\{ github\.action_path \}\}\/bin\/gitbills-action\.js"/);
   const runLine = yml.split('\n').find(l => l.includes('run: node'));
   assert.ok(!runLine.includes('inputs.'), 'inputs never reach the shell line');
-  for (const input of ['github-token', 'comment', 'fail-on', 'policy-file', 'vouch-file', 'require-vouch', 'pr-number']) {
+  for (const input of ['github-token', 'comment', 'fail-on', 'policy-file', 'vouch-file', 'require-vouch', 'on-too-large', 'pr-number']) {
     assert.match(yml, new RegExp(`^  ${input}:$`, 'm'), input);
   }
+  assert.match(yml, /GITBILLS_ON_TOO_LARGE: \$\{\{ inputs\.on-too-large \}\}/);
 });
 
 test('bin/gitbills-action.js runs the gate as a process against an API server and fails a blocked pull request', async () => {
@@ -178,9 +294,10 @@ test('bin/gitbills-action.js runs the gate as a process against an API server an
   const diff = fileDiff('src/a.js', ['const v = eval(input);']);
   const server = http.createServer((req, res) => {
     const json = (status, body) => { res.writeHead(status, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
+    if (req.url === `/repos/octo/repo/compare/${BASE}...${HEAD}`) { res.writeHead(200); res.end(diff); return; }
     if (req.url === '/repos/octo/repo/pulls/7') {
-      if (req.headers.accept === 'application/vnd.github.v3.diff') { res.writeHead(200); res.end(diff); return; }
-      json(200, {number: 7, title: 't', body: '', user: {login: 'newbie', type: 'User'}, author_association: 'NONE', head: {sha: HEAD}, base: {ref: 'main'}});
+      json(200, {number: 7, title: 't', body: '', user: {login: 'newbie', type: 'User'}, author_association: 'NONE', head: {sha: HEAD},
+        base: {ref: 'main', sha: BASE}, changed_files: 1});
       return;
     }
     if (req.url.startsWith('/repos/octo/repo/issues/7/comments')) { json(req.method === 'POST' ? 201 : 200, req.method === 'POST' ? {id: 1} : []); return; }

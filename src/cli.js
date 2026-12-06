@@ -6,9 +6,10 @@ import {MAX_DIFF_BYTES} from './diff.js';
 import {evaluatePreflight, formatPreflightTerminal, renderAgentRule, cleanOrigin, MAX_BODY_CHARS} from './preflight.js';
 import {parsePolicy, formatPolicyTerminal, appendPolicyBlock, POLICY_BLOCK, POLICY_PROTOCOL} from './policy.js';
 import {cleanRepo, cleanLogin, cleanSha, parsePrRef, vouchCommand} from './vouch.js';
-import {VERSION, cleanApiBase, fetchRemotePolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
+import {VERSION} from './version.js';
+import {cleanApiBase, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
   fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal} from './remote.js';
-import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, safeReadFile,
+import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
 
@@ -32,16 +33,18 @@ Run gitbills <command> --help for one command.`;
 const HELP = {
   preflight: `Usage: gitbills preflight [options]   (offline: the 14 security rules, slop heuristics, AGENTS.md policy)
   --diff FILE|-      a unified diff file, or - for standard input (at most ${MAX_DIFF_BYTES} bytes)
-  --base REF         git diff REF...HEAD (default: the working tree against the merge base with origin's default branch)
+  --base REF         git diff REF...HEAD (default: the working tree against the merge base with upstream's, else
+                     origin's, default branch; exit 2 when that base is missing or already holds HEAD)
   --title, --body    the pull request title and body (--body-file FILE|- reads the body)
   --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
-  --policy FILE      a policy file instead of the root AGENTS.md; --no-policy skips the policy
+  --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.`,
   policy: `Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
-Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's. --init prints the
-six-line block; --init --write appends it to the local AGENTS.md. Exit 0: found or written; 1: none; 2: bad input.`,
+Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's (from GitHub, with
+gitbills.com's reading beside it). --init prints the six-line block; --init --write appends it to the local AGENTS.md.
+Exit 0: found or written; 1: none; 2: bad input.`,
   triage: `Usage: gitbills triage OWNER/REPO [--limit 1-20] [--json | --markdown]
 Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbills vouch <sha>), Batch / defer, Attention required.`,
   receipt: `Usage: gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
@@ -49,7 +52,7 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.`,
   vouch: `Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
   standing: `Usage: gitbills standing LOGIN [--json]
-Verified merge receipts, Scout aval record and circuit-breaker health (22% faults at 25 judged).`,
+Verified merge receipts, Scout avals, vouch line and circuit breaker (trips above 22% slop once 3 avals are judged).`,
 };
 
 const USAGE_CODES = new Set(['usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field',
@@ -95,7 +98,7 @@ function readInput(src, ctx, max, what) {
     if (r.over) usage(`${what} from standard input is over ${max} bytes`);
     return decodeUtf8(r.bytes);
   }
-  const r = safeReadFile(path.resolve(ctx.cwd, src), max);
+  const r = safeReadFile(path.resolve(ctx.cwd, src), max, {within: ctx.cwd});
   if (r.error) usage(`${what} ${displayText(src, 200)}: ${READ_ERRORS[r.error]}`);
   return decodeUtf8(r.bytes);
 }
@@ -114,7 +117,7 @@ async function cmdPreflight(args, ctx) {
   const root = findRepoRoot(workDir);
   let repo = null;
   if (opts['--repo'] !== undefined) repo = cleanRepo(opts['--repo']);
-  else { try { const d = detectGithubRepo(root); repo = d ? cleanRepo(d) : null; } catch { repo = null; } }
+  else if (opts['--diff'] === undefined) { try { const d = detectGithubRepo(root); repo = d ? cleanRepo(d) : null; } catch { repo = null; } }
   if (opts['--claude-rule']) {
     if (['--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy'].some(k => Object.hasOwn(opts, k))) {
       usage('--claude-rule takes only --repo and --cwd');
@@ -128,24 +131,29 @@ async function cmdPreflight(args, ctx) {
     prNumber = Number(opts['--pr']);
   }
   const body = opts['--body-file'] !== undefined ? readInput(opts['--body-file'], ctx, MAX_BODY_CHARS * 4, '--body-file') : (opts['--body'] ?? '');
-  let diff, roots = [], note = null, label;
+  const file = opts['--no-policy'] || opts['--policy'] === undefined ? null : path.resolve(ctx.cwd, opts['--policy']);
+  let diff, roots = [], note = null, label, basePolicy = null;
   if (opts['--diff'] !== undefined) {
     diff = readInput(opts['--diff'], ctx, MAX_DIFF_BYTES, '--diff');
     label = opts['--diff'] === '-' ? 'standard input' : displayText(opts['--diff'], 200);
   } else {
-    const r = collectGitDiff({cwd: workDir, base: opts['--base'] ?? null, env: ctx.env, maxBytes: MAX_DIFF_BYTES});
+    // git mode: the policy is AGENTS.md as the base commit holds it, never the change's own copy.
+    const r = collectGitDiff({cwd: workDir, base: opts['--base'] ?? null, env: ctx.env, maxBytes: MAX_DIFF_BYTES,
+      policy: !opts['--no-policy'] && file === null});
     if (r.error) { ctx.err(`gitbills preflight: ${r.error}`); return 2; }
     ({diff, roots, note, label} = r);
+    basePolicy = r.policy ?? null;
   }
-  let policy = null, policySource = null;
+  let policy = null, policySource = null, policyPath = null;
   if (!opts['--no-policy']) {
-    const file = opts['--policy'] === undefined ? null : path.resolve(ctx.cwd, opts['--policy']);
-    const p = readPolicyFile(root ?? workDir, file);
-    if (p.error) usage(`${file === null ? 'AGENTS.md' : displayText(opts['--policy'], 200)}: ${READ_ERRORS[p.error]}`);
+    const p = basePolicy ?? readPolicyFile(root ?? workDir, file);
+    const shown = file === null ? 'AGENTS.md' : displayText(opts['--policy'], 200);
+    if (p.error) usage(`${basePolicy ? displayText(p.source, 200) : shown}: ${READ_ERRORS[p.error]}`);
     policy = p.text;
-    policySource = p.text === null ? null : (file === null ? 'AGENTS.md' : displayText(opts['--policy'], 200));
+    policySource = p.text === null ? null : basePolicy ? p.source : shown;
+    policyPath = file === null ? 'AGENTS.md' : repoPath(root, file);
   }
-  const report = evaluatePreflight({diff, title: opts['--title'] ?? '', body, repo, prNumber, policy, policySource,
+  const report = evaluatePreflight({diff, title: opts['--title'] ?? '', body, repo, prNumber, policy, policySource, policyPath,
     knownAiConfigRoots: roots, origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), allowEmpty: true});
   if (opts['--json']) ctx.out(asciiJson(report));
   else if (opts['--markdown']) ctx.out(report.markdown_receipt);
@@ -197,12 +205,13 @@ async function cmdPolicy(args, ctx) {
     return 0;
   }
   const t = policyTarget(pos[0] ?? null, ctx);
-  let text, source;
+  let text, source, server;
   if (t.kind === 'remote') {
     const r = await fetchRemotePolicy(t.repo, {origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN),
       githubApi: cleanApiBase(ctx.env.GITBILLS_GITHUB_API), token: ctx.env.GITHUB_TOKEN || ctx.env.GH_TOKEN || null, fetchImpl: ctx.fetchImpl});
     text = r.text ?? '';
     source = r.text === null ? `${r.source} (no AGENTS.md)` : r.source;
+    server = r.server;
   } else {
     const r = safeReadFile(t.file, 262_144);
     if (r.error === 'missing') text = '';
@@ -211,7 +220,8 @@ async function cmdPolicy(args, ctx) {
     source = r.error === 'missing' ? `${t.label} (missing)` : t.label;
   }
   const p = parsePolicy(text);
-  ctx.out(opts['--json'] ? asciiJson({...p, source}) : formatPolicyTerminal(p, source));
+  if (opts['--json']) ctx.out(asciiJson(server === undefined ? {...p, source} : {...p, source, server}));
+  else ctx.out(server === undefined ? formatPolicyTerminal(p, source) : `${formatPolicyTerminal(p, source)}\n${formatServerPolicy(server)}`);
   return p.found ? 0 : 1;
 }
 

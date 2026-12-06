@@ -6,8 +6,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from vectors import ROOT
-from gitbills import VERSION, normalize_triage
-from gitbills.remote import breaker_health, request_json
+from gitbills import NPX_COMMAND, VERSION, normalize_receipt, normalize_standing, normalize_triage
+from gitbills.remote import breaker_health, normalize_server_policy, request_json
 from gitbills.text import GitBillsError
 
 SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build'}
@@ -58,7 +58,8 @@ class RepoTests(unittest.TestCase):
         py = (ROOT / 'pyproject.toml').read_text(encoding='utf-8')
         self.assertRegex(py, r'(?m)^version = "%s"$' % re.escape(VERSION))
         self.assertRegex(py, r'(?m)^dependencies = \[\]$')
-        self.assertIn("export const VERSION = '%s';" % VERSION, (ROOT / 'src' / 'remote.js').read_text(encoding='utf-8'))
+        self.assertIn("export const VERSION = '%s';" % VERSION, (ROOT / 'src' / 'version.js').read_text(encoding='utf-8'))
+        self.assertEqual(NPX_COMMAND, 'npx --yes github:fitzss/gitbills#v%s' % VERSION)
         feature = json.loads((ROOT / 'devcontainer-features/src/gitbills/devcontainer-feature.json').read_text(encoding='utf-8'))
         self.assertEqual(feature['version'], VERSION)
 
@@ -81,7 +82,23 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header('Location', 'https://evil.example/')
             self.end_headers()
             return
-        body = b'x' * 5000 if self.path == '/big' else json.dumps({'ua': self.headers.get('User-Agent')}).encode()
+        if self.path == '/drip':
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            import time
+            try:
+                for _ in range(40):
+                    self.wfile.write(b' ')
+                    self.wfile.flush()
+                    time.sleep(0.25)
+            except OSError:
+                pass
+            return
+        if self.path == '/deep':
+            body = b'[' * 200_000
+        else:
+            body = b'x' * 5000 if self.path == '/big' else json.dumps({'ua': self.headers.get('User-Agent')}).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -118,9 +135,37 @@ class RemoteTests(unittest.TestCase):
         self.assertEqual(len(row['title']), 123)
         self.assertIsNone(row['author'])
         self.assertEqual(row['reasons'], ['ok_reason'])
-        self.assertEqual(breaker_health(25, 5), {'status': 'healthy', 'fault_pct': 20})
-        self.assertEqual(breaker_health(30, 7), {'status': 'tripped', 'fault_pct': 23.3})
-        self.assertEqual(breaker_health(10, 5), {'status': 'warming_up', 'fault_pct': 50})
+        self.assertEqual(breaker_health(5, 1), {'status': 'clear', 'adverse_pct': 20})
+        self.assertEqual(breaker_health(9, 2), {'status': 'tripped', 'adverse_pct': 22.2})
+        self.assertEqual(breaker_health(2, 2), {'status': 'warming_up', 'adverse_pct': 100})
+        self.assertEqual(breaker_health(4537, 1000), {'status': 'tripped', 'adverse_pct': 22})
+        s = normalize_standing({'protocol': 'gitbills-standing/1', 'circuit_breaker': {'tripped': True},
+                                'stats': {'scouted_merged_prs': 30, 'scouted_rejected_prs': 10, 'adverse_rate': 0.25}}, 'x', 'https://gitbills.com')
+        self.assertEqual(s['circuit_breaker'], {'server': 'tripped', 'local': 'tripped', 'adverse_rate': 0.25, 'adverse_pct': 25,
+                                                'threshold_pct': 22, 'min_judged': 3})
+
+    def test_a_trailing_newline_never_passes_a_check(self):
+        sha = 'a' * 40
+        nl = chr(10)
+        r = normalize_receipt({'verdict': 'ready' + nl, 'head_sha': sha + nl, 'state': 'open', 'author': 'alice' + nl,
+                               'security': {'risk_grade': 'A' + nl}, 'og_png_url': 'https://gitbills.com/x.png' + nl},
+                              'o/r', 1, 'https://gitbills.com')
+        self.assertEqual((r['verdict'], r['head_sha'], r['author'], r['risk_grade'], r['badge_png_url']), ('unknown', None, None, '?', None))
+        self.assertIsNone(normalize_server_policy({'protocol': 'gitbills-agents-policy/1' + nl, 'policy': {'rules': {}}}, 'u'))
+        p = normalize_server_policy({'protocol': 'gitbills-agents-policy/1',
+                                     'policy': {'rules': {'agents': 'welcome' + nl}, 'source': 'default' + nl}}, 'u')
+        self.assertEqual((p['rules'], p['source']), ({}, 'unknown'))
+
+    def test_deep_json_is_not_json_and_never_a_traceback(self):
+        self.assertIsNone(request_json(self.base + '/deep')['json'])
+
+    def test_one_deadline_for_the_whole_request(self):
+        import time
+        started = time.monotonic()
+        with self.assertRaises(GitBillsError) as e:
+            request_json(self.base + '/drip', timeout_s=1)
+        self.assertEqual(e.exception.code, 'timeout')
+        self.assertLess(time.monotonic() - started, 3, 'a server that drips a byte at a time is cut at the deadline')
 
 
 if __name__ == '__main__':

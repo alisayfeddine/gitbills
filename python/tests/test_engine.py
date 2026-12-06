@@ -35,10 +35,31 @@ class ScanTests(unittest.TestCase):
         scotland = ''.join(chr(c) for c in (0x1F3F4, 0xE0067, 0xE0062, 0xE0073, 0xE0063, 0xE0074, 0xE007F))
         self.assertEqual(scan('src/a.js', ['const flag = "%s";' % scotland]), [])
 
-    def test_long_lines_are_flagged_and_scanned_to_the_cap(self):
+    def test_long_lines_are_scanned_whole_in_windows(self):
         s = scan('dist/app.js', ['eval(x); ' + 'a' * 9000])
-        self.assertTrue(any(x['rule'] == 'line_too_long' for x in s))
+        self.assertTrue(any(x['rule'] == 'line_too_long' and x['severity'] == 'high' for x in s))
         self.assertTrue(any(x['rule'] == 'dangerous_eval' for x in s))
+        self.assertTrue(any(x['rule'] == 'line_too_long' and x['severity'] == 'medium' for x in scan('docs/n.md', ['a' * 9000])))
+        for at in (7600, 8180, 15865, 16300):
+            line = 'b' * at + ' AKIA' + 'Q7X2M9K4L8N3P5R6' + ' ' + 'c' * 9000
+            self.assertTrue(any(x['rule'] == 'secret_leak' and x['severity'] == 'critical' for x in scan('src/k.js', [line])), at)
+        real = ''.join(['sk-', 'ant-api03-Xy7Kp2Lm9Qw4Rt6Zv8Nb1Hc3Jd5Fg0Sa'])
+        hits = [x for x in scan('src/k.js', ["a = 'sk-ant-must-not-be-used-here-at-all'; " + 'z' * 9000 + " b = '%s';" % real]) if x['rule'] == 'secret_leak']
+        self.assertEqual([x['severity'] for x in hits], ['critical'])
+
+    def test_binary_code_blocks_and_git_output_is_capped(self):
+        diff = 'diff --git a/src/i.js b/src/i.js\nnew file mode 100644\nindex 0000000..1111111\nBinary files /dev/null and b/src/i.js differ\n'
+        report = evaluate_preflight(diff)
+        self.assertEqual(report['verdict'], 'blocked_security')
+        self.assertTrue(any(s['detail'] == 'binary_code' and s['severity'] == 'high' for s in report['signals']))
+        from gitbills.local import GIT_ENV, GIT_PRE, find_executable, run_git
+        self.assertEqual(GIT_ENV['GIT_ALLOW_PROTOCOL'], 'none')
+        self.assertIn('diff.submodule=short', GIT_PRE)
+        git = find_executable('git')
+        if git:
+            root = str(vectors.ROOT)
+            self.assertEqual(run_git(git, ['rev-parse', '--git-dir'], root, max_bytes=2), {'ok': False, 'over': True})
+            self.assertTrue(run_git(git, ['rev-parse', '--git-dir'], root)['ok'])
 
     def test_linear_time_on_a_hostile_diff(self):
         lines = ['(' * 40 + 'curl ' + 'x' * 30 + ' SELECT ' + 'a ' * 10 for _ in range(6000)]
@@ -127,6 +148,13 @@ class VouchTests(unittest.TestCase):
         self.assertIn('short SHA', e.exception.message)
         self.assertEqual(parse_vouch_comment('\n /gitbills vouch %s\nok' % SHA), {'sha': SHA, 'scout': False})
         self.assertIsNone(parse_vouch_comment('LGTM\n/gitbills vouch %s' % SHA))
+        legacy = '/' + chr(0x76) + 'alun vouch %s --scout' % SHA
+        self.assertEqual(parse_vouch_comment(legacy), {'sha': SHA, 'scout': True}, 'the older command name gitbills.com prints counts')
+        self.assertIsNone(parse_vouch_comment('/other vouch %s' % SHA))
+        bots = parse_vouched_td('dependabot[bot]\n-evil[bot]\nwhat[bot]x\n')
+        self.assertEqual((bots['vouched'], bots['denounced']), (['dependabot[bot]'], ['evil[bot]']))
+        self.assertEqual(lookup_vouched_td(bots, 'Dependabot[bot]'), 'vouched')
+        self.assertEqual(lookup_vouched_td(bots, 'evil[bot]'), 'denounced')
         self.assertEqual(clean_repo('https://github.com/Octo/Repo.git'), 'octo/repo')
         self.assertEqual(parse_pr_ref('https://github.com/octo/repo/pull/7/files'), ('octo/repo', 7))
         self.assertEqual(clean_login('@octo-cat'), 'octo-cat')

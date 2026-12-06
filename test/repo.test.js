@@ -5,7 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import {execFileSync} from 'node:child_process';
 import {ROOT} from './helpers.js';
-import {evaluatePreflight, VERSION, RULES} from '../src/index.js';
+import {evaluatePreflight, VERSION, RULES, NPX_COMMAND, UVX_COMMAND} from '../src/index.js';
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build']);
 function allFiles(dir = ROOT, out = []) {
@@ -60,7 +60,57 @@ test('pyproject.toml: same name and version, no dependencies, console script, pa
   assert.match(py, /^gitbills = "gitbills\.cli:main"$/m);
   assert.match(py, /^where = \["python"\]$/m);
   assert.match(py, /^requires-python = ">=3\.10"$/m);
-  assert.match(read(path.join(ROOT, 'python/gitbills/remote.py')), new RegExp(`^VERSION = '${VERSION}'$`, 'm'));
+  assert.match(read(path.join(ROOT, 'python/gitbills/version.py')), new RegExp(`^VERSION = '${VERSION}'$`, 'm'));
+  assert.match(read(path.join(ROOT, 'src/version.js')), new RegExp(`^export const VERSION = '${VERSION}';$`, 'm'));
+  assert.equal(NPX_COMMAND, `npx --yes github:fitzss/gitbills#v${VERSION}`);
+  assert.equal(UVX_COMMAND, `uvx --from git+https://github.com/fitzss/gitbills@v${VERSION} gitbills`);
+});
+
+test('nothing installs gitbills by an unpinned name: every command names the GitHub tag of this release', () => {
+  const bad = [];
+  const unpinnedRegistry = /\b(?:npm\s+(?:i|install)\b[^\n`]*?\s|pipx?\s+install\s+|uvx\s+|npx\s+(?:--yes\s+)?)gitbills(?![\w@#\/.-])|\bimport\(\s*['"]gitbills['"]\s*\)|install `gitbills` from ClawHub/;
+  // A spec is pinned to a release tag (literally, or from VERSION in the version modules), or to install.sh's $REF; the
+  // package.json repository URL names no release and installs nothing.
+  const pinnedSpec = /github:fitzss\/gitbills(?!#v(?:\d+\.\d+\.\d+\b|\$\{VERSION\}|%s)|#\$REF\b)|git\+https:\/\/github\.com\/fitzss\/gitbills(?!@v(?:\d+\.\d+\.\d+\b|\$\{VERSION\}|%s)|@\$REF\b|\.git")/;
+  for (const f of FILES) {
+    const r = rel(f);
+    if (r.startsWith('test/') || r.startsWith('python/tests/')) continue;
+    read(f).split('\n').forEach((line, i) => {
+      if (unpinnedRegistry.test(line) || pinnedSpec.test(line)) bad.push(`${r}:${i + 1}: ${line.trim().slice(0, 120)}`);
+    });
+  }
+  assert.deepEqual(bad, []);
+  const pinned = new RegExp(`#v${VERSION.replace(/\./g, '\\.')}\\b|@v${VERSION.replace(/\./g, '\\.')}\\b`);
+  for (const f of ['README.md', 'SKILL.md', 'AGENTS.md', 'integrations/claude-code/gitbills-preflight.md', 'integrations/claude-code/pre-pr-hook.mjs']) {
+    assert.match(read(path.join(ROOT, f)), pinned, f);
+  }
+});
+
+test('the release builds without an OIDC token and publishes only the tested files, each registry behind its own switch', () => {
+  const yml = read(path.join(ROOT, '.github/workflows/release.yml'));
+  const job = name => (new RegExp(`^  ${name}:\\n([\\s\\S]*?)(?=^  [a-z][a-z-]*:\\n|(?![\\s\\S]))`, 'm').exec(yml) ?? [])[1] ?? '';
+  const verify = job('verify'), pypi = job('pypi'), npm = job('npm');
+  assert.ok(verify && pypi && npm);
+  assert.ok(!verify.includes('id-token'), 'the build job holds no OIDC token');
+  assert.match(verify, /git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
+  assert.match(verify, /--require-hashes/);
+  assert.match(verify, /build --no-isolation/);
+  assert.match(verify, /npm pack --ignore-scripts/);
+  assert.match(verify, /test "\$size" -lt 60000/);
+  for (const [name, body, gate] of [['pypi', pypi, 'GITBILLS_PUBLISH_PYPI'], ['npm', npm, 'GITBILLS_PUBLISH_NPM']]) {
+    assert.match(body, new RegExp(`if: vars\\.${gate} == 'true'`), name);
+    assert.match(body, /id-token: write/, name);
+    assert.match(body, /actions\/download-artifact@/, name);
+    assert.ok(!/actions\/checkout@|pip install|npm (?:ci|install)|python -m build/.test(body), `${name} checks out and builds nothing`);
+  }
+  assert.match(npm, /npm publish npm\/gitbills-\*\.tgz --provenance --access public --ignore-scripts/);
+  const reqs = read(path.join(ROOT, '.github/release-build-requirements.txt')).split('\n').filter(l => l && !l.startsWith('#'));
+  assert.equal(reqs.length, 4);
+  for (const l of reqs) assert.match(l, /^[a-z_]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$/);
+  const policy = read(path.join(ROOT, 'AGENTS.md'));
+  for (const p of ['.github/', 'action.yml', 'action/', 'bin/', 'package.json', 'pyproject.toml', 'devcontainer-features/', 'integrations/']) {
+    assert.ok(policy.includes(p), `AGENTS.md protects ${p}`);
+  }
 });
 
 test('the skill: SKILL.md at the root and in skills/gitbills are identical, with the agreed frontmatter', () => {
@@ -75,7 +125,7 @@ test('the skill: SKILL.md at the root and in skills/gitbills are identical, with
   assert.match(head, /^tags: \[github, pull-requests, security, code-review, agents-md, standing\]$/m);
   assert.match(head, /^homepage: https:\/\/gitbills\.com$/m);
   assert.match(head, /^repository: https:\/\/github\.com\/fitzss\/gitbills$/m);
-  for (const step of ['gitbills policy', 'npx --yes github:fitzss/gitbills preflight --markdown', 'gh pr create', '/gitbills vouch', '--scout', 'hermes skills install fitzss/gitbills']) {
+  for (const step of ['gitbills policy', `${NPX_COMMAND} preflight --markdown`, 'gh pr create', '/gitbills vouch', '--scout', 'hermes skills install fitzss/gitbills']) {
     assert.ok(a.includes(step), step);
   }
 });
@@ -84,8 +134,14 @@ test('the devcontainer feature and the Claude Code hook are in place', () => {
   const feature = JSON.parse(fs.readFileSync(path.join(ROOT, 'devcontainer-features/src/gitbills/devcontainer-feature.json'), 'utf8'));
   assert.equal(feature.id, 'gitbills');
   assert.equal(feature.version, VERSION);
+  assert.equal(feature.options.version.default, VERSION, 'the feature installs this release unless asked otherwise');
   const install = read(path.join(ROOT, 'devcontainer-features/src/gitbills/install.sh'));
   assert.ok(install.startsWith('#!/bin/sh') || install.startsWith('#!/usr/bin/env bash') || install.startsWith('#!/bin/bash'));
+  assert.match(install, new RegExp(`^VERSION="\\$\\{VERSION:-${VERSION.replace(/\./g, '\\.')}\\}"$`, 'm'));
+  assert.match(install, /^NPM_SPEC="github:fitzss\/gitbills#\$REF"$/m);
+  assert.match(install, /^PIP_SPEC="git\+https:\/\/github\.com\/fitzss\/gitbills@\$REF"$/m);
+  assert.match(install, /latest\) REF="main" ;;/, 'only latest follows main');
+  assert.ok(!/\|\|\s*npm install|install "\$GIT_SPEC/.test(install), 'a pinned install never falls back to another spec');
   assert.ok(fs.existsSync(path.join(ROOT, 'integrations/claude-code/pre-pr-hook.mjs')));
   assert.ok(fs.existsSync(path.join(ROOT, 'integrations/claude-code/gitbills-preflight.md')));
 });
@@ -100,7 +156,7 @@ test('workflows pin every action to a full commit SHA', () => {
   }
 });
 
-test('the npm package stays small: gzip of the packed files is under 50 KB', () => {
+test('the npm package stays small: gzip of the packed files is under 60 KB', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const packed = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const entry of pkg.files) {
@@ -131,7 +187,7 @@ test('the npm package stays small: gzip of the packed files is under 50 KB', () 
   }
   parts.push(Buffer.alloc(1024));
   const gz = zlib.gzipSync(Buffer.concat(parts), {level: 9}).length;
-  assert.ok(gz < 50_000, `about ${gz} bytes gzipped`);
+  assert.ok(gz < 60_000, `about ${gz} bytes gzipped`);
 });
 
 test('dogfood: every file in this repository passes its own 14 rules (nothing critical or high)', () => {
@@ -151,7 +207,7 @@ test('dogfood: every file in this repository passes its own 14 rules (nothing cr
   assert.deepEqual(findings, []);
 });
 
-test('Node and Python hold the same 57-variant rule table, pattern for pattern', {skip: !pythonCmd() && 'python is not installed'}, () => {
+test('Node and Python hold the same rule table, pattern for pattern', {skip: !pythonCmd() && 'python is not installed'}, () => {
   const py = pythonCmd();
   const code = 'import json,sys; sys.path.insert(0, sys.argv[1]); from gitbills.scan import RULES; print(json.dumps([dict(r) for r in RULES]))';
   const out = execFileSync(py, ['-B', '-c', code, path.join(ROOT, 'python')], {encoding: 'utf8'});

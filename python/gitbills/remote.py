@@ -1,14 +1,18 @@
 """The online commands (src/remote.js): bounded JSON requests to gitbills.com and the GitHub API, and their views.
 
-Redirects are refused, every request times out, every answer is read up to a byte cap, and nothing from the network
-is echoed without being checked or shown as display text.
+Redirects are refused, every request has one total deadline (a watchdog shuts its connection, since urllib's timeout
+only bounds each read), every answer is read up to a byte cap, and nothing from the network is echoed without being
+checked or shown as display text.
 """
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import math
 import re
+import socket
+import threading
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -16,22 +20,22 @@ from urllib.parse import urlsplit
 
 from .preflight import DEFAULT_ORIGIN
 from .text import GitBillsError, decode_utf8, display_text, fail, js_num, md_code
+from .version import VERSION
 from .vouch import clean_login, clean_repo, vouch_command
 
-VERSION = '0.1.0'
 DEFAULT_GITHUB_API = 'https://api.github.com'
 USER_AGENT = 'gitbills-cli/%s' % VERSION
 TIMEOUT_S = 8
 _MAX_JSON_BYTES = 2_097_152
 _A = re.ASCII
-_SHA_RE = re.compile(r'^[0-9a-f]{40}$', _A)
-_LOGIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?$', _A)
-_API_RE = re.compile(r'^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?$'
-                     r'|^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?$', _A)
+_SHA_RE = re.compile(r'^[0-9a-f]{40}\Z', _A)
+_LOGIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?\Z', _A)
+_API_RE = re.compile(r'^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\Z'
+                     r'|^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/-]*)?\Z', _A)
 
 
 def clean_api_base(value, fallback: str = DEFAULT_GITHUB_API) -> str:
-    s = re.sub(r'/+$', '', value.strip()) if isinstance(value, str) else ''
+    s = re.sub(r'/+\Z', '', value.strip()) if isinstance(value, str) else ''
     return s if s and _API_RE.search(s) else fallback
 
 
@@ -40,7 +44,61 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise GitBillsError('network_error', 'Could not reach %s (redirects are refused).' % urlsplit(req.full_url).netloc)
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+def _shut(sock):
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class _Watch:
+    """One request's total deadline: when it passes, every connection the request opened is shut."""
+
+    def __init__(self, seconds):
+        self.socks, self.fired, self._lock = [], False, threading.Lock()
+        self._timer = threading.Timer(seconds, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def add(self, sock):
+        with self._lock:
+            self.socks.append(sock)
+            fired = self.fired
+        if fired:
+            _shut(sock)
+
+    def _fire(self):
+        with self._lock:
+            self.fired = True
+            socks = list(self.socks)
+        for s in socks:
+            _shut(s)
+
+    def cancel(self):
+        self._timer.cancel()
+
+
+def _opener(watch):
+    """urllib with redirects refused and every socket it connects handed to the watch."""
+    class Conn(http.client.HTTPConnection):
+        def connect(self):
+            super().connect()
+            watch.add(self.sock)
+
+    class SecureConn(http.client.HTTPSConnection):
+        def connect(self):
+            super().connect()
+            watch.add(self.sock)
+
+    class Plain(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(Conn, req)
+
+    class Secure(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(SecureConn, req, context=self._context)
+
+    return urllib.request.build_opener(_NoRedirect, Plain, Secure)
 
 
 def request_json(url, method='GET', body=None, headers=None, timeout_s=TIMEOUT_S, max_bytes=_MAX_JSON_BYTES, opener=None):
@@ -51,33 +109,47 @@ def request_json(url, method='GET', body=None, headers=None, timeout_s=TIMEOUT_S
         h[k.title() if k.lower() != 'x-github-api-version' else 'X-GitHub-Api-Version'] = v
     data = body.encode('utf-8') if isinstance(body, str) else body
     req = urllib.request.Request(url, data=data, headers=h, method=method)
+    watch = _Watch(timeout_s)
     try:
-        res = (opener or _OPENER).open(req, timeout=timeout_s)
-    except urllib.error.HTTPError as e:
-        res = e
-    except GitBillsError:
-        raise
-    except TimeoutError:
-        fail('timeout', 'No answer from %s within %d s.' % (host, timeout_s))
-    except (urllib.error.URLError, OSError) as e:
-        if 'timed out' in str(e):
-            fail('timeout', 'No answer from %s within %d s.' % (host, timeout_s))
-        fail('network_error', 'Could not reach %s (redirects are refused).' % host)
-    try:
-        raw = res.read(max_bytes + 1)
-    except (TimeoutError, OSError):
-        fail('timeout', 'The answer from %s could not be read.' % host)
-    finally:
         try:
-            res.close()
-        except Exception:  # pragma: no cover
-            pass
+            res = (opener or _opener(watch)).open(req, timeout=timeout_s)
+        except urllib.error.HTTPError as e:
+            res = e
+        except GitBillsError:
+            raise
+        except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError) as e:
+            if watch.fired or isinstance(e, TimeoutError) or 'timed out' in str(e):
+                fail('timeout', 'No answer from %s within %d s.' % (host, timeout_s))
+            fail('network_error', 'Could not reach %s (redirects are refused).' % host)
+        try:
+            read1 = getattr(res, 'read1', None)
+            if read1 is None:
+                raw = res.read(max_bytes + 1)
+            else:
+                chunks, n = [], 0
+                while n <= max_bytes:
+                    b = read1(min(65_536, max_bytes + 1 - n))
+                    if not b:
+                        break
+                    chunks.append(b)
+                    n += len(b)
+                raw = b''.join(chunks)
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            fail('timeout' if watch.fired or isinstance(e, TimeoutError) else 'network_error',
+                 'The answer from %s could not be read.' % host)
+        finally:
+            try:
+                res.close()
+            except Exception:  # pragma: no cover
+                pass
+    finally:
+        watch.cancel()
     if len(raw) > max_bytes:
         fail('response_too_large', 'The answer is over %d bytes.' % max_bytes)
     text = decode_utf8(raw)
     try:
         parsed = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         parsed = None
     return {'status': getattr(res, 'status', None) or res.getcode(), 'json': parsed, 'text': text}
 
@@ -107,17 +179,86 @@ def _http_fail(status, host, what):
     fail('http_error', '%s answered HTTP %s for %s.' % (host, status, what))
 
 
+AGENTS_POLICY_PROTOCOL = 'gitbills-agents-policy/1'
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+_SERVER_RULES = (
+    ('agents', lambda v: isinstance(v, str) and v in ('welcome', 'allowed_with_preflight', 'vouch_required', 'maintainers_only')),
+    ('max_open_prs_per_author', lambda v: v is None or (_is_int(v) and 1 <= v <= 20)),
+    ('max_diff_lines', lambda v: v is None or (_is_int(v) and 10 <= v <= 10_000)),
+    ('require_linked_issue', lambda v: isinstance(v, bool)),
+    ('require_disclosure', lambda v: isinstance(v, bool)),
+    ('require_tests_for_code', lambda v: isinstance(v, bool)),
+    ('commercial_vendor_prs', lambda v: isinstance(v, str) and v in ('allow', 'require_vouch', 'require_bond')),
+    ('scout_vouches', lambda v: isinstance(v, str) and v in ('allow', 'disabled')),
+)
+_SOURCE_RE = re.compile(r'^(?:default|prose_only|inferred_prose|explicit_section)\Z', _A)
+_WARN_KEY_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}\Z', _A)
+_REASON_RE = re.compile(r'^[a-z_]{1,40}\Z', _A)
+
+
+def normalize_server_policy(j, url):
+    """gitbills.com's gitbills-agents-policy/1 answer, checked field by field; None for anything else."""
+    p = j.get('policy') if _is_obj(j) and j.get('protocol') == AGENTS_POLICY_PROTOCOL else None
+    if not _is_obj(p) or not _is_obj(p.get('rules')):
+        return None
+    rules = {k: p['rules'][k] for k, ok in _SERVER_RULES if k in p['rules'] and ok(p['rules'][k])}
+    warnings = []
+    for w in [w for w in (p['parse_warnings'] if isinstance(p.get('parse_warnings'), list) else []) if _is_obj(w)][:20]:
+        line, key, reason = w.get('line'), w.get('key'), w.get('reason')
+        warnings.append({'line': line if _is_int(line) and 0 < line <= _SAFE_INT_MAX else None,
+                         'key': key if isinstance(key, str) and _WARN_KEY_RE.search(key) else None,
+                         'reason': reason if isinstance(reason, str) and _REASON_RE.search(reason) else 'unknown'})
+    return {
+        'protocol': AGENTS_POLICY_PROTOCOL,
+        'url': url,
+        'source': p['source'] if isinstance(p.get('source'), str) and _SOURCE_RE.search(p['source']) else 'unknown',
+        'rules': rules,
+        'inferred_hints': _code_list(p.get('inferred_hints')),
+        'parse_warnings': warnings,
+    }
+
+
+def _js_value(v):
+    return 'null' if v is None else ('true' if v else 'false') if isinstance(v, bool) else str(v)
+
+
+def format_server_policy(s) -> str:
+    """The server's reading as terminal lines (rules in its own key: value form)."""
+    if not s:
+        return '  gitbills.com reading (gitbills-agents-policy/1): not available'
+    lines = ['  gitbills.com reading (%s): %s' % (s['protocol'], s['source'])]
+    rules = ['%s: %s' % (k, _js_value(v)) for k, v in s['rules'].items()]
+    if rules:
+        lines.append('    %s' % ', '.join(rules))
+    if s['inferred_hints']:
+        lines.append('    In prose (advice, never enforced): %s' % ', '.join(s['inferred_hints']))
+    for w in s['parse_warnings']:
+        lines.append('    Ignored%s%s: %s' % ('' if w['line'] is None else ' line %d' % w['line'],
+                                            '' if w['key'] is None else ' (%s)' % w['key'], w['reason']))
+    return '\n'.join(lines)
+
+
 def fetch_remote_policy(repo, origin=DEFAULT_ORIGIN, github_api=DEFAULT_GITHUB_API, token=None, opener=None) -> dict:
-    """gitbills.com's copy of the repository's AGENTS.md, else the default branch's through the GitHub API."""
+    """AGENTS.md from the default branch through the GitHub API, with gitbills.com's reading of it when the server has
+    one (a 404, a 5xx, a timeout or another shape leaves 'server' None)."""
     slug = clean_repo(repo)
     url = '%s/api/v1/policy/%s' % (origin, slug)
+    server = None
     try:
         r = request_json(url, max_bytes=524_288, opener=opener)
-        j = r['json']
-        if r['status'] == 200 and _is_obj(j) and isinstance(j.get('agents_md'), str) and len(j['agents_md']) <= 262_144:
-            return {'repo': slug, 'source': url, 'text': j['agents_md']}
+        if r['status'] == 200:
+            server = normalize_server_policy(r['json'], url)
     except GitBillsError:
         pass
+    return dict(_fetch_github_agents_md(slug, github_api, token, opener), server=server)
+
+
+def _fetch_github_agents_md(slug, github_api, token, opener):
     api = '%s/repos/%s/contents/AGENTS.md' % (github_api, slug)
     g = request_json(api, headers=_github_headers(token), max_bytes=524_288, opener=opener)
     if g['status'] == 404:
@@ -144,7 +285,7 @@ _BUCKET_ALIASES = {
     'newcomers_awaiting_vouch': 'needs_vouch', 'needs_vouch_or_bond': 'needs_vouch', 'needs_vouch': 'needs_vouch',
     'batch_triage_bursts_and_vendors': 'batch_or_defer', 'batch_or_defer': 'batch_or_defer',
 }
-_CODE_RE = re.compile(r'^[a-z0-9_]{1,64}$', _A)
+_CODE_RE = re.compile(r'^[a-z0-9_]{1,64}\Z', _A)
 _SAFE_INT_MAX = 9007199254740991
 
 
@@ -163,6 +304,14 @@ def _code_list(v):
 
 def _sha_of(v):
     return v.lower() if isinstance(v, str) and _SHA_RE.search(v.lower()) else None
+
+
+def commit_url(repo, n, sha):
+    """Where a maintainer reads the exact commit a vouch command names (the head can move after the triage was made)."""
+    return 'https://github.com/%s/pull/%d/commits/%s' % (repo, n, sha)
+
+
+_VOUCH_HINT = 'Read the commit first; gitbills vouch OWNER/REPO#N SHA --post posts only while that commit is still the head.'
 
 
 def _first(d, *keys):
@@ -209,10 +358,12 @@ def normalize_triage(j, repo, source_url) -> dict:
             'reasons': reasons,
             'head_sha': head,
             'vouch_command': vouch_command(head) if bucket == 'needs_vouch' and head else None,
+            'commit_url': commit_url(repo, number, head) if head else None,
         })
     for n, b in by_number.items():
         if n not in seen:
-            buckets[b].append({'number': n, 'title': '', 'author': None, 'reasons': [], 'head_sha': None, 'vouch_command': None})
+            buckets[b].append({'number': n, 'title': '', 'author': None, 'reasons': [], 'head_sha': None, 'vouch_command': None,
+                               'commit_url': None})
     skipped = []
     for s in (j['skipped_too_large'] if isinstance(j.get('skipped_too_large'), list) else []):
         n = _pr_number(_first(s, 'pr_number', 'number') if _is_obj(s) else s)
@@ -235,6 +386,9 @@ def fetch_triage(repo, origin=DEFAULT_ORIGIN, limit=12, opener=None) -> dict:
     if r['status'] != 200 or not _is_obj(r['json']):
         _http_fail(502 if r['status'] == 200 else r['status'], urlsplit(origin).netloc, 'the %s triage' % slug)
     _expect_shape(r['json'], 'triage', ('prs', 'buckets'), 'triage of %s' % slug)
+    # A scan has buckets of numbers and rows; the repository page's descriptor (buckets as a list of labels) is no scan.
+    if not _is_obj(r['json'].get('buckets')) or not isinstance(r['json'].get('prs'), list):
+        fail('not_available', 'gitbills.com has no triage of %s yet.' % slug)
     return normalize_triage(r['json'], slug, '%s/%s' % (origin, slug))
 
 
@@ -258,6 +412,7 @@ def fill_head_shas(triage, github_api=DEFAULT_GITHUB_API, token=None, opener=Non
         try:
             row['head_sha'] = fetch_pr_head(triage['repo'], row['number'], github_api, token, opener)
             row['vouch_command'] = vouch_command(row['head_sha'])
+            row['commit_url'] = commit_url(triage['repo'], row['number'], row['head_sha'])
         except GitBillsError:
             pass
 
@@ -281,8 +436,10 @@ def format_triage_terminal(t) -> str:
             why = ' (%s)' % ', '.join(r['reasons']) if r['reasons'] else ''
             lines.append('    #%d%s%s%s' % (r['number'], ' %s' % r['title'] if r['title'] else '', by, why))
             if bid == 'needs_vouch':
-                lines.append('      %s' % r['vouch_command'] if r['vouch_command']
+                lines.append('      %s  (commit: %s)' % (r['vouch_command'], r['commit_url']) if r['vouch_command']
                              else '      gitbills receipt %s#%d (names the head commit to vouch for)' % (t['repo'], r['number']))
+    if any(r['vouch_command'] for r in t['buckets']['needs_vouch']):
+        lines.append('  ' + _VOUCH_HINT)
     if t['skipped_too_large']:
         lines.append('  Too large to scan: %s' % ', '.join('#%d' % n for n in t['skipped_too_large']))
     lines.append('  Live queue: %s' % t['source_url'])
@@ -298,9 +455,10 @@ def format_triage_markdown(t) -> str:
         out.append('| %s (%d) | %s |' % (label, len(rows), links))
     vouch = [r for r in t['buckets']['needs_vouch'] if r['vouch_command']]
     if vouch:
-        out += ['', 'Vouch commands (a maintainer comments one after reviewing that exact commit):', '']
+        out += ['', 'Vouch commands (a maintainer comments one after reading that exact commit). ' + _VOUCH_HINT, '']
         for r in vouch:
-            out.append('- [#%d](%s) %s: `%s`' % (r['number'], _gh_pull(t['repo'], r['number']), md_code(r['title'] or '?', 80), r['vouch_command']))
+            out.append('- [#%d](%s) %s: `%s` ([commit](%s))' % (r['number'], _gh_pull(t['repo'], r['number']), md_code(r['title'] or '?', 80),
+                                                              r['vouch_command'], r['commit_url']))
     attention = t['buckets']['attention_required']
     if attention:
         out += ['', 'Attention required:', '']
@@ -313,8 +471,8 @@ def format_triage_markdown(t) -> str:
     return '\n'.join(out)
 
 
-_VERDICT_RE = re.compile(r'^[a-z_]{1,48}$', _A)
-_URLISH_RE = re.compile(r'^[A-Za-z0-9:/._~%?=&-]{1,400}$', _A)
+_VERDICT_RE = re.compile(r'^[a-z_]{1,48}\Z', _A)
+_URLISH_RE = re.compile(r'^[A-Za-z0-9:/._~%?=&-]{1,400}\Z', _A)
 
 
 def _same_origin(url, origin):
@@ -349,11 +507,12 @@ def normalize_receipt(j, repo, number, origin) -> dict:
         'title': display_text(j['title'] if isinstance(j.get('title'), str) else '', 120),
         'author': _login_of(j.get('author')),
         'head_sha': head,
-        'risk_grade': grade if isinstance(grade, str) and re.search(r'^[A-F]$', grade, _A) else '?',
+        'risk_grade': grade if isinstance(grade, str) and re.search(r'^[A-F]\Z', grade, _A) else '?',
         'signal_count': _pr_number(sec.get('signal_count')) or 0,
         'slop_score': score if isinstance(score, int) and not isinstance(score, bool) else None,
         'standing': display_text(label, 60),
         'vouch_command': vouch_command(head) if is_open and head and verdict == 'awaiting_maintainer_vouch' else None,
+        'commit_url': commit_url(repo, number, head) if head else None,
         'badge_svg_url': '%s/og/pr/%s/%d.svg' % (origin, repo, number),
         'badge_png_url': png,
     }
@@ -386,7 +545,9 @@ def format_receipt_terminal(r) -> str:
                                                               '; standing: %s' % r['standing'] if r['standing'] else ''),
     ]
     if r['vouch_command']:
-        lines.append('  Vouch (maintainers, after reviewing this commit): %s' % r['vouch_command'])
+        lines.append('  Vouch (maintainers, after reading %s): %s' % (r['commit_url'], r['vouch_command']))
+        lines.append('  Or run gitbills vouch %s#%d %s --post: it posts only while that commit is still the head.' % (
+            r['repo'], r['pr_number'], r['head_sha']))
     lines.append('  Receipt: %s' % r['receipt_url'])
     lines += ['  Badge: %s' % b for b in _badges(r)]
     return '\n'.join(lines)
@@ -400,62 +561,81 @@ def format_receipt_markdown(r) -> str:
     return '\n'.join([first] + _badges(r))
 
 
-BREAKER = {'threshold_pct': 22, 'min_judged': 25}
+STANDING_PROTOCOL = 'gitbills-standing/1'
+# The Scout circuit breaker as gitbills.com runs it: tripped once 3 or more avals are judged (merged or rejected as
+# slop) and more than 22% of them were rejected (rejected * 10,000 > judged * 2,200, in integers).
+BREAKER = {'threshold_pct': 22, 'min_judged': 3}
 
 
-def breaker_health(judged, faults) -> dict:
-    """The Scout circuit breaker: suspended past 22% faults once 25 or more vouched outcomes are judged."""
-    ok = all(isinstance(v, int) and not isinstance(v, bool) for v in (judged, faults))
-    if not ok or judged < 0 or faults < 0 or faults > judged:
-        return {'status': 'unknown', 'fault_pct': None}
-    pct = math.floor(faults / judged * 1000 + 0.5) / 10 if judged else 0
+def breaker_health(judged, rejected) -> dict:
+    """The breaker from the counts: {status: tripped | clear | warming_up | unknown, adverse_pct}."""
+    if not (_is_int(judged) and _is_int(rejected)) or judged < 0 or rejected < 0 or rejected > judged:
+        return {'status': 'unknown', 'adverse_pct': None}
+    pct = math.floor(rejected / judged * 1000 + 0.5) / 10 if judged else 0
     if isinstance(pct, float) and pct.is_integer():
         pct = int(pct)
     if judged < BREAKER['min_judged']:
-        return {'status': 'warming_up', 'fault_pct': pct}
-    return {'status': 'tripped' if pct > BREAKER['threshold_pct'] else 'healthy', 'fault_pct': pct}
+        return {'status': 'warming_up', 'adverse_pct': pct}
+    return {'status': 'tripped' if rejected * 10_000 > judged * BREAKER['threshold_pct'] * 100 else 'clear', 'adverse_pct': pct}
 
 
 def _count(v):
-    if isinstance(v, list):
-        return len(v)
-    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= _SAFE_INT_MAX else None
+    return v if _is_int(v) and 0 <= v <= _SAFE_INT_MAX else None
+
+
+def _rate(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= 1 else None
+
+
+_STATUS_RE = re.compile(r'^[a-z_]{1,32}\Z', _A)
+
+
+def _record_ref(x):
+    n = _pr_number(x.get('pr_number'))
+    if not n or not isinstance(x.get('repo'), str):
+        return None
+    try:
+        return '%s#%d' % (clean_repo(x['repo']), n)
+    except GitBillsError:
+        return None
+
+
+def _first_set(*values):
+    return next((v for v in values if v is not None), None)
 
 
 def normalize_standing(j, login, origin) -> dict:
+    """A passport as the CLI's gitbills-standing/1 view: checked counts, and the breaker as gitbills.com and the counts see it."""
     j = j if _is_obj(j) else {}
-    receipts = j['merge_receipts'] if isinstance(j.get('merge_receipts'), list) else []
-    recent = []
-    for x in receipts:
-        if not _is_obj(x):
-            continue
-        n = _pr_number(_first(x, 'pr_number', 'number'))
-        if not n:
-            continue
-        try:
-            recent.append('%s#%d' % (clean_repo(x['repo'] if isinstance(x.get('repo'), str) else ''), n))
-        except GitBillsError:
-            continue
-    scout = j['scout'] if _is_obj(j.get('scout')) else {}
-    cosigned = _count(scout.get('cosigned'))
-    merged = _count(scout.get('merged'))
-    faults = _count(scout.get('faulted'))
-    judged = _count(scout.get('judged'))
-    if judged is None and merged is not None and faults is not None:
-        judged = merged + faults
+    st = j['stats'] if _is_obj(j.get('stats')) else {}
     cb = j['circuit_breaker'] if _is_obj(j.get('circuit_breaker')) else {}
-    local = breaker_health(judged, faults)
-    status = cb['status'] if isinstance(cb.get('status'), str) and re.search(r'^[a-z_]{1,32}$', cb['status'], _A) else local['status']
-    total = _count(j.get('merge_receipts'))
+
+    def records(k):
+        return [x for x in (j[k] if isinstance(j.get(k), list) else []) if _is_obj(x)]
+
+    merged, rejected = _count(st.get('scouted_merged_prs')), _count(st.get('scouted_rejected_prs'))
+    judged = merged + rejected if merged is not None and rejected is not None else None
+    local = breaker_health(judged, rejected)
+    avals = []
+    for a in records('scout_avals'):
+        ref, status = _record_ref(a), a.get('status')
+        if ref:
+            avals.append('%s %s' % (ref, status) if isinstance(status, str) and _STATUS_RE.search(status) else ref)
+    tripped = cb.get('tripped')
     return {
-        'protocol': 'gitbills-standing/1',
+        'protocol': STANDING_PROTOCOL,
         'login': login,
         'profile_url': '%s/contributors/%s' % (origin, login),
-        'merge_receipts': total or 0,
-        'recent_receipts': recent[:5],
-        'scout': {'cosigned': cosigned, 'merged': merged, 'faulted': faults, 'judged': judged},
-        'circuit_breaker': {'status': status, 'fault_pct': local['fault_pct'], 'threshold_pct': BREAKER['threshold_pct'],
-                            'min_judged': BREAKER['min_judged']},
+        'known': j['known'] if isinstance(j.get('known'), bool) else None,
+        'merged_prs': _first_set(_count(st.get('merged_prs')), len(records('merge_receipts'))),
+        'recent_receipts': [r for r in (_record_ref(x) for x in records('merge_receipts')) if r][:5],
+        'scout': {'merged': merged, 'rejected': rejected, 'judged': judged},
+        'recent_avals': avals[:5],
+        'vouch_line_capacity': _count(j.get('vouch_line_capacity')),
+        'circuit_breaker': dict({'server': ('tripped' if tripped else 'clear') if isinstance(tripped, bool) else None,
+                                 'local': local['status'],
+                                 'adverse_rate': _first_set(_rate(st.get('adverse_rate')), _rate(cb.get('adverse_rate'))),
+                                 'adverse_pct': local['adverse_pct']}, **BREAKER),
     }
 
 
@@ -464,7 +644,9 @@ def fetch_standing(login, origin=DEFAULT_ORIGIN, opener=None) -> dict:
     r = request_json('%s/contributors/%s?format=json' % (origin, who), timeout_s=30, opener=opener)
     if r['status'] != 200 or not _is_obj(r['json']):
         _http_fail(502 if r['status'] == 200 else r['status'], urlsplit(origin).netloc, '@%s' % who)
-    _expect_shape(r['json'], 'standing|contributor', ('merge_receipts', 'scout', 'circuit_breaker'), 'contributor standing for @%s' % who)
+    # Only a passport: the same path once answered with the repository page's descriptor, which is no standing.
+    if r['json'].get('protocol') != STANDING_PROTOCOL or not _is_obj(r['json'].get('stats')):
+        fail('not_available', 'gitbills.com has no contributor standing for @%s yet.' % who)
     return normalize_standing(r['json'], who, origin)
 
 
@@ -472,15 +654,21 @@ def format_standing_terminal(s) -> str:
     def n(v):
         return '?' if v is None else str(v)
 
-    cb = s['circuit_breaker']
-    pct = 'fault rate unknown' if cb['fault_pct'] is None else '%s%% faults' % js_num(cb['fault_pct'])
-    recent = ' (recent: %s)' % ', '.join(s['recent_receipts']) if s['recent_receipts'] else ''
+    def recent(lst):
+        return ' (recent: %s)' % ', '.join(lst) if lst else ''
+
+    cb, sc = s['circuit_breaker'], s['scout']
+    shown = cb['server'] or ('clear' if cb['local'] == 'warming_up' else cb['local'])
+    differs = cb['server'] is not None and cb['local'] != 'unknown' and (cb['server'] == 'tripped') != (cb['local'] == 'tripped')
+    pct = ('adverse rate unknown' if cb['adverse_pct'] is None
+           else '%s%% of %s judged avals rejected as slop' % (js_num(cb['adverse_pct']), n(sc['judged'])))
     return '\n'.join([
-        'GitBills standing: @%s' % s['login'],
-        '  Verified merge receipts: %d%s' % (s['merge_receipts'], recent),
-        '  Scout aval record: %s co-signed, %s merged, %s faulted (%s judged)' % (
-            n(s['scout']['cosigned']), n(s['scout']['merged']), n(s['scout']['faulted']), n(s['scout']['judged'])),
-        '  Circuit breaker: %s (%s; trips above %d%% once %d outcomes are judged)' % (
-            cb['status'], pct, cb['threshold_pct'], cb['min_judged']),
+        'GitBills standing: @%s%s' % (s['login'], ' (no record yet: every count starts at 0)' if s['known'] is False else ''),
+        '  Verified merge receipts: %d%s' % (s['merged_prs'], recent(s['recent_receipts'])),
+        '  Scout avals: %s merged, %s rejected as slop%s; vouch line %s' % (n(sc['merged']), n(sc['rejected']), recent(s['recent_avals']),
+                                                                         n(s['vouch_line_capacity'])),
+        '  Circuit breaker: %s%s%s (%s; trips above %d%% once %d are judged)' % (
+            shown, ' (from the counts)' if cb['server'] is None else '', '; the counts here say %s' % cb['local'] if differs else '',
+            pct, cb['threshold_pct'], cb['min_judged']),
         '  Profile: %s' % s['profile_url'],
     ])

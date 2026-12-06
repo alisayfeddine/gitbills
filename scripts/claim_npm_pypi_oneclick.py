@@ -16,7 +16,9 @@ OWNER, REPO, WORKFLOW, NAME = 'fitzss', 'gitbills', 'release.yml', 'gitbills'
 REGISTRIES = (('PyPI', 'https://pypi.org/pypi/%s/json' % NAME), ('npm', 'https://registry.npmjs.org/%s' % NAME))
 
 STEPS = f"""\
-Claim the unscoped name `{NAME}` on PyPI and npm (one time), then every v* tag publishes both by itself.
+Claim the unscoped name `{NAME}` on PyPI and npm (one time), then every v* tag publishes both by itself. Until a
+registry is switched on below, release.yml still tests, builds and uploads the packages on every v* tag, and skips
+publishing there, so tagging never fails for want of a publisher.
 
 Step 1 - PyPI: add a pending trusted publisher (no token, no first upload by hand)
   1. Sign in at https://pypi.org/manage/account/publishing/
@@ -26,21 +28,27 @@ Step 1 - PyPI: add a pending trusted publisher (no token, no first upload by han
        Repository name:    {REPO}
        Workflow name:      {WORKFLOW}
        Environment name:   pypi
-  3. In GitHub: Settings > Environments > New environment "pypi" (optionally require a reviewer).
-  The first tagged release creates the project and claims the name.
+  3. In GitHub: Settings > Environments > New environment "pypi", with a required reviewer.
+  4. In GitHub: Settings > Secrets and variables > Actions > Variables: GITBILLS_PUBLISH_PYPI = true
+  The next tagged release creates the project and claims the name.
 
 Step 2 - npm: publish 0.1.0 once from your machine, then switch to trusted publishing
   1. git clone https://github.com/{OWNER}/{REPO} && cd {REPO} && git checkout v0.1.0
   2. npm login --auth-type=web          (sign in with your browser passkey / WebAuthn)
-  3. npm publish --access public        (approve the passkey prompt; this claims `{NAME}`)
+  3. npm publish --access public --ignore-scripts   (approve the passkey prompt; this claims `{NAME}`)
   4. On https://www.npmjs.com/package/{NAME}/access add a Trusted Publisher:
        Provider: GitHub Actions   Organization or user: {OWNER}   Repository: {REPO}
        Workflow filename: {WORKFLOW}   Environment: npm
      then set "Publishing access" to require two-factor authentication and disallow token-based publishing.
-  5. In GitHub: Settings > Environments > New environment "npm".
+  5. In GitHub: Settings > Environments > New environment "npm", with a required reviewer.
+  6. In GitHub: Settings > Secrets and variables > Actions > Variables: GITBILLS_PUBLISH_NPM = true
+  Also protect v* tags with a ruleset, so only maintainers can push a release tag.
 
 Release from then on:
-  git tag v0.1.1 && git push origin v0.1.1    (release.yml tests, then publishes PyPI + npm with provenance)
+  git tag v0.1.1 && git push origin v0.1.1    (release.yml tests and builds without an OIDC token, then publishes
+                                              those exact files to PyPI + npm with provenance)
+Until the names are yours, every doc and planted command installs the GitHub tag (github:fitzss/gitbills#v0.1.0),
+never the registry name.
 """
 
 

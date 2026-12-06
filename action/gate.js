@@ -1,18 +1,43 @@
 // GitBills PR Gate logic (bin/gitbills-action.js runs it for action.yml). Fork-safe by construction: the pull request's
 // diff, title and body, and the base branch's AGENTS.md and VOUCHED.td, are read as data through the GitHub API with
 // the job's own token. Nothing is checked out and no pull request code runs, so pull_request_target is safe too.
+// It fails closed: a diff it cannot read in full blocks (unless on-too-large: review), the diff is pinned to the base
+// and head commits it reports, and the run fails when the pull request moves while it runs.
 import fs from 'node:fs';
-import {evaluatePreflight, parseVouchedTd, lookupVouchedTd, parseVouchComment, requestJson, cleanApiBase, cleanRepo,
-  cleanOrigin, mdCode, displayText, MAX_DIFF_BYTES, VOUCH_FILES, VERSION, parsePolicy, GitBillsError} from '../src/index.js';
+import {evaluatePreflight, evaluatePolicy, parsePolicy, parseVouchedTd, lookupVouchedTd, parseVouchComment, requestJson,
+  cleanApiBase, cleanRepo, cleanOrigin, mdCode, displayText, MAX_DIFF_BYTES, POLICY_MAX_BYTES, POLICY_REMEDIATIONS,
+  VOUCH_FILES, VERSION, GitBillsError} from '../src/index.js';
 
 export const MARKER = '<!-- gitbills-pr-gate -->';
+export const STATUS_CONTEXT = 'gitbills/pr-gate';
 const MAINTAINER = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const WRITE_ROLES = new Set(['admin', 'maintain', 'write']);
 const SHA_RE = /^[0-9a-f]{40}$/;
 const PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 const REF_RE = /^[A-Za-z0-9._\/-]{1,255}$/;
+const MAX_FILE_PAGES = 30;  // GitHub lists at most 3,000 files of a pull request
+const MAX_PERMISSION_CHECKS = 8;
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const shaOf = v => (typeof v === 'string' && SHA_RE.test(v.toLowerCase()) ? v.toLowerCase() : null);
+const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
 export const escData = s => String(s).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 const escProp = s => escData(s).replace(/:/g, '%3A').replace(/,/g, '%2C');
+const commitLink = (repo, number, sha) => `https://github.com/${repo}/pull/${number}/commits/${sha}`;
+
+/** Untrusted text in at most `max` UTF-16 units: never cut inside a surrogate pair, a lone surrogate written as U+FFFD. */
+export function cleanText(v, max) {
+  if (typeof v !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < v.length && out.length < max; i++) {
+    const c = v.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < v.length && (v.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      if (out.length + 2 > max) break;
+      out += v.slice(i, i + 2);
+      i++;
+    } else out += (c & 0xf800) === 0xd800 ? String.fromCharCode(0xfffd) : v[i];
+  }
+  return out;
+}
 
 function readEvent(file) {
   if (!file) return {};
@@ -30,12 +55,16 @@ function safePath(p, fallback) {
   return s;
 }
 
-/** The gate's standing reading for the pull request author. */
-export function standingOf({pr, vouchList, comments}) {
+/**
+ * The gate's standing reading for the pull request author at commit `head`. OWNER, MEMBER and COLLABORATOR count as
+ * maintainers unless `denied` (lowercased logins) says GitHub reports no write access. A bot is never exempt: it is
+ * `vouched` only when VOUCHED.td lists it (`name[bot]`), else `bot`, which require-vouch holds like a newcomer.
+ */
+export function standingOf({pr, vouchList, comments, head, denied = new Set()}) {
   const login = isObj(pr.user) && typeof pr.user.login === 'string' ? pr.user.login : '';
   const isBot = (isObj(pr.user) && pr.user.type === 'Bot') || /\[bot\]$/i.test(login);
   const assoc = typeof pr.author_association === 'string' ? pr.author_association.toUpperCase() : 'NONE';
-  const head = isObj(pr.head) && typeof pr.head.sha === 'string' ? pr.head.sha.toLowerCase() : '';
+  const canWrite = (who, association) => MAINTAINER.has(association) && !denied.has(who.toLowerCase());
   const listed = vouchList ? lookupVouchedTd(vouchList, login) : 'unlisted';
   const vouches = [], scouts = [];
   for (const c of comments) {
@@ -43,30 +72,45 @@ export function standingOf({pr, vouchList, comments}) {
     if (c.user.login.toLowerCase() === login.toLowerCase()) continue;
     const v = parseVouchComment(c.body);
     if (!v || v.sha !== head) continue;
-    const by = c.user.login;
-    if (v.scout) scouts.push({login: by, trusted: MAINTAINER.has(String(c.author_association).toUpperCase())
-      || (vouchList !== null && lookupVouchedTd(vouchList, by) === 'vouched')});
-    else if (MAINTAINER.has(String(c.author_association).toUpperCase())) vouches.push(by);
+    const by = c.user.login, a = String(c.author_association).toUpperCase();
+    if (v.scout) scouts.push({login: by, trusted: canWrite(by, a) || (vouchList !== null && lookupVouchedTd(vouchList, by) === 'vouched')});
+    else if (canWrite(by, a)) vouches.push(by);
   }
   let standing;
   if (listed === 'denounced') standing = 'denounced';
-  else if (isBot) standing = 'bot';
-  else if (MAINTAINER.has(assoc)) standing = 'maintainer';
+  else if (!isBot && canWrite(login, assoc)) standing = 'maintainer';
   else if (listed === 'vouched') standing = 'vouched';
   else if (vouches.length) standing = 'vouched_commit';
   else if (scouts.some(s => s.trusted)) standing = 'scout_vouched';
+  else if (isBot) standing = 'bot';
   else if (assoc === 'CONTRIBUTOR') standing = 'returning_contributor';
   else standing = 'newcomer';
   return {standing, login, head, vouched_by: vouches, scouts: scouts.map(s => s.login)};
 }
 
-function summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl, tooLarge}) {
+// The AGENTS.md rules a file list can still check when the diff cannot be read: the caps (from the pull request's own
+// counts), tests, protected paths and policy files. Dependencies need the diff and stay unchecked.
+function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
+  const parsed = {files: files.map(f => ({...f, path: f.newPath ?? f.oldPath, isNew: f.oldPath === null, isDeleted: f.newPath === null,
+    renamedFrom: null, added: [], removed: [], context: []})), linesAdded: 0, linesRemoved: 0, problems: []};
+  parsed.paths = [...new Set(parsed.files.map(f => f.path))].sort();
+  const out = [];
+  const nFiles = Math.max(count(pr.changed_files), parsed.paths.length), nLines = count(pr.additions) + count(pr.deletions);
+  if (rules.max_files_changed !== null && nFiles > rules.max_files_changed) {
+    out.push({rule: 'max_files_changed_exceeded', detail: `${nFiles} files changed, at most ${rules.max_files_changed} allowed`, severity: 'high', path: null});
+  }
+  if (rules.max_lines_changed !== null && nLines > rules.max_lines_changed) {
+    out.push({rule: 'max_lines_changed_exceeded', detail: `${nLines} lines changed, at most ${rules.max_lines_changed} allowed`, severity: 'high', path: null});
+  }
+  return [...out, ...evaluatePolicy(parsed, {...rules, max_files_changed: null, max_lines_changed: null}, {title, body, policyPath})];
+}
+
+function summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl, scanned}) {
   const head = standing.head ? standing.head.slice(0, 12) : '?';
   const policy = !report.policy.found ? 'none' : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
+  const grade = scanned ? `**Grade** \`${report.risk_grade}\` (risk ${report.risk_score}/100) | **Slop** ${report.slop_score}/100` : '**Grade** not scanned';
   const lines = [MARKER, `### GitBills PR Gate: \`${verdict}\``, '',
-    `**Commit** \`${head}\` | **Grade** \`${report.risk_grade}\` (risk ${report.risk_score}/100) | **Slop** ${report.slop_score}/100`
-      + ` | **AGENTS.md** ${policy} | **Standing** \`${standing.standing}\``, ''];
-  if (tooLarge) lines.push(`The diff is over ${MAX_DIFF_BYTES} bytes, so it was not scanned: review it by hand.`, '');
+    `**Commit** \`${head}\` | ${grade} | **AGENTS.md** ${policy} | **Standing** \`${standing.standing}\``, ''];
   for (const e of extra) lines.push(`- ${e}`);
   if (extra.length) lines.push('');
   const shown = report.signals.filter(s => s.severity !== 'info').slice(0, 25);
@@ -78,9 +122,9 @@ function summaryMarkdown({repo, number, report, standing, verdict, extra, receip
       lines.push(`| ${s.severity} | ${mdCode(what, 80)} | ${where} | ${s.remediation.replace(/\|/g, '/')} |`);
     }
     lines.push('');
-  } else if (!tooLarge) lines.push('No findings above info: the 14 security rules, the slop heuristics and the AGENTS.md policy all pass.', '');
-  if (standing.standing === 'newcomer' && standing.head) {
-    lines.push(`A first-time contributor: a maintainer who has reviewed commit \`${head}\` can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
+  } else if (scanned) lines.push('No findings above info: the 14 security rules, the slop heuristics and the AGENTS.md policy all pass.', '');
+  if ((standing.standing === 'newcomer' || standing.standing === 'bot') && standing.head) {
+    lines.push(`Not vouched for yet: a maintainer who has read commit [\`${head}\`](${commitLink(repo, number, standing.head)}) can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
   }
   if (standing.vouched_by.length) lines.push(`Vouched for this commit by ${standing.vouched_by.map(l => mdCode(l, 40)).join(', ')}.`, '');
   if (standing.scouts.length) lines.push(`Scout co-signs for this commit: ${standing.scouts.map(l => mdCode(l, 40)).join(', ')}.`, '');
@@ -95,8 +139,10 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   const token = (env.GITBILLS_TOKEN || env.GITHUB_TOKEN || '').trim();
   const failOn = (env.GITBILLS_FAIL_ON || 'blocked').trim().toLowerCase();
   const commentMode = (env.GITBILLS_COMMENT || 'auto').trim().toLowerCase();
+  const onTooLarge = (env.GITBILLS_ON_TOO_LARGE || 'block').trim().toLowerCase();
   if (!['blocked', 'review', 'never'].includes(failOn)) throw new GitBillsError('invalid_input', 'fail-on must be blocked, review or never.');
   if (!['auto', 'true', 'false'].includes(commentMode)) throw new GitBillsError('invalid_input', 'comment must be auto, true or false.');
+  if (!['block', 'review'].includes(onTooLarge)) throw new GitBillsError('invalid_input', 'on-too-large must be block or review.');
   const policyPath = safePath(env.GITBILLS_POLICY_FILE, 'AGENTS.md');
   const vouchPaths = env.GITBILLS_VOUCH_FILE && env.GITBILLS_VOUCH_FILE.trim() ? [safePath(env.GITBILLS_VOUCH_FILE, null)] : [...VOUCH_FILES];
   const requireVouchInput = (env.GITBILLS_REQUIRE_VOUCH || 'false').trim().toLowerCase() === 'true';
@@ -104,12 +150,24 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   const event = readEvent(env.GITHUB_EVENT_PATH);
   const eventName = env.GITHUB_EVENT_NAME || '';
 
+  // An issue_comment run starts only for a vouch command (either name) that could count: a maintainer's, or a Scout
+  // co-sign from a login VOUCHED.td lists, for the current head. Anything else returns before a single API call.
   let number = Number.parseInt(env.GITBILLS_PR_NUMBER || '', 10);
+  let trigger = null;
   if (!Number.isSafeInteger(number) || number < 1) {
     if (isObj(event.pull_request)) number = event.pull_request.number;
     else if (eventName === 'issue_comment' && isObj(event.issue)) {
       if (!isObj(event.issue.pull_request)) { log('GitBills PR Gate: this comment is on an issue, not a pull request; nothing to do.'); return 0; }
-      if (!parseVouchComment(isObj(event.comment) ? event.comment.body : '')) { log('GitBills PR Gate: not a /gitbills vouch comment; nothing to do.'); return 0; }
+      const c = isObj(event.comment) ? event.comment : {};
+      const v = parseVouchComment(c.body);
+      if (!v) { log('GitBills PR Gate: not a /gitbills vouch comment; nothing to do.'); return 0; }
+      const by = isObj(c.user) ? c.user : {};
+      const maintainer = MAINTAINER.has(String(c.author_association ?? '').toUpperCase());
+      if (by.type === 'Bot' || typeof by.login !== 'string' || (!maintainer && !v.scout)) {
+        log('GitBills PR Gate: only a maintainer\'s vouch, or a listed Scout\'s --scout co-sign, can count; nothing to do.');
+        return 0;
+      }
+      trigger = {sha: v.sha, login: by.login, maintainer};
       number = event.issue.number;
     }
   }
@@ -126,38 +184,65 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   };
 
   const pr = await need(`/repos/${repo}/pulls/${number}`, `${repo}#${number}`);
-  const headSha = isObj(pr.head) && typeof pr.head.sha === 'string' ? pr.head.sha.toLowerCase() : '';
+  const apiHead = shaOf(isObj(pr.head) ? pr.head.sha : null);
+  const baseSha = shaOf(isObj(pr.base) ? pr.base.sha : null);
   const baseRef = isObj(pr.base) && typeof pr.base.ref === 'string' ? pr.base.ref : '';
-  if (!SHA_RE.test(headSha) || !REF_RE.test(baseRef)) throw new GitBillsError('github_error', `${repo}#${number} came without a head commit or base branch.`);
+  if (!apiHead || !baseSha || !REF_RE.test(baseRef)) throw new GitBillsError('github_error', `${repo}#${number} came without a head commit or base branch.`);
+  // The commit this run reports on: the one the event names (its check run sits there), else the current head.
+  const evHead = isObj(event.pull_request) && event.pull_request.number === number && isObj(event.pull_request.head) ? shaOf(event.pull_request.head.sha) : null;
+  const headSha = evHead ?? apiHead;
+  const author = isObj(pr.user) && typeof pr.user.login === 'string' ? pr.user.login : '';
 
-  let diff = '', tooLarge = false;
-  try {
-    const d = await get(`/repos/${repo}/pulls/${number}`, {headers: {accept: 'application/vnd.github.v3.diff'}, maxBytes: MAX_DIFF_BYTES});
-    if (d.status === 406 || d.status === 422) tooLarge = true;
-    else if (d.status !== 200) throw new GitBillsError('github_error', `GitHub API answered HTTP ${d.status} for the ${repo}#${number} diff.`);
-    else diff = d.text;
-  } catch (e) {
-    if (e?.code !== 'response_too_large') throw e;
-    tooLarge = true;
-  }
-
-  // The base branch's files (never the pull request head's): regular files only, at most 256 KiB.
+  // The base branch's files (never the pull request head's): regular files only, at most 256 KiB, or the run fails.
+  const tooBig = p => new GitBillsError('base_file_too_large',
+    `${p} on ${baseRef} is over ${POLICY_MAX_BYTES} bytes: the gate will not check against part of it. Trim it, or point policy-file or vouch-file at a smaller file.`);
   const baseFile = async p => {
-    const r = await get(`/repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(baseRef)}`, {maxBytes: 524_288});
+    let r;
+    try {
+      r = await get(`/repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(baseRef)}`, {maxBytes: 524_288});
+    } catch (e) {
+      if (e?.code === 'response_too_large') throw tooBig(p);
+      throw e;
+    }
     if (r.status === 404) return null;
     if (r.status !== 200 || !isObj(r.json)) throw new GitBillsError('github_error', `GitHub API answered HTTP ${r.status} for ${p} on ${baseRef}.`);
-    if (r.json.type !== 'file' || r.json.encoding !== 'base64' || typeof r.json.content !== 'string') {
+    if (r.json.type === 'file' && r.json.encoding !== 'base64') throw tooBig(p);
+    if (r.json.type !== 'file' || typeof r.json.content !== 'string') {
       log(`::warning title=GitBills::${escData(`${p} on ${baseRef} is not a regular file (a link or a folder): ignored.`)}`);
       return null;
     }
     const bytes = Buffer.from(r.json.content.replace(/\s+/g, ''), 'base64');
-    return bytes.length > 262_144 ? null : new TextDecoder('utf-8').decode(bytes);
+    if (bytes.length > POLICY_MAX_BYTES) throw tooBig(p);
+    return new TextDecoder('utf-8').decode(bytes);
   };
-  const policyText = await baseFile(policyPath);
+  const quiet = why => { log(`GitBills PR Gate: ${why}; nothing to do.`); return 0; };
+  if (trigger && trigger.sha !== apiHead) return quiet(`the vouch names ${trigger.sha.slice(0, 12)}, but the head is ${apiHead.slice(0, 12)}`);
+  if (trigger && trigger.login.toLowerCase() === author.toLowerCase()) return quiet('nobody vouches for their own pull request');
   let vouchList = null, vouchSource = null;
   for (const p of vouchPaths) {
     const t = await baseFile(p);
     if (t !== null) { vouchList = parseVouchedTd(t); vouchSource = p; break; }
+  }
+  if (trigger && !trigger.maintainer && !(vouchList && lookupVouchedTd(vouchList, trigger.login) === 'vouched')) {
+    return quiet('the Scout is not listed in VOUCHED.td');
+  }
+  const policyText = await baseFile(policyPath);
+  const policySource = policyText === null ? null : `${policyPath} on ${baseRef}`;
+
+  // The diff between the base and the head this run names (never "whatever the head is by now").
+  let diff = '', tooLarge = false;
+  try {
+    const d = await get(`/repos/${repo}/compare/${baseSha}...${headSha}`, {headers: {accept: 'application/vnd.github.v3.diff'}, maxBytes: MAX_DIFF_BYTES});
+    if (d.status === 406 || d.status === 422) tooLarge = true;
+    else if (d.status !== 200) throw new GitBillsError('github_error', `GitHub API answered HTTP ${d.status} for the ${repo}#${number} diff.`);
+    else {
+      diff = d.text;
+      // A diff with fewer files than the pull request reports was cut short: it is not the whole change.
+      if (headSha === apiHead && Number.isSafeInteger(pr.changed_files) && (diff.match(/^diff --git /gm) ?? []).length < pr.changed_files) tooLarge = true;
+    }
+  } catch (e) {
+    if (e?.code !== 'response_too_large') throw e;
+    tooLarge = true;
   }
   const comments = [];
   for (let page = 1; page <= 3; page++) {
@@ -167,24 +252,75 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     if (r.json.length < 100) break;
   }
 
-  const origin = cleanOrigin(env.GITBILLS_ORIGIN);
-  const report = evaluatePreflight({diff, title: typeof pr.title === 'string' ? pr.title.slice(0, 1000) : '',
-    body: typeof pr.body === 'string' ? pr.body.slice(0, 65_536) : '', repo, prNumber: number, policy: policyText,
-    policySource: policyText === null ? null : `${policyPath} on ${baseRef}`, origin, allowEmpty: true});
-  const standing = standingOf({pr, vouchList, comments});
-  const requireVouch = requireVouchInput || (policyText !== null && parsePolicy(policyText).rules.vouch === 'required');
+  // MEMBER and COLLABORATOR are checked against GitHub's permission for this repository (org members and read or triage
+  // collaborators cannot vouch); when the token cannot tell, the association stands.
+  const denied = new Set();
+  const asked = new Set();
+  const check = async (login, assoc) => {
+    const key = login.toLowerCase();
+    if ((assoc !== 'MEMBER' && assoc !== 'COLLABORATOR') || asked.has(key) || asked.size >= MAX_PERMISSION_CHECKS) return;
+    asked.add(key);
+    let r;
+    try { r = await get(`/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`); } catch { return; }
+    if (r.status === 404 || (r.status === 200 && isObj(r.json) && !WRITE_ROLES.has(String(r.json.role_name ?? r.json.permission ?? '').toLowerCase()))) denied.add(key);
+  };
+  if (!(isObj(pr.user) && pr.user.type === 'Bot')) await check(author, String(pr.author_association ?? '').toUpperCase());
+  for (const c of comments) {
+    if (!isObj(c) || !isObj(c.user) || typeof c.user.login !== 'string' || c.user.type === 'Bot') continue;
+    if (parseVouchComment(c.body)?.sha === headSha) await check(c.user.login, String(c.author_association ?? '').toUpperCase());
+  }
 
-  let verdict = tooLarge ? 'review_recommended' : report.verdict;
+  const origin = cleanOrigin(env.GITBILLS_ORIGIN);
+  const title = cleanText(pr.title, 1000), body = cleanText(pr.body, 65_536);
+  const options = {title, body, repo, prNumber: number, policy: policyText, policySource, policyPath, origin, allowEmpty: true};
+  let report = null;
+  if (!tooLarge) {
+    try { report = evaluatePreflight({...options, diff}); } catch (e) {
+      if (e?.code !== 'diff_too_large') throw e;
+      tooLarge = true;
+    }
+  }
   const extra = [];
+  let verdict;
+  if (tooLarge) {
+    report = evaluatePreflight({...options, diff: ''});
+    const files = [];
+    for (let page = 1; page <= MAX_FILE_PAGES; page++) {
+      const r = await get(`/repos/${repo}/pulls/${number}/files?per_page=100&page=${page}`);
+      if (r.status !== 200 || !Array.isArray(r.json)) throw new GitBillsError('github_error', `GitHub API answered HTTP ${r.status} for the ${repo}#${number} file list.`);
+      for (const f of r.json) {
+        if (!isObj(f) || typeof f.filename !== 'string' || f.filename.length > 4096) continue;
+        const old = typeof f.previous_filename === 'string' && f.previous_filename.length <= 4096 ? f.previous_filename : f.filename;
+        files.push({oldPath: f.status === 'added' ? null : old, newPath: f.status === 'removed' ? null : f.filename});
+      }
+      if (r.json.length < 100) break;
+    }
+    const policy = policyText === null ? null : parsePolicy(policyText);
+    const findings = policy?.found ? policyFromFiles(policy.rules, pr, files, {title, body, policyPath}) : [];
+    report.signals = findings.map(f => ({source: 'policy', rule: f.rule, detail: f.detail, severity: f.severity, path: f.path, line: null,
+      remediation: POLICY_REMEDIATIONS[f.rule]}));
+    report.signal_count = report.signals.length;
+    report.policy.violations = findings.filter(f => f.severity !== 'info').map(f => f.rule);
+    report.files_changed = Math.max(count(pr.changed_files), files.length);
+    report.lines_added = count(pr.additions);
+    report.lines_removed = count(pr.deletions);
+    verdict = report.policy.violations.length || onTooLarge === 'block' ? 'blocked_policy' : 'review_recommended';
+    extra.push(`The diff (${report.files_changed} files, +${report.lines_added} -${report.lines_removed}) is too large to read in full, so the 14 security rules and the slop heuristics did not run: `
+      + (onTooLarge === 'block' ? 'blocked until a maintainer reviews it by hand (on-too-large: review lets it through as review_recommended).' : 'review it by hand.'));
+  } else verdict = report.verdict;
+
+  const standing = standingOf({pr, vouchList, comments, head: headSha, denied});
+  const requireVouch = requireVouchInput || (policyText !== null && parsePolicy(policyText).rules.vouch === 'required');
   const hardBlocked = verdict === 'blocked_security' || verdict === 'blocked_slop';
   if (standing.standing === 'denounced') {
     extra.push(`The author is denounced in ${vouchSource}: blocked by this repository's policy.`);
     if (!hardBlocked) verdict = 'blocked_policy';
-  } else if (requireVouch && standing.standing === 'newcomer') {
-    extra.push('This repository requires a maintainer vouch for first-time contributors (AGENTS.md or require-vouch).');
+  } else if (requireVouch && (standing.standing === 'newcomer' || standing.standing === 'bot')) {
+    extra.push(`This repository requires a maintainer vouch for ${standing.standing === 'bot' ? 'bot accounts VOUCHED.td does not list' : 'first-time contributors'} (AGENTS.md or require-vouch).`);
     if (!hardBlocked) verdict = 'blocked_policy';
   }
   const blocked = verdict.startsWith('blocked_');
+  const code = failOn === 'never' ? 0 : failOn === 'review' ? (verdict === 'ready' ? 0 : 1) : (blocked ? 1 : 0);
 
   for (const s of report.signals) {
     if (s.source !== 'security' || !s.path || !['critical', 'high', 'medium'].includes(s.severity)) continue;
@@ -192,29 +328,49 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     const at = Number.isSafeInteger(s.line) ? `,line=${s.line}` : '';
     log(`::${level} file=${escProp(s.path)}${at},title=${escProp(`GitBills ${s.rule}`)}::${escData(s.remediation)}`);
   }
-  const summary = summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl: report.receipt_url, tooLarge});
+  // The pull request must still be at the commit this run read: else the report is about a commit nobody will merge.
+  let now = null;
+  try {
+    const again = await get(`/repos/${repo}/pulls/${number}`);
+    now = again.status === 200 && isObj(again.json) && isObj(again.json.head) ? shaOf(again.json.head.sha) : null;
+  } catch { now = null; }
+  if (now !== headSha) {
+    extra.unshift(`The pull request moved to ${now ? `\`${now.slice(0, 12)}\`` : 'an unknown commit'} while this run read \`${headSha.slice(0, 12)}\`: this report is stale, so the run fails. The new head gets its own run.`);
+  }
+  const summary = summaryMarkdown({repo, number, report, standing, verdict, extra, receiptUrl: report.receipt_url, scanned: !tooLarge});
   if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
   if (env.GITHUB_OUTPUT) {
-    fs.appendFileSync(env.GITHUB_OUTPUT, [`verdict=${verdict}`, `risk-grade=${report.risk_grade}`, `risk-score=${report.risk_score}`,
-      `slop-score=${report.slop_score}`, `standing=${standing.standing}`, `head-sha=${headSha}`,
+    const q = v => (tooLarge ? '?' : v);
+    fs.appendFileSync(env.GITHUB_OUTPUT, [`verdict=${verdict}`, `risk-grade=${q(report.risk_grade)}`, `risk-score=${q(report.risk_score)}`,
+      `slop-score=${q(report.slop_score)}`, `standing=${standing.standing}`, `head-sha=${headSha}`,
       `receipt-url=${report.receipt_url ?? ''}`].join('\n') + '\n');
   }
-  log(`GitBills PR Gate: ${verdict} (grade ${report.risk_grade}, slop ${report.slop_score}/100, standing ${standing.standing}) for ${repo}#${number} at ${headSha.slice(0, 12)}`);
+  if (now !== headSha) {
+    log(`::error title=GitBills PR Gate::${escData(`${repo}#${number} moved from ${headSha} to ${now ?? 'an unknown commit'} during this run: re-run the gate on the new head.`)}`);
+    return 1;
+  }
+  log(`GitBills PR Gate: ${verdict} (${tooLarge ? 'not scanned' : `grade ${report.risk_grade}, slop ${report.slop_score}/100`}, standing ${standing.standing}) for ${repo}#${number} at ${headSha.slice(0, 12)}`);
 
+  const write = async (url, method, payload) => {
+    try {
+      return (await requestJson(url, {method, body: JSON.stringify(payload), fetchImpl, timeoutMs: 30_000,
+        headers: {...headers, 'content-type': 'application/json'}})).status;
+    } catch { return 0; }
+  };
   if (commentMode !== 'false') {
     const mine = comments.find(c => isObj(c) && Number.isSafeInteger(c.id) && c.id > 0 && isObj(c.user) && c.user.type === 'Bot'
       && typeof c.body === 'string' && c.body.startsWith(MARKER));
-    const body = JSON.stringify({body: summary});
-    const url = mine ? `${api}/repos/${repo}/issues/comments/${mine.id}` : `${api}/repos/${repo}/issues/${number}/comments`;
-    let r;
-    try {
-      r = await requestJson(url, {method: mine ? 'PATCH' : 'POST', body, fetchImpl, timeoutMs: 30_000,
-        headers: {...headers, 'content-type': 'application/json'}});
-    } catch { r = {status: 0}; }
-    if (r.status !== 200 && r.status !== 201) {
-      const msg = `Sticky comment not written (HTTP ${r.status}): a pull_request run from a fork gets a read-only token; the job summary has the full report.`;
+    const status = mine ? await write(`${api}/repos/${repo}/issues/comments/${mine.id}`, 'PATCH', {body: summary})
+      : await write(`${api}/repos/${repo}/issues/${number}/comments`, 'POST', {body: summary});
+    if (status !== 200 && status !== 201) {
+      const msg = `Sticky comment not written (HTTP ${status}): a pull_request run from a fork gets a read-only token; the job summary has the full report.`;
       log(commentMode === 'true' ? `::warning title=GitBills::${escData(msg)}` : msg);
     }
   }
-  return failOn === 'never' ? 0 : failOn === 'review' ? (verdict === 'ready' ? 0 : 1) : (blocked ? 1 : 0);
+  // A commit status on the head too, so a re-check a vouch comment starts reaches the pull request (statuses: write).
+  const description = `${verdict}${tooLarge ? ' (not scanned)' : ` (grade ${report.risk_grade}, slop ${report.slop_score}/100)`}`.slice(0, 140);
+  const st = await write(`${api}/repos/${repo}/statuses/${headSha}`, 'POST', {state: code === 0 ? 'success' : 'failure', context: STATUS_CONTEXT,
+    description, ...(report.receipt_url ? {target_url: report.receipt_url} : {})});
+  if (st !== 201 && st !== 200) log(`Commit status ${STATUS_CONTEXT} not set (HTTP ${st}): grant statuses: write to set it.`);
+  return code;
 }

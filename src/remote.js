@@ -1,9 +1,9 @@
 // Online commands: bounded requests (no redirects, timeouts, byte caps) and views of checked fields only.
 import {cleanLogin, cleanRepo, vouchCommand} from './vouch.js';
 import {DEFAULT_ORIGIN} from './preflight.js';
+import {VERSION} from './version.js';
 import {decodeUtf8, displayText, mdCode, fail, GitBillsError} from './text.js';
 
-export const VERSION = '0.1.0';
 export const DEFAULT_GITHUB_API = 'https://api.github.com';
 export const USER_AGENT = `gitbills-cli/${VERSION}`;
 export const TIMEOUT_MS = 8000;
@@ -89,18 +89,64 @@ function httpFail(status, host, what) {
   fail('http_error', `${host} answered HTTP ${status} for ${what}.`);
 }
 
-// policy OWNER/REPO: gitbills.com's copy of the repository's AGENTS.md, else the default branch's through the GitHub API.
+// policy OWNER/REPO: the rules' text from GitHub (never a third party's copy), with gitbills.com's reading when it has one.
+export const AGENTS_POLICY_PROTOCOL = 'gitbills-agents-policy/1';
+const SERVER_RULES = [
+  ['agents', v => ['welcome', 'allowed_with_preflight', 'vouch_required', 'maintainers_only'].includes(v)],
+  ['max_open_prs_per_author', v => v === null || (Number.isSafeInteger(v) && v >= 1 && v <= 20)],
+  ['max_diff_lines', v => v === null || (Number.isSafeInteger(v) && v >= 10 && v <= 10_000)],
+  ['require_linked_issue', v => typeof v === 'boolean'],
+  ['require_disclosure', v => typeof v === 'boolean'],
+  ['require_tests_for_code', v => typeof v === 'boolean'],
+  ['commercial_vendor_prs', v => ['allow', 'require_vouch', 'require_bond'].includes(v)],
+  ['scout_vouches', v => ['allow', 'disabled'].includes(v)],
+];
+/** gitbills.com's gitbills-agents-policy/1 answer, checked field by field; null for anything else. */
+export function normalizeServerPolicy(json, url) {
+  const p = isObj(json) && json.protocol === AGENTS_POLICY_PROTOCOL && isObj(json.policy) ? json.policy : null;
+  if (!p || !isObj(p.rules)) return null;
+  const rules = {};
+  for (const [k, ok] of SERVER_RULES) if (Object.hasOwn(p.rules, k) && ok(p.rules[k])) rules[k] = p.rules[k];
+  return {
+    protocol: AGENTS_POLICY_PROTOCOL,
+    url,
+    source: typeof p.source === 'string' && /^(?:default|prose_only|inferred_prose|explicit_section)$/.test(p.source) ? p.source : 'unknown',
+    rules,
+    inferred_hints: codeList(p.inferred_hints),
+    parse_warnings: (Array.isArray(p.parse_warnings) ? p.parse_warnings : []).filter(isObj).slice(0, 20).map(w => ({
+      line: Number.isSafeInteger(w.line) && w.line > 0 ? w.line : null,
+      key: typeof w.key === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(w.key) ? w.key : null,
+      reason: typeof w.reason === 'string' && /^[a-z_]{1,40}$/.test(w.reason) ? w.reason : 'unknown',
+    })),
+  };
+}
+/** The server's reading as terminal lines (rules in its own key: value form). */
+export function formatServerPolicy(s) {
+  if (!s) return '  gitbills.com reading (gitbills-agents-policy/1): not available';
+  const v = x => (x === null ? 'null' : String(x));
+  const lines = [`  gitbills.com reading (${s.protocol}): ${s.source}`];
+  const rules = Object.entries(s.rules).map(([k, x]) => `${k}: ${v(x)}`);
+  if (rules.length) lines.push(`    ${rules.join(', ')}`);
+  if (s.inferred_hints.length) lines.push(`    In prose (advice, never enforced): ${s.inferred_hints.join(', ')}`);
+  for (const w of s.parse_warnings) lines.push(`    Ignored${w.line === null ? '' : ` line ${w.line}`}${w.key === null ? '' : ` (${w.key})`}: ${w.reason}`);
+  return lines.join('\n');
+}
+
 export async function fetchRemotePolicy(repo, {origin = DEFAULT_ORIGIN, githubApi = DEFAULT_GITHUB_API, token = null, fetchImpl} = {}) {
   const slug = cleanRepo(repo);
   const url = `${origin}/api/v1/policy/${slug}`;
+  let server = null;
   try {
     const r = await requestJson(url, {fetchImpl, maxBytes: 524_288});
-    if (r.status === 200 && isObj(r.json) && typeof r.json.agents_md === 'string' && r.json.agents_md.length <= 262_144) {
-      return {repo: slug, source: url, text: r.json.agents_md};
-    }
+    if (r.status === 200) server = normalizeServerPolicy(r.json, url);
   } catch (e) {
     if (!(e instanceof GitBillsError)) throw e;
   }
+  const t = await fetchGithubAgentsMd(slug, {githubApi, token, fetchImpl});
+  return {...t, server};
+}
+
+async function fetchGithubAgentsMd(slug, {githubApi, token, fetchImpl}) {
   const api = `${githubApi}/repos/${slug}/contents/AGENTS.md`;
   const g = await requestJson(api, {fetchImpl, headers: githubHeaders(token), maxBytes: 524_288});
   if (g.status === 404) return {repo: slug, source: `https://github.com/${slug}`, text: null};
@@ -133,6 +179,9 @@ const loginOf = v => {
 };
 const codeList = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && /^[a-z0-9_]{1,64}$/.test(x)).slice(0, 8) : []);
 const shaOf = v => (typeof v === 'string' && SHA_RE.test(v.toLowerCase()) ? v.toLowerCase() : null);
+// Where a maintainer reads the exact commit a vouch command names (the head can move after the triage was made).
+export const commitUrl = (repo, n, sha) => `https://github.com/${repo}/pull/${n}/commits/${sha}`;
+const VOUCH_HINT = 'Read the commit first; gitbills vouch OWNER/REPO#N SHA --post posts only while that commit is still the head.';
 
 /** A triage answer (gitbills.com's buckets and rows) as gitbills-triage/1: four buckets of checked rows. */
 export function normalizeTriage(json, repo, sourceUrl) {
@@ -162,10 +211,11 @@ export function normalizeTriage(json, repo, sourceUrl) {
       reasons: [...new Set([...codeList(row.bucket_reasons ?? row.reasons ?? row.attention_reasons), ...codeList(row.queue_flags)])],
       head_sha: head,
       vouch_command: bucket === 'needs_vouch' && head ? vouchCommand(head) : null,
+      commit_url: head ? commitUrl(repo, number, head) : null,
     });
   }
   for (const [n, b] of byNumber) {
-    if (!seen.has(n)) buckets[b].push({number: n, title: '', author: null, reasons: [], head_sha: null, vouch_command: null});
+    if (!seen.has(n)) buckets[b].push({number: n, title: '', author: null, reasons: [], head_sha: null, vouch_command: null, commit_url: null});
   }
   const skipped = (Array.isArray(j.skipped_too_large) ? j.skipped_too_large : [])
     .map(s => prNumberOf(isObj(s) ? s.pr_number ?? s.number : s)).filter(n => n !== null).slice(0, 50);
@@ -182,6 +232,8 @@ export async function fetchTriage(repo, {origin = DEFAULT_ORIGIN, limit = 12, fe
   if (r.status === 404 || r.status === 405) r = await requestJson(`${origin}/${slug}?format=json&limit=${limit}`, {fetchImpl, timeoutMs: 60_000});
   if (r.status !== 200 || !isObj(r.json)) httpFail(r.status === 200 ? 502 : r.status, new URL(origin).host, `the ${slug} triage`);
   expectShape(r.json, /triage/, ['prs', 'buckets'], `triage of ${slug}`);
+  // A scan has buckets of numbers and rows; the repository page's descriptor (buckets as a list of labels) is no scan.
+  if (!isObj(r.json.buckets) || !Array.isArray(r.json.prs)) fail('not_available', `gitbills.com has no triage of ${slug} yet.`);
   return normalizeTriage(r.json, slug, `${origin}/${slug}`);
 }
 
@@ -192,6 +244,7 @@ export async function fillHeadShas(triage, {githubApi = DEFAULT_GITHUB_API, toke
     try {
       row.head_sha = await fetchPrHead(triage.repo, row.number, {githubApi, token, fetchImpl});
       row.vouch_command = vouchCommand(row.head_sha);
+      row.commit_url = commitUrl(triage.repo, row.number, row.head_sha);
     } catch { /* left without a command: gitbills receipt names the head */ }
   }));
   return triage;
@@ -217,10 +270,11 @@ export function formatTriageTerminal(t) {
       const why = r.reasons.length ? ` (${r.reasons.join(', ')})` : '';
       lines.push(`    #${r.number}${r.title ? ` ${r.title}` : ''}${by}${why}`);
       if (id === 'needs_vouch') {
-        lines.push(r.vouch_command ? `      ${r.vouch_command}` : `      gitbills receipt ${t.repo}#${r.number} (names the head commit to vouch for)`);
+        lines.push(r.vouch_command ? `      ${r.vouch_command}  (commit: ${r.commit_url})` : `      gitbills receipt ${t.repo}#${r.number} (names the head commit to vouch for)`);
       }
     }
   }
+  if (t.buckets.needs_vouch.some(r => r.vouch_command)) lines.push(`  ${VOUCH_HINT}`);
   if (t.skipped_too_large.length) lines.push(`  Too large to scan: ${t.skipped_too_large.map(n => `#${n}`).join(', ')}`);
   lines.push(`  Live queue: ${t.source_url}`);
   return lines.join('\n');
@@ -235,8 +289,8 @@ export function formatTriageMarkdown(t) {
   }
   const vouch = t.buckets.needs_vouch.filter(r => r.vouch_command);
   if (vouch.length) {
-    out.push('', 'Vouch commands (a maintainer comments one after reviewing that exact commit):', '');
-    for (const r of vouch) out.push(`- [#${r.number}](${ghPull(t.repo, r.number)}) ${mdCode(r.title || '?', 80)}: \`${r.vouch_command}\``);
+    out.push('', `Vouch commands (a maintainer comments one after reading that exact commit). ${VOUCH_HINT}`, '');
+    for (const r of vouch) out.push(`- [#${r.number}](${ghPull(t.repo, r.number)}) ${mdCode(r.title || '?', 80)}: \`${r.vouch_command}\` ([commit](${r.commit_url}))`);
   }
   const attention = t.buckets.attention_required;
   if (attention.length) {
@@ -280,6 +334,7 @@ export function normalizeReceipt(json, repo, number, origin) {
     slop_score: Number.isSafeInteger(l1.score) ? l1.score : null,
     standing: displayText(typeof standing.label === 'string' ? standing.label : typeof j.standing === 'string' ? j.standing : '', 60),
     vouch_command: open && head && verdict === 'awaiting_maintainer_vouch' ? vouchCommand(head) : null,
+    commit_url: head ? commitUrl(repo, number, head) : null,
     badge_svg_url: `${origin}/og/pr/${repo}/${number}.svg`,
     badge_png_url: sameOrigin(j.og_png_url, origin) ? j.og_png_url : sameOrigin(j.badge_png_url, origin) ? j.badge_png_url : null,
   };
@@ -301,7 +356,10 @@ export function formatReceiptTerminal(r) {
     `  Verdict: ${r.verdict}${r.verdict_label ? ` (${r.verdict_label})` : ''}${r.reasons.length ? `: ${r.reasons.join(', ')}` : ''}`,
     `  Head commit: ${r.head_sha ?? 'unknown'}${r.author ? `, author @${r.author}` : ''}`,
     `  Security grade ${r.risk_grade} (${r.signal_count} signal(s)); slop ${r.slop_score ?? '?'}/100${r.standing ? `; standing: ${r.standing}` : ''}`];
-  if (r.vouch_command) lines.push(`  Vouch (maintainers, after reviewing this commit): ${r.vouch_command}`);
+  if (r.vouch_command) {
+    lines.push(`  Vouch (maintainers, after reading ${r.commit_url}): ${r.vouch_command}`,
+      `  Or run gitbills vouch ${r.repo}#${r.pr_number} ${r.head_sha} --post: it posts only while that commit is still the head.`);
+  }
   lines.push(`  Receipt: ${r.receipt_url}`);
   for (const b of badgeMarkdown(r)) lines.push(`  Badge: ${b}`);
   return lines.join('\n');
@@ -312,48 +370,50 @@ export function formatReceiptMarkdown(r) {
     ...badgeMarkdown(r)].join('\n');
 }
 
-// standing LOGIN
-export const BREAKER = Object.freeze({threshold_pct: 22, min_judged: 25});
-/** The Scout circuit breaker: suspended past 22% faults once 25 or more vouched outcomes are judged. */
-export function breakerHealth(judged, faults) {
-  if (!Number.isSafeInteger(judged) || !Number.isSafeInteger(faults) || judged < 0 || faults < 0 || faults > judged) {
-    return {status: 'unknown', fault_pct: null};
+// standing LOGIN: gitbills.com's gitbills-standing/1 passport (counts of commit-pinned records, never a score).
+export const STANDING_PROTOCOL = 'gitbills-standing/1';
+// gitbills.com's breaker: 3 or more judged avals and over 22% rejected as slop (rejected * 10,000 > judged * 2,200).
+export const BREAKER = Object.freeze({threshold_pct: 22, min_judged: 3});
+/** The breaker from the counts: {status: tripped | clear | warming_up | unknown, adverse_pct}. */
+export function breakerHealth(judged, rejected) {
+  if (!Number.isSafeInteger(judged) || !Number.isSafeInteger(rejected) || judged < 0 || rejected < 0 || rejected > judged) {
+    return {status: 'unknown', adverse_pct: null};
   }
-  const pct = judged ? Math.round((faults / judged) * 1000) / 10 : 0;
-  if (judged < BREAKER.min_judged) return {status: 'warming_up', fault_pct: pct};
-  return {status: pct > BREAKER.threshold_pct ? 'tripped' : 'healthy', fault_pct: pct};
+  const pct = judged ? Math.round((rejected / judged) * 1000) / 10 : 0;
+  if (judged < BREAKER.min_judged) return {status: 'warming_up', adverse_pct: pct};
+  return {status: rejected * 10_000 > judged * BREAKER.threshold_pct * 100 ? 'tripped' : 'clear', adverse_pct: pct};
 }
-const count = v => (Array.isArray(v) ? v.length : Number.isSafeInteger(v) && v >= 0 ? v : null);
+const count = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const rate = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : null);
+function recordRef(x) {
+  const n = prNumberOf(x.pr_number);
+  try { return n && typeof x.repo === 'string' ? `${cleanRepo(x.repo)}#${n}` : null; } catch { return null; }
+}
 
-/** A contributor answer as gitbills-standing/1. */
+/** A passport as the CLI's gitbills-standing/1 view: checked counts, and the breaker as gitbills.com and the counts see it. */
 export function normalizeStanding(json, login, origin) {
   const j = isObj(json) ? json : {};
-  const receipts = Array.isArray(j.merge_receipts) ? j.merge_receipts : [];
-  const recent = receipts.filter(isObj).map(x => {
-    const repo = typeof x.repo === 'string' ? x.repo : '';
-    const n = prNumberOf(x.pr_number ?? x.number);
-    try { return n ? `${cleanRepo(repo)}#${n}` : null; } catch { return null; }
-  }).filter(Boolean).slice(0, 5);
-  const scout = isObj(j.scout) ? j.scout : {};
-  const cosigned = count(scout.cosigned);
-  const merged = count(scout.merged);
-  const faults = count(scout.faulted);
-  const judged = count(scout.judged) ?? (merged !== null && faults !== null ? merged + faults : null);
+  const st = isObj(j.stats) ? j.stats : {};
   const cb = isObj(j.circuit_breaker) ? j.circuit_breaker : {};
-  const local = breakerHealth(judged, faults);
+  const records = k => (Array.isArray(j[k]) ? j[k] : []).filter(isObj);
+  const merged = count(st.scouted_merged_prs), rejected = count(st.scouted_rejected_prs);
+  const judged = merged !== null && rejected !== null ? merged + rejected : null;
+  const local = breakerHealth(judged, rejected);
   return {
-    protocol: 'gitbills-standing/1',
+    protocol: STANDING_PROTOCOL,
     login,
     profile_url: `${origin}/contributors/${login}`,
-    merge_receipts: count(j.merge_receipts) ?? 0,
-    recent_receipts: recent,
-    scout: {cosigned, merged, faulted: faults, judged},
-    circuit_breaker: {
-      status: typeof cb.status === 'string' && /^[a-z_]{1,32}$/.test(cb.status) ? cb.status : local.status,
-      fault_pct: local.fault_pct,
-      threshold_pct: BREAKER.threshold_pct,
-      min_judged: BREAKER.min_judged,
-    },
+    known: typeof j.known === 'boolean' ? j.known : null,
+    merged_prs: count(st.merged_prs) ?? records('merge_receipts').length,
+    recent_receipts: records('merge_receipts').map(recordRef).filter(Boolean).slice(0, 5),
+    scout: {merged, rejected, judged},
+    recent_avals: records('scout_avals').map(a => {
+      const ref = recordRef(a);
+      return ref && typeof a.status === 'string' && /^[a-z_]{1,32}$/.test(a.status) ? `${ref} ${a.status}` : ref;
+    }).filter(Boolean).slice(0, 5),
+    vouch_line_capacity: count(j.vouch_line_capacity),
+    circuit_breaker: {server: typeof cb.tripped === 'boolean' ? (cb.tripped ? 'tripped' : 'clear') : null, local: local.status,
+      adverse_rate: rate(st.adverse_rate) ?? rate(cb.adverse_rate), adverse_pct: local.adverse_pct, ...BREAKER},
   };
 }
 
@@ -361,19 +421,23 @@ export async function fetchStanding(login, {origin = DEFAULT_ORIGIN, fetchImpl} 
   const who = cleanLogin(login);
   const r = await requestJson(`${origin}/contributors/${who}?format=json`, {fetchImpl, timeoutMs: 30_000});
   if (r.status !== 200 || !isObj(r.json)) httpFail(r.status === 200 ? 502 : r.status, new URL(origin).host, `@${who}`);
-  expectShape(r.json, /standing|contributor/, ['merge_receipts', 'scout', 'circuit_breaker'], `contributor standing for @${who}`);
+  // Only a passport: the same path once answered with the repository page's descriptor, which is no standing.
+  if (r.json.protocol !== STANDING_PROTOCOL || !isObj(r.json.stats)) fail('not_available', `gitbills.com has no contributor standing for @${who} yet.`);
   return normalizeStanding(r.json, who, origin);
 }
 
 export function formatStandingTerminal(s) {
   const n = v => (v === null ? '?' : String(v));
-  const cb = s.circuit_breaker;
-  const pct = cb.fault_pct === null ? 'fault rate unknown' : `${cb.fault_pct}% faults`;
+  const cb = s.circuit_breaker, sc = s.scout;
+  const shown = cb.server ?? (cb.local === 'warming_up' ? 'clear' : cb.local);
+  const differs = cb.server !== null && cb.local !== 'unknown' && (cb.server === 'tripped') !== (cb.local === 'tripped');
+  const recent = list => (list.length ? ` (recent: ${list.join(', ')})` : '');
   return [
-    `GitBills standing: @${s.login}`,
-    `  Verified merge receipts: ${s.merge_receipts}${s.recent_receipts.length ? ` (recent: ${s.recent_receipts.join(', ')})` : ''}`,
-    `  Scout aval record: ${n(s.scout.cosigned)} co-signed, ${n(s.scout.merged)} merged, ${n(s.scout.faulted)} faulted (${n(s.scout.judged)} judged)`,
-    `  Circuit breaker: ${cb.status} (${pct}; trips above ${cb.threshold_pct}% once ${cb.min_judged} outcomes are judged)`,
+    `GitBills standing: @${s.login}${s.known === false ? ' (no record yet: every count starts at 0)' : ''}`,
+    `  Verified merge receipts: ${s.merged_prs}${recent(s.recent_receipts)}`,
+    `  Scout avals: ${n(sc.merged)} merged, ${n(sc.rejected)} rejected as slop${recent(s.recent_avals)}; vouch line ${n(s.vouch_line_capacity)}`,
+    `  Circuit breaker: ${shown}${cb.server === null ? ' (from the counts)' : ''}${differs ? `; the counts here say ${cb.local}` : ''} (`
+      + `${cb.adverse_pct === null ? 'adverse rate unknown' : `${cb.adverse_pct}% of ${n(sc.judged)} judged avals rejected as slop`}; trips above ${cb.threshold_pct}% once ${cb.min_judged} are judged)`,
     `  Profile: ${s.profile_url}`,
   ].join('\n');
 }

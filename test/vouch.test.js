@@ -34,6 +34,17 @@ test('vouch commands pin a full SHA; short SHAs are refused with a hint', () => 
   assert.throws(() => cleanSha('z'.repeat(40)), e => e.code === 'invalid_sha');
 });
 
+test('the older command name gitbills.com receipts print counts; [bot] accounts are listed and denounced like anyone', () => {
+  const legacy = `/${String.fromCharCode(0x76)}alun vouch ${SHA}`;
+  assert.deepEqual(parseVouchComment(legacy), {sha: SHA, scout: false});
+  assert.deepEqual(parseVouchComment(`${legacy} --scout`), {sha: SHA, scout: true});
+  assert.equal(parseVouchComment(`/other vouch ${SHA}`), null);
+  const p = parseVouchedTd('dependabot[bot]\n-evil[bot]\nwhat[bot]x\n');
+  assert.deepEqual([p.vouched, p.denounced], [['dependabot[bot]'], ['evil[bot]']]);
+  assert.equal(lookupVouchedTd(p, 'Dependabot[bot]'), 'vouched');
+  assert.equal(lookupVouchedTd(p, 'evil[bot]'), 'denounced');
+});
+
 test('vouch comments: first non-blank line only, exact form', () => {
   assert.deepEqual(parseVouchComment(`\n  /gitbills vouch ${SHA}\nlooks good`), {sha: SHA, scout: false});
   assert.deepEqual(parseVouchComment(`/gitbills vouch ${SHA.toUpperCase()} --scout`), {sha: SHA, scout: true});

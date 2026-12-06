@@ -11,13 +11,14 @@ import sys
 
 from .diff import MAX_DIFF_BYTES
 from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_executable, find_repo_root, read_policy_file,
-                    read_stdin_bounded, safe_read_file)
+                    read_stdin_bounded, repo_path, safe_read_file)
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
 from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
-from .remote import (VERSION, clean_api_base, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
-                     fill_head_shas, format_receipt_markdown, format_receipt_terminal, format_standing_terminal,
-                     format_triage_markdown, format_triage_terminal)
+from .remote import (clean_api_base, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
+                     fill_head_shas, format_receipt_markdown, format_receipt_terminal, format_server_policy,
+                     format_standing_terminal, format_triage_markdown, format_triage_terminal)
 from .text import GitBillsError, ascii_json, decode_utf8, display_text
+from .version import VERSION
 from .vouch import clean_login, clean_repo, clean_sha, parse_pr_ref, vouch_command
 
 USAGE = '''gitbills %s: PR security X-Ray, AGENTS.md policy, queue triage and standing for GitHub pull requests.
@@ -40,16 +41,18 @@ Run gitbills <command> --help for one command.''' % VERSION
 HELP = {
     'preflight': """Usage: gitbills preflight [options]   (offline: the 14 security rules, slop heuristics, AGENTS.md policy)
   --diff FILE|-      a unified diff file, or - for standard input (at most %d bytes)
-  --base REF         git diff REF...HEAD (default: the working tree against the merge base with origin's default branch)
+  --base REF         git diff REF...HEAD (default: the working tree against the merge base with upstream's, else
+                     origin's, default branch; exit 2 when that base is missing or already holds HEAD)
   --title, --body    the pull request title and body (--body-file FILE|- reads the body)
   --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
-  --policy FILE      a policy file instead of the root AGENTS.md; --no-policy skips the policy
+  --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.""" % MAX_DIFF_BYTES,
     'policy': """Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
-Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's. --init prints the
-six-line block; --init --write appends it to the local AGENTS.md. Exit 0: found or written; 1: none; 2: bad input.""",
+Read the "## Pull requests from agents" section of a local AGENTS.md or a public repository's (from GitHub, with
+gitbills.com's reading beside it). --init prints the six-line block; --init --write appends it to the local AGENTS.md.
+Exit 0: found or written; 1: none; 2: bad input.""",
     'triage': """Usage: gitbills triage OWNER/REPO [--limit 1-20] [--json | --markdown]
 Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbills vouch <sha>), Batch / defer, Attention required.""",
     'receipt': """Usage: gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
@@ -57,7 +60,7 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.""",
     'vouch': """Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.""",
     'standing': """Usage: gitbills standing LOGIN [--json]
-Verified merge receipts, Scout aval record and circuit-breaker health (22% faults at 25 judged).""",
+Verified merge receipts, Scout avals, vouch line and circuit breaker (trips above 22% slop once 3 avals are judged).""",
 }
 
 _USAGE_CODES = {'usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field', 'invalid_diff',
@@ -119,7 +122,7 @@ def _read_input(src, ctx, max_bytes, what):
         if r.get('over'):
             _usage('%s from standard input is over %d bytes' % (what, max_bytes))
         return decode_utf8(r['bytes'])
-    r = safe_read_file(os.path.join(ctx['cwd'], src), max_bytes)
+    r = safe_read_file(os.path.join(ctx['cwd'], src), max_bytes, ctx['cwd'])
     if 'error' in r:
         _usage('%s %s: %s' % (what, display_text(src, 200), READ_ERRORS[r['error']]))
     return decode_utf8(r['bytes'])
@@ -142,7 +145,7 @@ def _cmd_preflight(args, ctx):
     repo = None
     if '--repo' in opts:
         repo = clean_repo(opts['--repo'])
-    else:
+    elif '--diff' not in opts:
         try:
             d = detect_github_repo(root)
             repo = clean_repo(d) if d else None
@@ -155,30 +158,34 @@ def _cmd_preflight(args, ctx):
         return 0
     pr_number = None
     if '--pr' in opts:
-        if not re.match(r'^[1-9][0-9]{0,8}$', opts['--pr'], re.ASCII) or not opts['--pr'].isascii():
+        if not re.match(r'^[1-9][0-9]{0,8}\Z', opts['--pr'], re.ASCII) or not opts['--pr'].isascii():
             _usage('--pr must be a whole number from 1')
         pr_number = int(opts['--pr'])
     body = _read_input(opts['--body-file'], ctx, MAX_BODY_CHARS * 4, '--body-file') if '--body-file' in opts else opts.get('--body', '')
-    roots, note = [], None
+    file = None if opts.get('--no-policy') or '--policy' not in opts else os.path.abspath(os.path.join(ctx['cwd'], opts['--policy']))
+    roots, note, base_policy = [], None, None
     if '--diff' in opts:
         diff = _read_input(opts['--diff'], ctx, MAX_DIFF_BYTES, '--diff')
         label = 'standard input' if opts['--diff'] == '-' else display_text(opts['--diff'], 200)
     else:
-        r = collect_git_diff(work, opts.get('--base'), ctx['env'], MAX_DIFF_BYTES)
+        # git mode: the policy is AGENTS.md as the base commit holds it, never the change's own copy.
+        r = collect_git_diff(work, opts.get('--base'), ctx['env'], MAX_DIFF_BYTES, not opts.get('--no-policy') and file is None)
         if 'error' in r:
             ctx['err']('gitbills preflight: %s' % r['error'])
             return 2
         diff, roots, note, label = r['diff'], r['roots'], r['note'], r['label']
-    policy = source = None
+        base_policy = r.get('policy')
+    policy = source = policy_path = None
     if not opts.get('--no-policy'):
-        file = None if '--policy' not in opts else os.path.abspath(os.path.join(ctx['cwd'], opts['--policy']))
-        p = read_policy_file(root or work, file)
+        p = base_policy if base_policy is not None else read_policy_file(root or work, file)
+        shown = 'AGENTS.md' if file is None else display_text(opts['--policy'], 200)
         if 'error' in p:
-            _usage('%s: %s' % ('AGENTS.md' if file is None else display_text(opts['--policy'], 200), READ_ERRORS[p['error']]))
+            _usage('%s: %s' % (display_text(p['source'], 200) if base_policy is not None else shown, READ_ERRORS[p['error']]))
         policy = p['text']
-        source = None if policy is None else ('AGENTS.md' if file is None else display_text(opts['--policy'], 200))
+        source = None if policy is None else p['source'] if base_policy is not None else shown
+        policy_path = 'AGENTS.md' if file is None else repo_path(root, file)
     report = evaluate_preflight(diff, opts.get('--title', ''), body, repo, pr_number, policy, source, roots,
-                                clean_origin(ctx['env'].get('GITBILLS_ORIGIN')), True)
+                                clean_origin(ctx['env'].get('GITBILLS_ORIGIN')), True, policy_path)
     if opts.get('--json'):
         ctx['out'](ascii_json(report))
     elif opts.get('--markdown'):
@@ -198,7 +205,7 @@ def _policy_target(target, ctx):
     if os.path.lexists(path):
         return {'kind': 'local', 'file': os.path.join(path, 'AGENTS.md') if os.path.isdir(path) and not os.path.islink(path) else path,
                 'label': display_text(target, 200)}
-    if re.match(r'^https://', target, re.I) or re.match(r'^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$', target, re.ASCII):
+    if re.match(r'^https://', target, re.I) or re.match(r'^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\Z', target, re.ASCII):
         return {'kind': 'remote', 'repo': clean_repo(target)}
     _usage('%s: no such file, and not OWNER/REPO' % display_text(target, 200))
 
@@ -246,11 +253,14 @@ def _cmd_policy(args, ctx):
         ctx['out']('gitbills policy: added "## Pull requests from agents" to %s' % t['label'])
         return 0
     t = _policy_target(pos[0] if pos else None, ctx)
-    if t['kind'] == 'remote':
+    remote = t['kind'] == 'remote'
+    server = None
+    if remote:
         o = _remote_opts(ctx)
         r = fetch_remote_policy(t['repo'], o['origin'], o['github_api'], o['token'], ctx['opener'])
         text = r['text'] or ''
         source = '%s (no AGENTS.md)' % r['source'] if r['text'] is None else r['source']
+        server = r['server']
     else:
         r = safe_read_file(t['file'], 262_144)
         if r.get('error') == 'missing':
@@ -260,7 +270,10 @@ def _cmd_policy(args, ctx):
         else:
             text, source = decode_utf8(r['bytes']), t['label']
     p = parse_policy(text)
-    ctx['out'](ascii_json(dict(p, source=source)) if opts.get('--json') else format_policy_terminal(p, source))
+    if opts.get('--json'):
+        ctx['out'](ascii_json(dict(p, source=source, server=server) if remote else dict(p, source=source)))
+    else:
+        ctx['out'](format_policy_terminal(p, source) + ('\n' + format_server_policy(server) if remote else ''))
     return 0 if p['found'] else 1
 
 
@@ -275,7 +288,7 @@ def _cmd_triage(args, ctx):
     repo = clean_repo(pos[0])
     limit = 12
     if '--limit' in opts:
-        if not re.match(r'^[0-9]{1,2}$', opts['--limit'], re.ASCII) or not 1 <= int(opts['--limit']) <= 20:
+        if not re.match(r'^[0-9]{1,2}\Z', opts['--limit'], re.ASCII) or not 1 <= int(opts['--limit']) <= 20:
             _usage('--limit must be 1 to 20')
         limit = int(opts['--limit'])
     o = _remote_opts(ctx)
@@ -334,7 +347,7 @@ def _cmd_vouch(args, ctx):
         return 1
     head = ctx['run'](gh, ['api', 'repos/%s/pulls/%d' % (repo, number), '--jq', '.head.sha'], ctx['cwd'], ctx['env'])
     head_sha = head['stdout'].strip().lower() if head['ok'] else ''
-    if not re.match(r'^[0-9a-f]{40}$', head_sha, re.ASCII):
+    if not re.match(r'^[0-9a-f]{40}\Z', head_sha, re.ASCII):
         ctx['err']('gitbills vouch: could not read the head commit of %s#%d with gh api' % (repo, number))
         return 1
     if head_sha != sha:

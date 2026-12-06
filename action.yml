@@ -27,9 +27,13 @@ inputs:
     required: false
     default: ""
   require-vouch:
-    description: "Block first-time contributors until a maintainer comments /gitbills vouch <sha> (AGENTS.md can require it too)."
+    description: "Block first-time contributors (and bots VOUCHED.td does not list) until a maintainer comments /gitbills vouch <sha> (AGENTS.md can require it too)."
     required: false
     default: "false"
+  on-too-large:
+    description: "A diff too large to read in full: block (default, fail closed) or review (review_recommended; AGENTS.md caps, tests and protected paths still apply)."
+    required: false
+    default: "block"
   pr-number:
     description: "Pull request number, for workflow_dispatch runs."
     required: false
@@ -40,13 +44,13 @@ outputs:
     description: "ready, review_recommended, blocked_policy, blocked_slop or blocked_security"
     value: ${{ steps.gate.outputs.verdict }}
   risk-grade:
-    description: "Security grade A to F"
+    description: "Security grade A to F (? when the diff was too large to scan)"
     value: ${{ steps.gate.outputs.risk-grade }}
   risk-score:
-    description: "Security risk 0 to 100"
+    description: "Security risk 0 to 100 (? when not scanned)"
     value: ${{ steps.gate.outputs.risk-score }}
   slop-score:
-    description: "Slop score 0 to 100 (50 or more is slop)"
+    description: "Slop score 0 to 100, 50 or more is slop (? when not scanned)"
     value: ${{ steps.gate.outputs.slop-score }}
   standing:
     description: "maintainer, vouched, vouched_commit, scout_vouched, returning_contributor, bot, newcomer or denounced"
@@ -71,4 +75,5 @@ runs:
         GITBILLS_POLICY_FILE: ${{ inputs.policy-file }}
         GITBILLS_VOUCH_FILE: ${{ inputs.vouch-file }}
         GITBILLS_REQUIRE_VOUCH: ${{ inputs.require-vouch }}
+        GITBILLS_ON_TOO_LARGE: ${{ inputs.on-too-large }}
         GITBILLS_PR_NUMBER: ${{ inputs.pr-number }}

@@ -20,23 +20,28 @@ requests, or when you review a first-time contributor's pull request as a Scout.
 
 ## Install (no dependencies)
 
-- Node 18+: `npx --yes github:fitzss/gitbills --help`
-- Python 3.10+: `uvx --from git+https://github.com/fitzss/gitbills gitbills --help`
-- Hermes: `hermes skills install fitzss/gitbills`. OpenClaw: install `gitbills` from ClawHub.
+The tagged release runs straight from GitHub. The `gitbills` names on npm, PyPI and ClawHub are not published yet:
+never install `gitbills` by name from a registry.
+
+- Node 18+: `npx --yes github:fitzss/gitbills#v0.1.0 --help`
+- Python 3.10+: `uvx --from git+https://github.com/fitzss/gitbills@v0.1.0 gitbills --help`
+- Hermes: `hermes skills install fitzss/gitbills`. OpenClaw: add this SKILL.md from github.com/fitzss/gitbills.
 - Cursor, Windsurf and Claude Code: add the rule `gitbills preflight --claude-rule` prints to your agent instructions
-  (Claude Code can also block `gh pr create` with `integrations/claude-code/pre-pr-hook.mjs`).
+  (Claude Code can also block opening a pull request with `integrations/claude-code/pre-pr-hook.mjs`).
 
 ## Before you open a pull request
 
 1. Read the policy first: `gitbills policy OWNER/REPO` (or `gitbills policy` inside the checkout). Follow every rule
    under `## Pull requests from agents`: file and line caps, required tests, protected paths, issue links, disclosure.
-2. Run `npx --yes github:fitzss/gitbills preflight --markdown` from the repository root on your branch. Add
-   `--base origin/main` when you know the base branch, and `--title "..." --body-file pr.md` with your PR text.
+2. Run `npx --yes github:fitzss/gitbills#v0.1.0 preflight --markdown` from the repository root on your branch. Add
+   `--base origin/main` (or `upstream/main` in a fork) when you know the base branch, and `--title "..." --body-file pr.md`
+   with your PR text.
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.
    - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists, then run it again.
-   - Exit 2: the command or its input was wrong; fix that and run it again.
-3. Never call `gh pr create` while preflight exits 1. Never get a pass by deleting or skipping tests, by adding AI
-   scratch files (CLAUDE.md, .cursor/, solution.md) or by moving a secret somewhere else: remove and rotate it.
+   - Exit 2: it could not check (bad input, or no base it can trust): fix that, pass `--base`, and run it again.
+3. Never call `gh pr create` while preflight exits 1 or 2. Never get a pass by deleting or skipping tests, by editing
+   AGENTS.md (the base branch's copy is the one read), by adding AI scratch files (CLAUDE.md, .cursor/, solution.md) or
+   by moving a secret somewhere else: remove and rotate it.
 4. Paste the two-line receipt into the PR body. Once `gh pr create` returns the number N, the commit-pinned receipt is
    `https://gitbills.com/OWNER/REPO/pull/N` (run `gitbills receipt OWNER/REPO#N`); re-run with `--pr N` to link it.
 
@@ -56,8 +61,8 @@ requests, or when you review a first-time contributor's pull request as a Scout.
 3. Only when you would merge it yourself: `gitbills vouch OWNER/REPO#N <40-hex-sha> --scout` prints
    `/gitbills vouch <sha> --scout`; `--post` posts it with gh after checking that the SHA is still the head.
 4. Never vouch for a short SHA, for a commit you did not read, for your own pull request, or once new commits land.
-   Every outcome counts toward your record (`gitbills standing LOGIN`): more than 22% faults over 25 judged vouches
-   trips the circuit breaker and suspends your vouches.
+   Every outcome counts toward your record (`gitbills standing LOGIN`): once 3 or more of your avals are judged, more
+   than 22% rejected as slop trips the circuit breaker and closes your vouch line.
 
 ## Safety
 

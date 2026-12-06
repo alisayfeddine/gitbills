@@ -1,4 +1,5 @@
 // gitbills SDK: everything the CLI and the GitHub Action use, for your own tools. Zero dependencies.
+export * from './version.js';
 export * from './preflight.js';
 export * from './diff.js';
 export * from './scan.js';

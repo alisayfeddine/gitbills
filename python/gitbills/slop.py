@@ -115,11 +115,11 @@ _KEYWORDS = {'if', 'else', 'for', 'while', 'return', 'function', 'const', 'let',
 _OBFUSCATION_RE = re.compile('[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
 _FULLWIDTH_RE = re.compile('[\uff01-\uff5e]')
 _ALPHA_RE = re.compile(r'[A-Za-z]', _A)
-_DOC_LEAF_RE = re.compile(r'^(?:readme|changelog|contributing|history|code_of_conduct|security|authors|license)(?:[._-][a-z0-9_-]+)?(?:\.(?:md|mdx|rst|txt))?$', _A)
-_DOC_EXT_RE = re.compile(r'\.(?:md|mdx|rst|txt)$', _A)
+_DOC_LEAF_RE = re.compile(r'^(?:readme|changelog|contributing|history|code_of_conduct|security|authors|license)(?:[._-][a-z0-9_-]+)?(?:\.(?:md|mdx|rst|txt))?\Z', _A)
+_DOC_EXT_RE = re.compile(r'\.(?:md|mdx|rst|txt)\Z', _A)
 _TEST_LEAF_RE = re.compile(r'(?:_test\.|\.test\.|_spec\.|\.spec\.|^test_)', _A)
-_AI_LEAF_RE = re.compile(r'^(?:[a-z0-9_-]*_solution_[0-9a-z_.-]*|task-[0-9a-z_-]*-deliverable\.md|[a-z0-9_-]+-deliverable\.md)$', _A)
-_CODE_EXT_RE = re.compile(r'\.(?:js|mjs|cjs|ts|tsx|jsx|py|rs|go|zig|java|kt|scala|swift|c|cc|cpp|h|hpp|rb|php|cs|lua|ex|exs)$', _A)
+_AI_LEAF_RE = re.compile(r'^(?:[a-z0-9_-]*_solution_[0-9a-z_.-]*|task-[0-9a-z_-]*-deliverable\.md|[a-z0-9_-]+-deliverable\.md)\Z', _A)
+_CODE_EXT_RE = re.compile(r'\.(?:js|mjs|cjs|ts|tsx|jsx|py|rs|go|zig|java|kt|scala|swift|c|cc|cpp|h|hpp|rb|php|cs|lua|ex|exs)\Z', _A)
 _SYNTAX_RE = re.compile(r'[=()[\]{};]|^(?:def|class|return|import|from|if|elif|else|for|while|with|try|except|raise|assert)(?![A-Za-z0-9_])', _A)
 _TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*', _A)
 _UPPER_RE = re.compile(r'^[A-Z][A-Z0-9_]+$', _A)
@@ -398,17 +398,19 @@ def evaluate_slop(parsed, title='', body='', known_ai_config_roots=()) -> dict:
             add('test_assertion_deletion')
         elif plus and all(_TAUTOLOGY_RE.search(ln) for ln in plus):
             add('tautology_only_test_assertions')
-    known = list(_KNOWN_ROOTS)
+    # Top-level folders and files this diff shows already exist; every path is folded once (linear in the diff).
+    known = set(_KNOWN_ROOTS)
     for f in files:
         if not f['isNew'] and f['oldPath']:
             low = _low(f['oldPath'])
             slash = low.find('/')
-            if slash > 0 and low[:slash + 1] not in known:
-                known.append(low[:slash + 1])
+            if slash > 0:
+                known.add(low[:slash + 1])
 
     def outside(p):
         low = _low(p)
-        return not any(low.startswith(r) if r.endswith('/') else low == r for r in known)
+        slash = low.find('/')
+        return low not in known and not (slash > 0 and low[:slash + 1] in known)
 
     new_outside = any(f['isNew'] and f['newPath'] and outside(f['newPath']) for f in files)
     if new_outside and (_FAKE_CVSS_RE.search(meta) or _BOILERPLATE_RE.search(meta)):

@@ -10,19 +10,18 @@ from .policy import POLICY_REMEDIATIONS, evaluate_policy, parse_policy
 from .scan import RULE_IDS, SEVERITY_POINTS, SEVERITY_RANK, risk_grade, scan_diff
 from .slop import SLOP_POINTS, SLOP_REMEDIATIONS, evaluate_slop
 from .text import display_text, fail, has_lone_surrogate, js_len, js_trim, md_code, sha256_hex
+from .version import NPX_COMMAND, UVX_COMMAND
 from .vouch import clean_repo
 
 PREFLIGHT_PROTOCOL = 'gitbills-preflight/1'
 DEFAULT_ORIGIN = 'https://gitbills.com'
-NPX_COMMAND = 'npx --yes github:fitzss/gitbills'
-UVX_COMMAND = 'uvx --from git+https://github.com/fitzss/gitbills gitbills'
 VERDICTS = ('ready', 'review_recommended', 'blocked_policy', 'blocked_slop', 'blocked_security', 'empty_diff')
 MAX_SIGNALS = 64
 MAX_TITLE_CHARS = 1000
 MAX_BODY_CHARS = 65_536
 _SOURCE_RANK = {'security': 0, 'policy': 1, 'slop': 2, 'diff': 3}
-_ORIGIN_RE = re.compile(r'^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}(?::[1-9][0-9]{0,4})?$'
-                        r'|^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$', re.ASCII)
+_ORIGIN_RE = re.compile(r'^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}(?::[1-9][0-9]{0,4})?\Z'
+                        r'|^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?\Z', re.ASCII)
 _PUNY_RE = re.compile(r'(?:^|[./])xn--', re.ASCII)
 
 
@@ -52,7 +51,7 @@ def _compact_rules(rules):
 
 
 def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, policy=None, policy_source=None,
-                       known_ai_config_roots=(), origin=None, allow_empty: bool = False) -> dict:
+                       known_ai_config_roots=(), origin=None, allow_empty: bool = False, policy_path=None) -> dict:
     """The preflight report of one unified diff (see src/preflight.js evaluatePreflight for the fields)."""
     started = time.perf_counter()
     if diff is None:
@@ -67,6 +66,7 @@ def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, 
     body = _text('body', body, MAX_BODY_CHARS)
     policy_text = None if policy is None else _text('policy', policy, 262_144)
     source = display_text(policy_source, 200) if isinstance(policy_source, str) else (None if policy_text is None else 'AGENTS.md')
+    policy_path = policy_path if isinstance(policy_path, str) and js_len(policy_path) <= 4096 else None
     slug = None if repo is None else clean_repo(repo)
     if pr_number is not None and (not isinstance(pr_number, int) or isinstance(pr_number, bool)
                                   or pr_number < 1 or pr_number > 999_999_999):
@@ -87,7 +87,7 @@ def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, 
     parsed = parse_diff(diff)
     scan = scan_diff(parsed)
     slop = evaluate_slop(parsed, title=title, body=body, known_ai_config_roots=roots)
-    findings = evaluate_policy(parsed, pol['rules'], title=title, body=body) if pol and pol['found'] else []
+    findings = evaluate_policy(parsed, pol['rules'], title=title, body=body, policy_path=policy_path) if pol and pol['found'] else []
     policy_info['violations'] = [f['rule'] for f in findings if f['severity'] != 'info']
 
     found = list(scan['signals'])
@@ -98,7 +98,8 @@ def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, 
         found.append({'source': 'slop', 'rule': code, 'detail': code, 'severity': _slop_severity(SLOP_POINTS.get(code, 50)),
                       'path': None, 'line': None, 'remediation': SLOP_REMEDIATIONS[code]})
     ranked = [s for _, s in sorted(enumerate(found), key=lambda e: (SEVERITY_RANK[e[1]['severity']], _SOURCE_RANK[e[1]['source']], e[0]))]
-    security_blocked = any(s['source'] == 'security' and s['severity'] in ('critical', 'high') for s in found)
+    # A high diff signal is code nobody can read (binary, or padded past the scan cap): it blocks like a security finding.
+    security_blocked = any(s['source'] in ('security', 'diff') and s['severity'] in ('critical', 'high') for s in found)
     if security_blocked:
         verdict = 'blocked_security'
     elif slop['slop_detected']:

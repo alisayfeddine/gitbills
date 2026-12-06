@@ -58,17 +58,20 @@ test('receipts rebuild every URL from the repository and number', () => {
   assert.equal(r.vouch_command, null);
 });
 
-test('the Scout circuit breaker trips above 22% faults once 25 outcomes are judged', () => {
-  assert.deepEqual(breakerHealth(10, 5), {status: 'warming_up', fault_pct: 50});
-  assert.deepEqual(breakerHealth(25, 5), {status: 'healthy', fault_pct: 20});
-  assert.deepEqual(breakerHealth(100, 22), {status: 'healthy', fault_pct: 22});
-  assert.deepEqual(breakerHealth(100, 23), {status: 'tripped', fault_pct: 23});
-  assert.deepEqual(breakerHealth(30, 7), {status: 'tripped', fault_pct: 23.3});
-  assert.deepEqual(breakerHealth(5, 9), {status: 'unknown', fault_pct: null});
-  const s = normalizeStanding({scout: {cosigned: 40, merged: 30, faulted: 10}, circuit_breaker: {status: 'suspended'}}, 'x', 'https://gitbills.com');
+test('the Scout circuit breaker is gitbills.com\'s: tripped above 22% rejected as slop once 3 avals are judged', () => {
+  assert.deepEqual(breakerHealth(2, 2), {status: 'warming_up', adverse_pct: 100});
+  assert.deepEqual(breakerHealth(5, 1), {status: 'clear', adverse_pct: 20});
+  assert.deepEqual(breakerHealth(100, 22), {status: 'clear', adverse_pct: 22});
+  assert.deepEqual(breakerHealth(100, 23), {status: 'tripped', adverse_pct: 23});
+  assert.deepEqual(breakerHealth(9, 2), {status: 'tripped', adverse_pct: 22.2});
+  assert.deepEqual(breakerHealth(4537, 1000), {status: 'tripped', adverse_pct: 22}, 'whole numbers decide, never the rounded percent');
+  assert.deepEqual(breakerHealth(5, 9), {status: 'unknown', adverse_pct: null});
+  const s = normalizeStanding({protocol: 'gitbills-standing/1', circuit_breaker: {tripped: true, adverse_rate: 7},
+    stats: {merged_prs: 'x', scouted_merged_prs: 30, scouted_rejected_prs: 10, adverse_rate: 0.25}, merge_receipts: [{repo: 'a/b', pr_number: 3}]},
+  'x', 'https://gitbills.com');
   assert.equal(s.scout.judged, 40);
-  assert.equal(s.circuit_breaker.status, 'suspended');
-  assert.equal(s.circuit_breaker.fault_pct, 25);
+  assert.equal(s.merged_prs, 1, 'a count the server garbles falls back to the receipts listed');
+  assert.deepEqual(s.circuit_breaker, {server: 'tripped', local: 'tripped', adverse_rate: 0.25, adverse_pct: 25, threshold_pct: 22, min_judged: 3});
 });
 
 test('origins and API bases: https or loopback http only, no paths for origins', () => {

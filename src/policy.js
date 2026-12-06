@@ -2,13 +2,16 @@
 // and the preflight both understand. python/gitbills/policy.py reads the same rules the same way.
 import {isCodeFile, isTestFile} from './slop.js';
 import {displayText} from './text.js';
+import {NPX_COMMAND} from './version.js';
 
 export const POLICY_PROTOCOL = 'gitbills-policy/1';
 export const POLICY_HEADING = '## Pull requests from agents';
 export const POLICY_MAX_BYTES = 262_144;
+// The files a change must not rewrite under the policy they set: the policy itself and the trust lists.
+export const POLICY_FILES = Object.freeze(['AGENTS.md', '.github/AGENTS.md', 'VOUCHED.td', '.github/VOUCHED.td']);
 export const POLICY_BLOCK = [
   POLICY_HEADING,
-  '- Preflight: run `npx --yes github:fitzss/gitbills preflight --markdown` and paste its receipt into the PR body.',
+  `- Preflight: run \`${NPX_COMMAND} preflight --markdown\` and paste its receipt into the PR body.`,
   '- Max files changed: 25',
   '- Max lines changed: 800',
   '- Tests: required for code changes',
@@ -102,12 +105,17 @@ function globToRegExp(pattern) {
   }
   return new RegExp(`^${re}$`);
 }
-/** Whether a changed path falls under a protected-path pattern: `dir/`, an exact path (or folder), or a * / ** glob. */
-export function matchesProtected(path, pattern) {
-  if (pattern.includes('*')) return globToRegExp(pattern).test(path) || globToRegExp(`${pattern.replace(/\/+$/, '')}/**`).test(path);
-  if (pattern.endsWith('/')) return path.startsWith(pattern);
-  return path === pattern || path.startsWith(`${pattern}/`);
+/** A matcher for one protected-path pattern: `dir/`, an exact path (or folder), or a * / ** glob. */
+function protectedMatcher(pattern) {
+  if (pattern.includes('*')) {
+    const a = globToRegExp(pattern), b = globToRegExp(`${pattern.replace(/\/+$/, '')}/**`);
+    return path => a.test(path) || b.test(path);
+  }
+  if (pattern.endsWith('/')) return path => path.startsWith(pattern);
+  return path => path === pattern || path.startsWith(`${pattern}/`);
 }
+/** Whether a changed path falls under a protected-path pattern: `dir/`, an exact path (or folder), or a * / ** glob. */
+export const matchesProtected = (path, pattern) => protectedMatcher(pattern)(path);
 
 // The new file as the hunks show it: context and added lines in new-file order (removed lines are gone).
 function newFileView(file) {
@@ -115,50 +123,98 @@ function newFileView(file) {
   for (const a of file.added) if (a.line !== null) rows.push({text: a.text, line: a.line, added: true});
   return rows.sort((x, y) => x.line - y.line || Number(x.added) - Number(y.added));
 }
-const PKG_SECTION_RE = /^[ \t]*"((?:dev|peer|optional|bundled?)?[Dd]ependencies)"[ \t]*:[ \t]*\{[ \t]*(\}?)/;
-const PKG_ENTRY_RE = /^[ \t]*"[@A-Za-z0-9._\/-]+"[ \t]*:[ \t]*"[^"]*"/;
+const PKG_SECTION_RE = /^[ \t]*"((?:dev|peer|optional|bundled?)?[Dd]ependencies|overrides|resolutions)"[ \t]*:[ \t]*\{/;
+const PKG_RUNTIME = new Set(['dependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'resolutions']);
 const TOML_TABLE_RE = /^[ \t]*\[([^\]\n]+)\][ \t]*(?:#[^\n]*)?$/;
+const REQ_FILE_RE = /(?:^|\/)requirements(?:[^/]*\.txt|\/[^/]+\.txt)$/i;
+// A requirement, an editable, VCS, URL or path install, an included file, or another package index.
+const REQ_LINE_RE = /^[ \t]*(?:[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*(?:\[[A-Za-z0-9_,. -]*\][ \t]*)?(?:[=<>!~]=|[<>@;]|$)|-[eirf](?:[ \t]|$)|--(?:editable|requirement|index-url|extra-index-url|find-links|trusted-host)\b|(?:git|hg|svn|bzr)\+|(?:https?|file):\/\/|\.{0,2}\/)/;
+const QUOTED_NAME_RE = /["'][A-Za-z0-9]/;
+const depth = (s, open, close) => { let d = 0; for (const c of s) d += open.includes(c) ? 1 : close.includes(c) ? -1 : 0; return d; };
 
-/** Whether a file adds a runtime dependency (package.json, requirements.txt, pyproject); unseen sections never count. */
+/** Whether a file adds a runtime dependency (manifests, requirements*.txt, a lockfile entry off the registry). */
 export function addsRuntimeDependency(file) {
-  const name = (file.path ?? '').split('/').at(-1).toLowerCase();
-  if (name === 'requirements.txt') {
-    return file.added.some(a => /^[ \t]*[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*(?:\[[A-Za-z0-9_,.-]*\][ \t]*)?(?:[=<>!~]=|[<>]|;|$)/.test(a.text));
-  }
+  const full = file.path ?? '';
+  const name = full.split('/').at(-1).toLowerCase();
+  const rows = () => newFileView(file);
+  if (REQ_FILE_RE.test(full)) return file.added.some(a => REQ_LINE_RE.test(a.text));
   if (name === 'package.json') {
-    let section = null;
-    for (const row of newFileView(file)) {
-      const head = PKG_SECTION_RE.exec(row.text);
-      if (head) {
-        section = head[2] ? null : head[1];
-        if (row.added && head[1] === 'dependencies' && /\{[ \t]*"/.test(row.text)) return true;
+    let section = null, open = 0;
+    for (const row of rows()) {
+      if (section === null) {
+        const head = PKG_SECTION_RE.exec(row.text);
+        if (!head) continue;
+        const rest = row.text.slice(head[0].length);
+        if (row.added && PKG_RUNTIME.has(head[1]) && rest.includes('"')) return true;
+        open = 1 + depth(rest, '{', '}');
+        section = open > 0 ? head[1] : null;
         continue;
       }
-      if (/^[ \t]*\}/.test(row.text)) { section = null; continue; }
-      if (row.added && section === 'dependencies' && PKG_ENTRY_RE.test(row.text)) return true;
+      if (row.added && PKG_RUNTIME.has(section) && /^[ \t]*"/.test(row.text)) return true;
+      open += depth(row.text, '{', '}');
+      if (open <= 0) section = null;
     }
     return false;
   }
   if (name === 'pyproject.toml') {
     let table = null, inList = false;
-    for (const row of newFileView(file)) {
+    for (const row of rows()) {
       const t = TOML_TABLE_RE.exec(row.text);
       if (t) { table = t[1].trim(); inList = false; continue; }
       if (table === 'project') {
-        const open = /^[ \t]*dependencies[ \t]*=[ \t]*\[([^\n]*)$/.exec(row.text);
-        if (open) {
-          if (row.added && /["'][A-Za-z0-9]/.test(open[1])) return true;
-          inList = !open[1].includes(']');
+        const head = /^[ \t]*dependencies[ \t]*=[ \t]*\[([^\n]*)$/.exec(row.text);
+        if (head) {
+          if (row.added && QUOTED_NAME_RE.test(head[1])) return true;
+          inList = !head[1].includes(']');
           continue;
         }
         if (inList) {
           if (/^[ \t]*\]/.test(row.text)) { inList = false; continue; }
           if (row.added && /^[ \t]*["'][A-Za-z0-9]/.test(row.text)) return true;
         }
+      } else if (table === 'project.optional-dependencies') {
+        if (row.added && QUOTED_NAME_RE.test(row.text)) return true;
       } else if (table === 'tool.poetry.dependencies') {
         if (row.added && /^[ \t]*[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*=/.test(row.text) && !/^[ \t]*python[ \t]*=/.test(row.text)) return true;
       }
     }
+    return false;
+  }
+  if (name === 'setup.cfg') {
+    let section = null, inList = false;
+    for (const row of rows()) {
+      const s = /^[ \t]*\[([^\]\n]+)\][ \t]*$/.exec(row.text);
+      if (s) { section = s[1].trim().toLowerCase(); inList = false; continue; }
+      if (section !== 'options' && section !== 'options.extras_require') continue;
+      const kv = /^([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*([^\n]*)$/.exec(row.text);
+      if (kv) {
+        inList = section === 'options.extras_require' || kv[1].toLowerCase() === 'install_requires';
+        if (inList && row.added && /[A-Za-z0-9]/.test(kv[2])) return true;
+      } else if (inList && row.added && /^[ \t]+[^ \t#;]/.test(row.text)) return true;
+    }
+    return false;
+  }
+  if (name === 'setup.py') {
+    let open = 0;
+    for (const row of rows()) {
+      if (open <= 0) {
+        const m = /\b(?:install_requires|extras_require)[ \t]*=/.exec(row.text);
+        if (!m) continue;
+        const rest = row.text.slice(m.index + m[0].length);
+        if (row.added && QUOTED_NAME_RE.test(rest)) return true;
+        open = depth(rest, '[{(', ']})');
+        continue;
+      }
+      if (row.added && QUOTED_NAME_RE.test(row.text)) return true;
+      open += depth(row.text, '[{(', ']})');
+    }
+    return false;
+  }
+  if (name === 'package-lock.json' || name === 'npm-shrinkwrap.json') {
+    return file.added.some(a => { const m = /"resolved"[ \t]*:[ \t]*"([^"]*)"/.exec(a.text); return m !== null && !m[1].startsWith('https://registry.npmjs.org/'); });
+  }
+  if (name === 'yarn.lock') {
+    return file.added.some(a => { const m = /^[ \t]+resolved:?[ \t]+"?([^" \t]+)/.exec(a.text); return m !== null && !/^https:\/\/registry\.(?:yarnpkg\.com|npmjs\.org)\//.test(m[1]); });
   }
   return false;
 }
@@ -176,10 +232,11 @@ export const POLICY_REMEDIATIONS = Object.freeze({
   new_runtime_dependency: 'This repository takes no new runtime dependencies (AGENTS.md): use the standard library instead.',
   issue_link_unchecked: 'Pass --body (or --body-file) so the issue-link rule can be checked before the pull request opens.',
   ai_disclosure_unchecked: 'Pass --body (or --body-file) so the AI-disclosure rule can be checked before the pull request opens.',
+  policy_file_modified: 'Change AGENTS.md and VOUCHED.td in a pull request of their own that a maintainer reviews: a change never rewrites its own rules.',
 });
 
 /** Policy findings for a parsed diff: high for a violation, info for a rule it could not check offline. */
-export function evaluatePolicy(parsed, rules, {title = '', body = ''} = {}) {
+export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath = null} = {}) {
   const out = [];
   const v = (rule, detail, path = null, severity = 'high') => out.push({rule, detail, severity, path});
   const changed = parsed.paths.length;
@@ -196,12 +253,21 @@ export function evaluatePolicy(parsed, rules, {title = '', body = ''} = {}) {
   }
   if (rules.protected_paths.length) {
     const seen = new Set();
+    const matchers = rules.protected_paths.map(pat => [pat, protectedMatcher(pat)]);
     for (const f of parsed.files) {
       for (const p of [f.oldPath, f.newPath]) {
         if (typeof p !== 'string' || seen.has(p)) continue;
-        const hit = rules.protected_paths.find(pat => matchesProtected(p, pat));
-        if (hit !== undefined) { seen.add(p); v('protected_path_touched', `matches ${hit}`, displayText(p, 300)); }
+        const hit = matchers.find(([, match]) => match(p));
+        if (hit !== undefined) { seen.add(p); v('protected_path_touched', `matches ${hit[0]}`, displayText(p, 300)); }
       }
+    }
+  }
+  const watched = new Set(POLICY_FILES);
+  if (typeof policyPath === 'string' && policyPath) watched.add(policyPath);
+  const touched = new Set();
+  for (const f of parsed.files) {
+    for (const p of [f.oldPath, f.newPath]) {
+      if (typeof p === 'string' && watched.has(p) && !touched.has(p)) { touched.add(p); v('policy_file_modified', 'a policy or trust file changes', displayText(p, 300)); }
     }
   }
   const text = `${title}\n${body}`;

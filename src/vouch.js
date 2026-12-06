@@ -8,10 +8,14 @@ export const VOUCH_MAX_BYTES = 262_144;
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const NAME_RE = /^[A-Za-z0-9_.-]{1,100}$/;
 const LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+// A VOUCHED.td entry: a login, or an app's bot account (dependabot[bot]), listed (or denounced) like anyone else.
+const ENTRY_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?$/;
 const SHA_RE = /^[0-9a-fA-F]{40}$/;
 const PR_URL_RE = /^https:\/\/(?:www\.)?(?:github|gitbills)\.com\/([^/?#\x00-\x20\x7f]+)\/([^/?#\x00-\x20\x7f]+)\/pulls?\/([0-9]{1,9})(?:[/?#][^\x00-\x20\x7f]*)?$/i;
 const REPO_URL_RE = /^https:\/\/(?:www\.)?(?:github|gitbills)\.com\/([^/?#\x00-\x20\x7f]+)\/([^/?#\x00-\x20\x7f]+?)(?:\.git)?\/?$/i;
-const VOUCH_COMMENT_RE = /^\/gitbills[ \t]+vouch[ \t]+([0-9a-fA-F]{40})(?:[ \t]+(--scout))?[ \t]*$/;
+// `/gitbills vouch <sha>`, or the older command name gitbills.com receipts still print (written as an escape: that name
+// belongs to another product and stays out of this source).
+const VOUCH_COMMENT_RE = /^\/(?:gitbills|\x76alun)[ \t]+vouch[ \t]+([0-9a-fA-F]{40})(?:[ \t]+(--scout))?[ \t]*$/;
 const REPO_HELP = 'Use OWNER/REPO (or https://github.com/OWNER/REPO): letters, digits, ., _ and -.';
 
 /** owner/repo, lowercased, from OWNER/REPO or a github.com / gitbills.com URL. Throws invalid_repo. */
@@ -62,7 +66,7 @@ export function cleanSha(value) {
 /** The comment a reviewer posts: `/gitbills vouch <sha>`, or with `--scout` for a Scout co-sign. */
 export const vouchCommand = (sha, scout = false) => `/gitbills vouch ${cleanSha(sha)}${scout ? ' --scout' : ''}`;
 
-/** {sha, scout} when the comment's first non-blank line is a vouch command; else null. */
+/** {sha, scout} when the comment's first non-blank line is a vouch command (either name); else null. */
 export function parseVouchComment(body) {
   const first = String(body ?? '').split('\n').map(l => l.replace(/\r$/, '').trim()).find(l => l !== '');
   const m = first === undefined ? null : VOUCH_COMMENT_RE.exec(first);
@@ -83,10 +87,10 @@ function readEntry(token) {
   const colon = t.indexOf(':');
   if (colon >= 0) { platform = t.slice(0, colon).toLowerCase(); t = t.slice(colon + 1).replace(/^@/, ''); }
   if (platform !== 'github') return {other: true};
-  return LOGIN_RE.test(t) ? {login: t.toLowerCase()} : null;
+  return ENTRY_RE.test(t) ? {login: t.toLowerCase()} : null;
 }
 
-/** VOUCHED.td: `login` vouches, `-login` denounces (and wins); a line with hidden characters can only denounce. */
+/** VOUCHED.td: `login` (or `app[bot]`) vouches, `-login` denounces (and wins); a line with hidden characters only denounces. */
 export function parseVouchedTd(text) {
   const vouched = new Set(), denounced = new Set();
   let ignored = 0, other = 0, unsafe = 0;
@@ -116,7 +120,7 @@ export function parseVouchedTd(text) {
 export function lookupVouchedTd(list, login) {
   const parsed = typeof list === 'string' ? parseVouchedTd(list) : list;
   const who = typeof login === 'string' ? login.trim().replace(/^@/, '').toLowerCase() : '';
-  if (!LOGIN_RE.test(who)) return 'unlisted';
+  if (!ENTRY_RE.test(who)) return 'unlisted';
   if (parsed.denounced.includes(who)) return 'denounced';
   return parsed.vouched.includes(who) ? 'vouched' : 'unlisted';
 }

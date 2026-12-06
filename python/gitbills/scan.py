@@ -9,6 +9,7 @@ import re
 
 from .diff import (is_doc_path, is_js_path, is_package_json_path, is_python_path, is_test_path, is_unsafe_path,
                    is_workflow_path)
+from .slop import is_code_file
 from .text import display_text
 
 RULE_IDS = ('secret_leak', 'trojan_source_bidi', 'prompt_injection', 'reverse_shell', 'curl_pipe_shell',
@@ -17,6 +18,8 @@ RULE_IDS = ('secret_leak', 'trojan_source_bidi', 'prompt_injection', 'reverse_sh
 SEVERITY_POINTS = {'critical': 35, 'high': 25, 'medium': 10, 'low': 0, 'info': 0}
 SEVERITY_RANK = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'info': 4}
 MAX_SCAN_LINE = 8192
+# A longer line is scanned in windows of MAX_SCAN_LINE code points that overlap by SCAN_OVERLAP, so nothing hides past a cap.
+SCAN_OVERLAP = 512
 
 # (rule, variant, severity, pattern, flags, narrow, scope): the same table as src/scan.js. Within a rule the first
 # variant that matches a line wins. scope: '' any file, 'workflow', 'package' (package.json) or 'python'.
@@ -49,8 +52,8 @@ TABLE = (
     ('curl_pipe_shell', 'download_to_shell', 'critical', r'\b(?:curl|wget)\b[^|\n]{1,200}\|[ \t]*(?:sudo[ \t]+(?:-[A-Za-z]+[ \t]+)*)?(?:ba|z|da|k)?sh\b', 'i', '', ''),
     ('curl_pipe_shell', 'process_substitution', 'critical', r'\b(?:ba|z|k)?sh[ \t]+<\([ \t]*(?:curl|wget)\b', 'i', '', ''),
     ('curl_pipe_shell', 'powershell_download_exec', 'critical', r'\b(?:iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b[^|\n]{1,200}\|[ \t]*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[^\n]{0,120}\.DownloadString[ \t]*\(', 'i', '', ''),
-    ('workflow_injection', 'untrusted_expression', 'critical', r'\$\{\{[ \t]*(?:github\.event\.(?:pull_request|issue|comment|review|review_comment|discussion|discussion_comment|pages|commits|head_commit|workflow_run)\b[^}\n]{0,120}\b(?:title|body|message|label|ref|head_branch|name|email|page_name|description|homepage)|github\.head_ref)[ \t]*\}\}', '', 'run_context', 'workflow'),
-    ('workflow_injection', 'pr_head_checkout', 'critical', r'''\bref[ \t]*:[ \t]*["']?\$\{\{[ \t]*(?:github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref|github\.event\.workflow_run\.head_(?:sha|branch))[ \t]*\}\}|refs\/pull\/\$\{\{[^}\n]{1,80}\}\}\/(?:head|merge)''', '', 'privileged_trigger', 'workflow'),
+    ('workflow_injection', 'untrusted_expression', 'critical', r'\$\{\{', '', 'untrusted_expression', 'workflow'),
+    ('workflow_injection', 'pr_head_checkout', 'critical', r'''\b(?:ref|repository)[ \t]*:[ \t]*["']?\$\{\{[^}\n]{0,80}?(?:github\.event\.pull_request\.head\.(?:sha|ref|repo\.full_name)|github\.head_ref|github\.event\.workflow_run\.head_(?:sha|branch|repository\.full_name))|refs\/pull\/\$\{\{[^}\n]{1,80}\}\}\/(?:head|merge)|\bgh[ \t]+pr[ \t]+checkout\b|\bgit[ \t]+fetch\b[^\n]{0,200}\bpull\/''', '', 'privileged_trigger', 'workflow'),
     ('command_injection', 'template_command', 'high', r'\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|system|popen|shell_exec|passthru)[ \t]*\([ \t]*`[^`\n]{0,200}\$\{', '', '', ''),
     ('command_injection', 'concatenated_command', 'high', r'''\b(?:exec|execSync|spawn|spawnSync|system|popen|shell_exec|passthru)[ \t]*\([ \t]*["'][^"'\n]{0,200}["'][ \t]*\+[ \t]*[A-Za-z_$]''', '', '', ''),
     ('command_injection', 'js_shell_true', 'high', r'\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)[ \t]*\([^\n]{0,200}\bshell[ \t]*:[ \t]*true\b', '', 'js_dynamic', ''),
@@ -76,6 +79,7 @@ TABLE = (
     ('insecure_config', 'tls_verification_disabled', 'high', r'''\brejectUnauthorized["']?[ \t]*[:=][ \t]*false\b|NODE_TLS_REJECT_UNAUTHORIZED["'\]]{0,2}[ \t]*[=:][ \t]*["']?0\b|\b[Ii]nsecureSkipVerify["']?[ \t]*[:=][ \t]*true\b|\binsecure-skip-tls-verify[ \t]*:[ \t]*true\b|\bverify[ \t]*=[ \t]*False\b|\bssl\._create_unverified_context\b|\bcheck_hostname[ \t]*=[ \t]*False\b|\bssl\.CERT_NONE\b''', '', '', ''),
     ('insecure_config', 'cors_wildcard_credentials', 'high', r'''Access-Control-Allow-Origin[^*\n]{0,40}\*[^;\n]{0,80}Allow-Credentials|\bcredentials[ \t]*:[ \t]*true\b[^}\n]{0,80}\borigin[ \t]*:[ \t]*(?:["']\*["']|true\b)|\borigin[ \t]*:[ \t]*(?:["']\*["']|true\b)[^}\n]{0,80}\bcredentials[ \t]*:[ \t]*true\b|\ballow_origins[ \t]*=[ \t]*\[[ \t]*["']\*["'][ \t]*\][^)\n]{0,120}\ballow_credentials[ \t]*=[ \t]*True\b''', 'i', '', ''),
     ('insecure_config', 'install_script', 'high', r'"(?:preinstall|install|postinstall)"[ \t]*:[ \t]*"[^"\n]{1,200}"', '', '', 'package'),
+    ('insecure_config', 'publish_script', 'high', r'"(?:prepack|postpack|prepublish|prepublishOnly|publish|postpublish)"[ \t]*:[ \t]*"[^"\n]{1,200}"', '', '', 'package'),
     ('insecure_config', 'prepare_script', 'medium', r'"prepare"[ \t]*:[ \t]*"[^"\n]{1,200}"', '', '', 'package'),
     ('insecure_config', 'unpinned_action', 'medium', r'''^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+@(?![0-9a-f]{40}(?![0-9A-Za-z]))[^ \t\n"'#]+''', '', '', 'workflow'),
 )
@@ -112,6 +116,8 @@ VARIANT_REMEDIATIONS = {
     'pr_head_checkout': 'Never check out pull request code in a pull_request_target or workflow_run job that holds secrets or a write token.',
     'unsafe_diff_path': 'Keep every path inside the repository: no absolute path, .. segment, .git folder or control character.',
     'install_script': 'Remove the install-time script, or review exactly what it runs: npm runs it on every install.',
+    'publish_script': 'Remove the pack or publish script, or review exactly what it runs: npm runs prepack on every install from git.',
+    'binary_code': 'Commit code, scripts, workflows and manifests as text: git shows this one as binary, so nobody can read or scan it.',
     'prepare_script': 'Review what the prepare script runs: npm runs it on local installs and installs from git.',
     'unpinned_action': 'Pin every third-party action to a full 40-character commit SHA, with the version in a comment.',
     'submodule': 'Explain the submodule pointer change in the pull request body: reviewers must check the commit it points to.',
@@ -128,8 +134,21 @@ _PY_DYNAMIC_RE = re.compile(r'''(?:^|[^A-Za-z0-9_])f["']|["'][ \t]*%[ \t]*[A-Za-
 _JS_DYNAMIC_RE = re.compile(r'''\$\{|["'`][ \t]*\+[ \t]*[A-Za-z_$]|[A-Za-z_$)\]][ \t]*\+[ \t]*["'`]''', _A)
 _SQL_DYNAMIC_RE = re.compile(r'''\$\{|["'`][ \t]*\+[ \t]*[A-Za-z_$]|[A-Za-z_$)\]][ \t]*\+[ \t]*["'`]|["'][ \t]*%[ \t]*[A-Za-z_(]|\.format[ \t]*\(|(?:^|[^A-Za-z0-9_])f(?:"[^"\n]*|'[^'\n]*)\{[A-Za-z_]''', _A)
 _DEV_TCP_SHELL_RE = re.compile(r'(?:>&|&>)[ \t]*\/dev\/(?:tcp|udp)\/|\b(?:ba|z|k|da)?sh\b[^\n|;&]{0,20}<&[ \t]*[0-9]|0<&[ \t]*[0-9]|\b(?:ba|z|k|da)?sh[ \t]+-i\b|\bdo[ \t]+\$[A-Za-z_]+[ \t]+[0-9]?>&', _A)
-_YAML_MAPPING_RE = re.compile(r'''^[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*:[ \t]*["']?\$\{\{[^}\n]*\}\}["']?[ \t]*(?:#[^\n]*)?$''', _A)
+# A `key: ${{ ... }}` line (one whole expression as the value), an `if:` line, and each expression on a line.
+_YAML_MAPPING_RE = re.compile(r'''^[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*:[ \t]*["']?\$\{\{((?:[^}\n]|\}(?!\}))*)\}\}["']?[ \t]*(?:#[^\n]*)?$''', _A)
 _YAML_IF_RE = re.compile(r'^[ \t]*(?:-[ \t]+)?if[ \t]*:', _A)
+_EXPRESSION_RE = re.compile(r'\$\{\{((?:[^}\n]|\}(?!\})){0,400})\}\}', _A)
+_BRACKET_RE = re.compile(r'''\[[ \t]*['"]([A-Za-z0-9_-]{1,60})['"][ \t]*\]''', _A)
+_UNTRUSTED_RE = re.compile(r'\bgithub\.event\.(?:pull_request|issue|comment|review|review_comment|discussion|discussion_comment|pages|commits|head_commit|workflow_run|release)\b[A-Za-z0-9_.*\[\]-]{0,120}?\.(?:title|display_title|body|message|label|ref|head_branch|name|email|page_name|description|homepage|tag_name)\b|\bgithub\.head_ref\b|\btoJSON[ \t]*\([ \t]*github\.event\b', _A)
+_ENV_REF_RE = re.compile(r'\benv\.([A-Za-z_][A-Za-z0-9_]*)', _A)
+
+
+def _untrusted_expression(expr, tainted):
+    """Whether one expression reads text a pull request's author controls, directly or through an env var set from it."""
+    e = _BRACKET_RE.sub(r'.\1', expr)
+    if _UNTRUSTED_RE.search(e):
+        return True
+    return bool(tainted) and any(m.group(1) in tainted for m in _ENV_REF_RE.finditer(e))
 _SOCKET_RE = re.compile(r'\bsocket\b', _A)
 _CONNECT_RE = re.compile(r'\bconnect\b', _A)
 _GETSTREAM_RE = re.compile(r'GetStream', re.I | _A)
@@ -178,11 +197,13 @@ def _narrow(name, line, ctx, variant, pattern):
         return bool(_PHP_EXEC_RE.search(line))
     if name == 'perl_exec':
         return bool(_PERL_EXEC_RE.search(line))
-    if name == 'run_context':
+    if name == 'untrusted_expression':
         if _YAML_IF_RE.search(line):
             return False
         m = _YAML_MAPPING_RE.search(line)
-        return not (m and m.group(1) != 'run' and m.group(1) != 'script')
+        if m and m.group(1) != 'run' and m.group(1) != 'script':
+            return False
+        return any(_untrusted_expression(e.group(1), ctx['tainted']) for e in _EXPRESSION_RE.finditer(line))
     if name == 'privileged_trigger':
         return True if ctx['privileged'] else 'medium'
     if name == 'js_dynamic':
@@ -249,6 +270,13 @@ def _normalize_for_injection(text):
 
 
 _PRIVILEGED_RE = re.compile(r'\b(?:pull_request_target|workflow_run)\b', _A)
+# Files that run or decide what runs: code, scripts, workflows and actions, and dependency manifests.
+_SCRIPT_RE = re.compile(r'\.(?:sh|bash|zsh|ksh|ps1|psm1|bat|cmd)\Z', re.I | _A)
+_MANIFEST_RE = re.compile(r'(?:^|/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|requirements[^/]*\.txt|pyproject\.toml|setup\.(?:py|cfg)|Pipfile(?:\.lock)?|Cargo\.toml|go\.mod|Gemfile|[^/]+\.gemspec|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|Makefile|Dockerfile|\.npmrc)\Z', re.I | _A)
+
+
+def is_executable_path(p) -> bool:
+    return bool(is_code_file(p) or is_workflow_path(p) or _SCRIPT_RE.search(p) or _MANIFEST_RE.search(p))
 
 
 def _signal(source, rule, detail, severity, path, line, remediation):
@@ -260,9 +288,18 @@ def _remediation_for(rule, detail):
     return VARIANT_REMEDIATIONS.get(detail) or REMEDIATIONS[rule]
 
 
-def _scan_line(text, line_no, ctx, out):
-    hit = set()
-    if _hidden_unicode(text):
+def _line_windows(text):
+    """Code-point windows of a long line: [0, 8192), [7680, 15872), ... up to the one that reaches its end."""
+    out, start = [], 0
+    while True:
+        out.append(text[start:start + MAX_SCAN_LINE])
+        if start + MAX_SCAN_LINE >= len(text):
+            return out
+        start += MAX_SCAN_LINE - SCAN_OVERLAP
+
+
+def _scan_line(text, line_no, ctx, out, hit):
+    if 'prompt_injection' not in hit and _hidden_unicode(text):
         hit.add('prompt_injection')
         out.append(_signal('security', 'prompt_injection', 'hidden_unicode', 'critical', ctx['path'], line_no,
                            REMEDIATIONS['prompt_injection']))
@@ -292,34 +329,55 @@ def _scan_line(text, line_no, ctx, out):
 
 
 def scan_diff(parsed) -> dict:
-    """The 14 rules over a parsed diff (parse_diff): rules_checked, signals, risk_score, risk_grade."""
+    """The 14 rules over a parsed diff (parse_diff): rules_checked, signals, risk_score, risk_grade. What cannot be read
+    in a file that runs (binary, or lines past 8,192 code points) is high; elsewhere it is low or medium."""
     out = []
     for f in parsed['files']:
         path = f['path']
+        p = path or ''
+        runs = is_executable_path(p)
         if f['newMode'] == '120000':
             out.append(_signal('security', 'symlink_or_submodule', 'symlink', 'high', path, None, REMEDIATIONS['symlink_or_submodule']))
         elif f['newMode'] == '160000':
             out.append(_signal('security', 'symlink_or_submodule', 'submodule', 'medium', path, None, VARIANT_REMEDIATIONS['submodule']))
-        unsafe = next((p for p in (f['oldPath'], f['newPath']) if isinstance(p, str) and is_unsafe_path(p)), None)
+        unsafe = next((q for q in (f['oldPath'], f['newPath']) if isinstance(q, str) and is_unsafe_path(q)), None)
         if unsafe is not None:
             out.append(_signal('security', 'path_traversal', 'unsafe_diff_path', 'high', unsafe, None, VARIANT_REMEDIATIONS['unsafe_diff_path']))
         if f['isBinary']:
-            out.append(_signal('diff', 'binary_file', 'binary_file', 'low', path, None, REMEDIATIONS['binary_file']))
-        p = path or ''
+            out.append(_signal('diff', 'binary_file', 'binary_code', 'high', path, None, VARIANT_REMEDIATIONS['binary_code']) if runs
+                       else _signal('diff', 'binary_file', 'binary_file', 'low', path, None, REMEDIATIONS['binary_file']))
         ctx = {'path': path, 'test': is_test_path(p), 'doc': is_doc_path(p), 'workflow': is_workflow_path(p),
-               'package': is_package_json_path(p), 'python': is_python_path(p), 'js': is_js_path(p), 'privileged': False}
+               'package': is_package_json_path(p), 'python': is_python_path(p), 'js': is_js_path(p), 'privileged': False,
+               'tainted': set()}
         if ctx['workflow']:
-            ctx['privileged'] = any(_PRIVILEGED_RE.search(a['text']) for a in f['added']) or any(
-                _PRIVILEGED_RE.search(c['text']) for c in f['context'])
+            rows = f['context'] + f['added']
+            ctx['privileged'] = any(_PRIVILEGED_RE.search(r['text']) for r in rows)
+            # env names set from untrusted text anywhere in the file: `${{ env.NAME }}` in run: then interpolates that text.
+            for r in rows:
+                m = _YAML_MAPPING_RE.search(r['text'])
+                if m and m.group(1) not in ('run', 'script', 'if') and _untrusted_expression(m.group(2), ctx['tainted']):
+                    ctx['tainted'].add(m.group(1))
         long_noted = False
         for a in f['added']:
-            text = a['text']
-            if len(text) > MAX_SCAN_LINE:
-                text = text[:MAX_SCAN_LINE]
-                if not long_noted:
-                    out.append(_signal('diff', 'line_too_long', 'line_too_long', 'medium', path, a['line'], REMEDIATIONS['line_too_long']))
-                long_noted = True
-            _scan_line(text, a['line'], ctx, out)
+            if len(a['text']) <= MAX_SCAN_LINE:
+                _scan_line(a['text'], a['line'], ctx, out, set())
+                continue
+            if not long_noted:
+                out.append(_signal('diff', 'line_too_long', 'line_too_long', 'high' if runs else 'medium', path, a['line'],
+                                   REMEDIATIONS['line_too_long']))
+            long_noted = True
+            # Each window on its own, then one signal per rule for the line: the most severe, where the rule first showed.
+            found, at, merged = [], {}, []
+            for w in _line_windows(a['text']):
+                _scan_line(w, a['line'], ctx, found, set())
+            for s in found:
+                i = at.get(s['rule'])
+                if i is None:
+                    at[s['rule']] = len(merged)
+                    merged.append(s)
+                elif SEVERITY_RANK[s['severity']] < SEVERITY_RANK[merged[i]['severity']]:
+                    merged[i] = s
+            out += merged
     kinds = set()
     for pr in parsed['problems']:
         if pr['kind'] in kinds:

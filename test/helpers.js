@@ -8,7 +8,9 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const VECTORS = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/vectors/preflight.json'), 'utf8')).vectors;
 export const GOLDEN_PATH = path.join(ROOT, 'test/vectors/golden.json');
 
-const joinLine = x => (Array.isArray(x) ? x.join('') : x);
+// A line is a string, or fragments joined with nothing; a fragment {"repeat": s, "times": n} is s n times (long lines).
+const fragment = x => (typeof x === 'string' ? x : x.repeat.repeat(x.times));
+const joinLine = x => (Array.isArray(x) ? x.map(fragment).join('') : x);
 
 /** The unified diff a vector describes: raw lines, or files built into a git diff. */
 export function buildDiff(v) {

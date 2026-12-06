@@ -2,17 +2,38 @@
 
 - **Offline by default.** `preflight`, local `policy`, `policy --init` and `vouch` without `--post` make no network
   request. `triage`, `receipt`, `standing` and `policy OWNER/REPO` read gitbills.com and the GitHub API only.
+- **Installed from a pinned tag.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md rule,
+  the receipt, the hook, the devcontainer feature) runs `github:fitzss/gitbills#v0.1.0` or
+  `git+https://github.com/fitzss/gitbills@v0.1.0`, never an unpinned registry name. Releases are built and tested in a
+  job without an OIDC token, from hash-pinned build tools, and published as those exact files with `--ignore-scripts`.
 - **No code from the checkout runs.** git is taken from an absolute `PATH` entry outside the checkout (never a planted
-  `./git` or `node_modules/.bin/git`, which npx puts first), started without a shell, with `core.fsmonitor` off, lazy
-  fetches off (`GIT_NO_LAZY_FETCH=1`), external diff and textconv drivers off, the checkout's own filter drivers
-  neutralized, attributes read from the base commit, and `--` after every revision.
-- **Links are not followed.** A `--diff` file or `AGENTS.md` that is a symbolic link or a junction is refused (exit 2).
-- **Network answers are bounded.** Redirects are refused, requests time out (8 seconds), answers are read up to a byte
-  cap, and server text is shown only as display text with control, bidi and zero-width characters marked `[U+XXXX]`.
-  Vouch commands and receipt links are rebuilt from checked 40-hex SHAs, repositories and numbers, never echoed.
+  `./git` or `node_modules/.bin/git`, which npx puts first) and run in the checkout's top folder without a shell, with
+  `core.fsmonitor` off, hooks pointed at the null device, no index refresh, `GIT_NO_LAZY_FETCH=1` and
+  `GIT_ALLOW_PROTOCOL=none` (no fetch, even on a git that predates the first, whatever `protocol.*.allow` says),
+  external diff and textconv drivers off, submodules shown as one line (`--submodule=short`, also inherited by any
+  child git, so a submodule's own `diff.external` never runs), `--no-relative`, the checkout's own filter drivers
+  neutralized, attributes read from the base commit, and `--` after every revision. The Python twin reads git's output
+  in chunks and kills it at the byte cap or the 60-second timeout.
+- **The base sets the rules.** In git mode `AGENTS.md` is read from the base commit (`git cat-file`, never a symbolic
+  link), not from the change under test; a change that edits `AGENTS.md` or `VOUCHED.td` under a policy is flagged. The
+  base is `upstream` before `origin`; one that cannot be found, or that already holds HEAD, exits 2 instead of passing
+  an empty diff.
+- **Nothing unreadable passes.** Lines past 8,192 characters are scanned in overlapping windows; a binary or padded file
+  that runs (code, scripts, workflows, manifests) is high. The Action blocks a diff it cannot read in full, pins it to
+  its base and head commits, and fails when the pull request moves during the run. The Claude Code hook denies the call
+  when it cannot check, and never loads code from the project.
+- **Links are not followed.** A `--diff` file, `--body-file` or `AGENTS.md` that is a symbolic link or a junction (the
+  file, or a folder below the working folder) is refused (exit 2); the file opened must have the device and inode that
+  were checked. `--diff` mode reads no git metadata, and a `.git` file's `gitdir:` is never followed to a UNC or device
+  path.
+- **Network answers are bounded.** Redirects are refused, every request has one total deadline (8 seconds by default),
+  answers are read up to a byte cap, and server text is shown only as display text with control, bidi and zero-width
+  characters marked `[U+XXXX]`. Vouch commands and receipt links are rebuilt from checked 40-hex SHAs, repositories and
+  numbers, never echoed, and each vouch command comes with the link to the commit it names. `policy OWNER/REPO` takes
+  the rules from GitHub, never from a copy served by a third party.
 - **`vouch --post`** checks with `gh api` that the SHA is still the pull request's head, then runs
   `gh pr comment --body-file -` with the comment on stdin: no shell, no argument interpolation.
 - **Secrets are never echoed.** A signal names a rule, a variant, a file and a line, never the matched text.
-- **Linear time.** Every pattern is bounded; a hostile 600 KiB diff scans in tens of milliseconds, and lines past 8,192
-  characters are flagged (`line_too_long`) and scanned up to that cap.
+- **Linear time.** Every pattern is bounded and every path is folded once; a hostile 600 KiB diff scans in tens of
+  milliseconds.
 - **Zero dependencies.** Node's and Python's standard libraries only; `npm pack` and the wheel contain nothing else.

@@ -14,8 +14,13 @@ VECTORS = json.loads((ROOT / 'test' / 'vectors' / 'preflight.json').read_text(en
 GOLDEN = json.loads((ROOT / 'test' / 'vectors' / 'golden.json').read_text(encoding='utf-8'))
 
 
+def _fragment(x):
+    """A fragment is a string, or {"repeat": s, "times": n} for s n times (long lines)."""
+    return x if isinstance(x, str) else x['repeat'] * x['times']
+
+
 def _join(x):
-    return ''.join(x) if isinstance(x, list) else x
+    return ''.join(_fragment(f) for f in x) if isinstance(x, list) else x
 
 
 def build_diff(v) -> str:

@@ -10,15 +10,20 @@ from .text import fail, is_hidden_code_point, js_trim, utf16_key
 VOUCH_FILES = ('.github/VOUCHED.td', 'VOUCHED.td')
 VOUCH_MAX_BYTES = 262_144
 _A = re.ASCII
-_OWNER_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$', _A)
-_NAME_RE = re.compile(r'^[A-Za-z0-9_.-]{1,100}$', _A)
-_LOGIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$', _A)
-_SHA_RE = re.compile(r'^[0-9a-fA-F]{40}$', _A)
-_SHORT_SHA_RE = re.compile(r'^[0-9a-fA-F]{4,39}$', _A)
-_PR_URL_RE = re.compile(r'^https://(?:www\.)?(?:github|gitbills)\.com/([^/?#\x00-\x20\x7f]+)/([^/?#\x00-\x20\x7f]+)/pulls?/([0-9]{1,9})(?:[/?#][^\x00-\x20\x7f]*)?$', re.I | _A)
-_REPO_URL_RE = re.compile(r'^https://(?:www\.)?(?:github|gitbills)\.com/([^/?#\x00-\x20\x7f]+)/([^/?#\x00-\x20\x7f]+?)(?:\.git)?/?$', re.I | _A)
-_PR_REF_RE = re.compile(r'^([^#\x00-\x20\x7f]+)#([0-9]{1,9})$', _A)
-_VOUCH_COMMENT_RE = re.compile(r'^/gitbills[ \t]+vouch[ \t]+([0-9a-fA-F]{40})(?:[ \t]+(--scout))?[ \t]*$', _A)
+# \Z, never $: Python's $ also matches before a final newline, which JavaScript's does not.
+_OWNER_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\Z', _A)
+_NAME_RE = re.compile(r'^[A-Za-z0-9_.-]{1,100}\Z', _A)
+_LOGIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}\Z', _A)
+# A VOUCHED.td entry: a login, or an app's bot account (dependabot[bot]), listed (or denounced) like anyone else.
+_ENTRY_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}(?:\[bot\])?\Z', _A)
+_SHA_RE = re.compile(r'^[0-9a-fA-F]{40}\Z', _A)
+_SHORT_SHA_RE = re.compile(r'^[0-9a-fA-F]{4,39}\Z', _A)
+_PR_URL_RE = re.compile(r'^https://(?:www\.)?(?:github|gitbills)\.com/([^/?#\x00-\x20\x7f]+)/([^/?#\x00-\x20\x7f]+)/pulls?/([0-9]{1,9})(?:[/?#][^\x00-\x20\x7f]*)?\Z', re.I | _A)
+_REPO_URL_RE = re.compile(r'^https://(?:www\.)?(?:github|gitbills)\.com/([^/?#\x00-\x20\x7f]+)/([^/?#\x00-\x20\x7f]+?)(?:\.git)?/?\Z', re.I | _A)
+_PR_REF_RE = re.compile(r'^([^#\x00-\x20\x7f]+)#([0-9]{1,9})\Z', _A)
+# `/gitbills vouch <sha>`, or the older command name gitbills.com receipts still print (written as an escape: that name
+# belongs to another product and stays out of this source).
+_VOUCH_COMMENT_RE = re.compile(r'^/(?:gitbills|\x76alun)[ \t]+vouch[ \t]+([0-9a-fA-F]{40})(?:[ \t]+(--scout))?[ \t]*\Z', _A)
 _REPO_HELP = 'Use OWNER/REPO (or https://github.com/OWNER/REPO): letters, digits, ., _ and -.'
 
 
@@ -76,7 +81,7 @@ def vouch_command(sha, scout: bool = False) -> str:
 
 
 def parse_vouch_comment(body):
-    """{'sha', 'scout'} when the comment's first non-blank line is a vouch command; else None."""
+    """{'sha', 'scout'} when the comment's first non-blank line is a vouch command (either name); else None."""
     for raw in ('' if body is None else str(body)).split('\n'):
         line = js_trim(re.sub(r'\r$', '', raw))
         if line:
@@ -106,11 +111,11 @@ def _read_entry(token):
             t = t[1:]
     if platform != 'github':
         return {'other': True}
-    return {'login': t.lower()} if _LOGIN_RE.search(t) else None
+    return {'login': t.lower()} if _ENTRY_RE.search(t) else None
 
 
 def parse_vouched_td(text) -> dict:
-    """A VOUCHED.td list: `login` vouches, `-login` denounces (a denouncement anywhere wins)."""
+    """A VOUCHED.td list: `login` (or `app[bot]`) vouches, `-login` denounces (a denouncement anywhere wins)."""
     vouched, denounced = set(), set()
     ignored = other = unsafe = 0
     lines = _LINE_SPLIT_RE.split('' if text is None else str(text))[:10_000]
@@ -149,7 +154,7 @@ def lookup_vouched_td(lst, login) -> str:
     if who.startswith('@'):
         who = who[1:]
     who = who.lower()
-    if not _LOGIN_RE.search(who):
+    if not _ENTRY_RE.search(who):
         return 'unlisted'
     if who in parsed['denounced']:
         return 'denounced'

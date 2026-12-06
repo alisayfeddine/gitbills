@@ -1,33 +1,38 @@
 #!/bin/sh
-# Devcontainer feature: install the gitbills CLI for every user of the container. npm when Node is present (the
-# package has no dependencies), else pipx or pip. Packages come from the npm and PyPI registries or from the tagged
-# GitHub source; nothing downloaded is ever piped into a shell.
+# Devcontainer feature: install the gitbills CLI for every user of the container, from the tagged GitHub source of
+# fitzss/gitbills. Nothing is installed by name from the npm or PyPI registry, where the name is not published yet.
+# VERSION 0.1.0 (or v0.1.0) installs tag v0.1.0 and nothing else, with no fallback; only VERSION=latest follows main.
+# npm when Node is present (no dependencies, no install scripts run), else pipx or pip. Nothing is piped into a shell.
 set -eu
 
-VERSION="${VERSION:-latest}"
+VERSION="${VERSION:-0.1.0}"
 case "$VERSION" in
-  *[!A-Za-z0-9._-]*|'') echo "gitbills feature: invalid version '$VERSION'" >&2; exit 1 ;;
+  latest) REF="main" ;;
+  v[0-9]*) REF="$VERSION" ;;
+  [0-9]*) REF="v$VERSION" ;;
+  *) REF="" ;;
 esac
-case "$VERSION" in
-  latest) NPM_SPEC="gitbills"; PIP_SPEC="gitbills" ;;
-  v*) NPM_SPEC="github:fitzss/gitbills#$VERSION"; PIP_SPEC="git+https://github.com/fitzss/gitbills@$VERSION" ;;
-  *) NPM_SPEC="gitbills@$VERSION"; PIP_SPEC="gitbills==$VERSION" ;;
+case "$REF" in
+  ''|*[!A-Za-z0-9._-]*) echo "gitbills feature: invalid version '$VERSION' (use 0.1.0, v0.1.0 or latest)" >&2; exit 1 ;;
 esac
-GIT_SPEC_NPM="github:fitzss/gitbills"
-GIT_SPEC_PIP="git+https://github.com/fitzss/gitbills"
+NPM_SPEC="github:fitzss/gitbills#$REF"
+PIP_SPEC="git+https://github.com/fitzss/gitbills@$REF"
 
 if command -v npm >/dev/null 2>&1; then
-  npm install --global --no-fund --no-audit "$NPM_SPEC" || npm install --global --no-fund --no-audit "$GIT_SPEC_NPM"
+  npm install --global --no-fund --no-audit --ignore-scripts "$NPM_SPEC"
 elif command -v pipx >/dev/null 2>&1; then
-  PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "$PIP_SPEC" \
-    || PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "$GIT_SPEC_PIP"
+  PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "$PIP_SPEC"
 elif command -v python3 >/dev/null 2>&1; then
   python3 -m pip install --no-cache-dir "$PIP_SPEC" \
-    || python3 -m pip install --no-cache-dir --break-system-packages "$PIP_SPEC" \
-    || python3 -m pip install --no-cache-dir --break-system-packages "$GIT_SPEC_PIP"
+    || python3 -m pip install --no-cache-dir --break-system-packages "$PIP_SPEC"
 else
   echo "gitbills feature: needs Node (npm) or Python 3.10+; add ghcr.io/devcontainers/features/node before it" >&2
   exit 1
 fi
 
-gitbills --version
+INSTALLED="$(gitbills --version)"
+if [ "$REF" != "main" ] && [ "v$INSTALLED" != "$REF" ]; then
+  echo "gitbills feature: asked for $REF but installed $INSTALLED" >&2
+  exit 1
+fi
+echo "gitbills $INSTALLED installed from github.com/fitzss/gitbills ($REF)"

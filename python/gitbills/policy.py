@@ -6,13 +6,16 @@ import re
 
 from .slop import is_code_file, is_test_file
 from .text import display_text, js_trim
+from .version import NPX_COMMAND
 
 POLICY_PROTOCOL = 'gitbills-policy/1'
 POLICY_HEADING = '## Pull requests from agents'
 POLICY_MAX_BYTES = 262_144
+# The files a change must not rewrite under the policy they set: the policy itself and the trust lists.
+POLICY_FILES = ('AGENTS.md', '.github/AGENTS.md', 'VOUCHED.td', '.github/VOUCHED.td')
 POLICY_BLOCK = '\n'.join([
     POLICY_HEADING,
-    '- Preflight: run `npx --yes github:fitzss/gitbills preflight --markdown` and paste its receipt into the PR body.',
+    '- Preflight: run `%s preflight --markdown` and paste its receipt into the PR body.' % NPX_COMMAND,
     '- Max files changed: 25',
     '- Max lines changed: 800',
     '- Tests: required for code changes',
@@ -129,16 +132,22 @@ def _glob_to_re(pattern):
         else:
             out.append(c if re.match(r'[A-Za-z0-9_/ -]', c, _A) else '\\' + c)
         i += 1
-    return re.compile('^%s$' % ''.join(out))
+    return re.compile(r'^%s\Z' % ''.join(out))
+
+
+def _protected_matcher(pattern):
+    """A matcher for one protected-path pattern: `dir/`, an exact path (or folder), or a * / ** glob."""
+    if '*' in pattern:
+        a, b = _glob_to_re(pattern), _glob_to_re(re.sub(r'/+$', '', pattern) + '/**')
+        return lambda path: bool(a.search(path) or b.search(path))
+    if pattern.endswith('/'):
+        return lambda path: path.startswith(pattern)
+    return lambda path: path == pattern or path.startswith(pattern + '/')
 
 
 def matches_protected(path: str, pattern: str) -> bool:
     """Whether a changed path falls under a protected-path pattern: `dir/`, an exact path (or folder), or a glob."""
-    if '*' in pattern:
-        return bool(_glob_to_re(pattern).search(path) or _glob_to_re(re.sub(r'/+$', '', pattern) + '/**').search(path))
-    if pattern.endswith('/'):
-        return path.startswith(pattern)
-    return path == pattern or path.startswith(pattern + '/')
+    return _protected_matcher(pattern)(path)
 
 
 def _new_file_view(f):
@@ -147,32 +156,51 @@ def _new_file_view(f):
     return sorted(rows, key=lambda r: (r['line'], 1 if r['added'] else 0))
 
 
-_REQ_RE = re.compile(r'^[ \t]*[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*(?:\[[A-Za-z0-9_,.-]*\][ \t]*)?(?:[=<>!~]=|[<>]|;|$)', _A)
-_PKG_SECTION_RE = re.compile(r'^[ \t]*"((?:dev|peer|optional|bundled?)?[Dd]ependencies)"[ \t]*:[ \t]*\{[ \t]*(\}?)', _A)
-_PKG_ENTRY_RE = re.compile(r'^[ \t]*"[@A-Za-z0-9._/-]+"[ \t]*:[ \t]*"[^"]*"', _A)
+_PKG_SECTION_RE = re.compile(r'^[ \t]*"((?:dev|peer|optional|bundled?)?[Dd]ependencies|overrides|resolutions)"[ \t]*:[ \t]*\{', _A)
+_PKG_RUNTIME = {'dependencies', 'peerDependencies', 'optionalDependencies', 'overrides', 'resolutions'}
 _TOML_TABLE_RE = re.compile(r'^[ \t]*\[([^\]\n]+)\][ \t]*(?:#[^\n]*)?$', _A)
 _PY_DEPS_OPEN_RE = re.compile(r'^[ \t]*dependencies[ \t]*=[ \t]*\[([^\n]*)$', _A)
+_REQ_FILE_RE = re.compile(r'(?:^|/)requirements(?:[^/]*\.txt|/[^/]+\.txt)\Z', re.I | _A)
+# A requirement, an editable, VCS, URL or path install, an included file, or another package index.
+_REQ_LINE_RE = re.compile(r'^[ \t]*(?:[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*(?:\[[A-Za-z0-9_,. -]*\][ \t]*)?(?:[=<>!~]=|[<>@;]|$)|-[eirf](?:[ \t]|$)|--(?:editable|requirement|index-url|extra-index-url|find-links|trusted-host)\b|(?:git|hg|svn|bzr)\+|(?:https?|file)://|\.{0,2}/)', _A)
+_QUOTED_NAME_RE = re.compile(r'''["'][A-Za-z0-9]''', _A)
+_CFG_SECTION_RE = re.compile(r'^[ \t]*\[([^\]\n]+)\][ \t]*$', _A)
+_CFG_KV_RE = re.compile(r'^([A-Za-z0-9_.-]+)[ \t]*[=:][ \t]*([^\n]*)$', _A)
+_SETUP_REQ_RE = re.compile(r'\b(?:install_requires|extras_require)[ \t]*=', _A)
+_NPM_RESOLVED_RE = re.compile(r'"resolved"[ \t]*:[ \t]*"([^"]*)"', _A)
+_YARN_RESOLVED_RE = re.compile(r'''^[ \t]+resolved:?[ \t]+"?([^" \t]+)''', _A)
+_YARN_REGISTRY_RE = re.compile(r'^https://registry\.(?:yarnpkg\.com|npmjs\.org)/', _A)
+
+
+def _depth(s, opening, closing):
+    return sum(1 if c in opening else -1 if c in closing else 0 for c in s)
 
 
 def adds_runtime_dependency(f) -> bool:
-    """Whether a changed file adds a runtime dependency (package.json, requirements.txt, pyproject)."""
-    name = (f['path'] or '').split('/')[-1].lower()
-    if name == 'requirements.txt':
-        return any(_REQ_RE.search(a['text']) for a in f['added'])
+    """Whether a changed file adds a runtime dependency: package.json (runtime sections, overrides, resolutions),
+    requirements*.txt, pyproject.toml, setup.cfg, setup.py, or a lockfile entry resolved outside the registry."""
+    full = f['path'] or ''
+    name = full.split('/')[-1].lower()
+    if _REQ_FILE_RE.search(full):
+        return any(_REQ_LINE_RE.search(a['text']) for a in f['added'])
     if name == 'package.json':
-        section = None
+        section, depth = None, 0
         for row in _new_file_view(f):
-            head = _PKG_SECTION_RE.search(row['text'])
-            if head:
-                section = None if head.group(2) else head.group(1)
-                if row['added'] and head.group(1) == 'dependencies' and re.search(r'\{[ \t]*"', row['text']):
+            if section is None:
+                head = _PKG_SECTION_RE.search(row['text'])
+                if not head:
+                    continue
+                rest = row['text'][head.end():]
+                if row['added'] and head.group(1) in _PKG_RUNTIME and '"' in rest:
                     return True
+                depth = 1 + _depth(rest, '{', '}')
+                section = head.group(1) if depth > 0 else None
                 continue
-            if re.match(r'^[ \t]*\}', row['text']):
-                section = None
-                continue
-            if row['added'] and section == 'dependencies' and _PKG_ENTRY_RE.search(row['text']):
+            if row['added'] and section in _PKG_RUNTIME and re.match(r'^[ \t]*"', row['text']):
                 return True
+            depth += _depth(row['text'], '{', '}')
+            if depth <= 0:
+                section = None
         return False
     if name == 'pyproject.toml':
         table, in_list = None, False
@@ -184,7 +212,7 @@ def adds_runtime_dependency(f) -> bool:
             if table == 'project':
                 opened = _PY_DEPS_OPEN_RE.search(row['text'])
                 if opened:
-                    if row['added'] and re.search(r'''["'][A-Za-z0-9]''', opened.group(1)):
+                    if row['added'] and _QUOTED_NAME_RE.search(opened.group(1)):
                         return True
                     in_list = ']' not in opened.group(1)
                     continue
@@ -194,10 +222,53 @@ def adds_runtime_dependency(f) -> bool:
                         continue
                     if row['added'] and re.match(r'''^[ \t]*["'][A-Za-z0-9]''', row['text']):
                         return True
+            elif table == 'project.optional-dependencies':
+                if row['added'] and _QUOTED_NAME_RE.search(row['text']):
+                    return True
             elif table == 'tool.poetry.dependencies':
                 if (row['added'] and re.match(r'^[ \t]*[A-Za-z0-9][A-Za-z0-9_.-]*[ \t]*=', row['text'])
                         and not re.match(r'^[ \t]*python[ \t]*=', row['text'])):
                     return True
+        return False
+    if name == 'setup.cfg':
+        section, in_list = None, False
+        for row in _new_file_view(f):
+            s = _CFG_SECTION_RE.search(row['text'])
+            if s:
+                section, in_list = js_trim(s.group(1)).lower(), False
+                continue
+            if section not in ('options', 'options.extras_require'):
+                continue
+            kv = _CFG_KV_RE.search(row['text'])
+            if kv:
+                in_list = section == 'options.extras_require' or kv.group(1).lower() == 'install_requires'
+                if in_list and row['added'] and re.search(r'[A-Za-z0-9]', kv.group(2)):
+                    return True
+            elif in_list and row['added'] and re.match(r'^[ \t]+[^ \t#;]', row['text'], _A):
+                return True
+        return False
+    if name == 'setup.py':
+        depth = 0
+        for row in _new_file_view(f):
+            if depth <= 0:
+                m = _SETUP_REQ_RE.search(row['text'])
+                if not m:
+                    continue
+                rest = row['text'][m.end():]
+                if row['added'] and _QUOTED_NAME_RE.search(rest):
+                    return True
+                depth = _depth(rest, '[{(', ']})')
+                continue
+            if row['added'] and _QUOTED_NAME_RE.search(row['text']):
+                return True
+            depth += _depth(row['text'], '[{(', ']})')
+        return False
+    if name in ('package-lock.json', 'npm-shrinkwrap.json'):
+        return any((m := _NPM_RESOLVED_RE.search(a['text'])) is not None and not m.group(1).startswith('https://registry.npmjs.org/')
+                   for a in f['added'])
+    if name == 'yarn.lock':
+        return any((m := _YARN_RESOLVED_RE.search(a['text'])) is not None and not _YARN_REGISTRY_RE.search(m.group(1))
+                   for a in f['added'])
     return False
 
 
@@ -214,11 +285,13 @@ POLICY_REMEDIATIONS = {
     'new_runtime_dependency': 'This repository takes no new runtime dependencies (AGENTS.md): use the standard library instead.',
     'issue_link_unchecked': 'Pass --body (or --body-file) so the issue-link rule can be checked before the pull request opens.',
     'ai_disclosure_unchecked': 'Pass --body (or --body-file) so the AI-disclosure rule can be checked before the pull request opens.',
+    'policy_file_modified': 'Change AGENTS.md and VOUCHED.td in a pull request of their own that a maintainer reviews: a change never rewrites its own rules.',
 }
 
 
-def evaluate_policy(parsed, rules, title='', body='') -> list:
-    """Check a parsed diff against policy rules: [{rule, detail, severity, path}] (high, or info when unchecked)."""
+def evaluate_policy(parsed, rules, title='', body='', policy_path=None) -> list:
+    """Check a parsed diff against policy rules: [{rule, detail, severity, path}] (high, or info when unchecked).
+    policy_path names the policy file's repository path when it is not one of POLICY_FILES."""
     out = []
 
     def v(rule, detail, path=None, severity='high'):
@@ -237,14 +310,24 @@ def evaluate_policy(parsed, rules, title='', body='') -> list:
             v('tests_required', 'code changed without a test change')
     if rules['protected_paths']:
         seen = set()
+        matchers = [(pat, _protected_matcher(pat)) for pat in rules['protected_paths']]
         for f in parsed['files']:
             for p in (f['oldPath'], f['newPath']):
                 if not isinstance(p, str) or p in seen:
                     continue
-                hit = next((pat for pat in rules['protected_paths'] if matches_protected(p, pat)), None)
+                hit = next((pat for pat, match in matchers if match(p)), None)
                 if hit is not None:
                     seen.add(p)
                     v('protected_path_touched', 'matches %s' % hit, display_text(p, 300))
+    watched = set(POLICY_FILES)
+    if isinstance(policy_path, str) and policy_path:
+        watched.add(policy_path)
+    touched = set()
+    for f in parsed['files']:
+        for p in (f['oldPath'], f['newPath']):
+            if isinstance(p, str) and p in watched and p not in touched:
+                touched.add(p)
+                v('policy_file_modified', 'a policy or trust file changes', display_text(p, 300))
     text = title + '\n' + body
     has_text = js_trim(text) != ''
     if rules['issue_link'] == 'required':

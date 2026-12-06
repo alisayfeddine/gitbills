@@ -1,6 +1,7 @@
 // The 14-rule security X-Ray over a diff's added lines: offline, linear time; python/gitbills/scan.py is its twin.
 import {isTestPath, isDocPath, isWorkflowPath, isPackageJsonPath, isPythonPath, isJsPath, isUnsafePath} from './diff.js';
-import {codePointLength, sliceCodePoints, displayText} from './text.js';
+import {isCodeFile} from './slop.js';
+import {codePointLength, displayText} from './text.js';
 
 export const RULE_IDS = Object.freeze(['secret_leak', 'trojan_source_bidi', 'prompt_injection', 'reverse_shell',
   'curl_pipe_shell', 'workflow_injection', 'command_injection', 'dangerous_eval', 'sql_injection', 'ssrf',
@@ -8,6 +9,8 @@ export const RULE_IDS = Object.freeze(['secret_leak', 'trojan_source_bidi', 'pro
 export const SEVERITY_POINTS = Object.freeze({critical: 35, high: 25, medium: 10, low: 0, info: 0});
 export const SEVERITY_RANK = Object.freeze({critical: 0, high: 1, medium: 2, low: 3, info: 4});
 export const MAX_SCAN_LINE = 8192;
+// Longer lines are scanned in windows of MAX_SCAN_LINE code points that overlap by SCAN_OVERLAP.
+export const SCAN_OVERLAP = 512;
 
 // [rule, variant, severity, pattern, narrow, scope]: per rule the first matching variant wins; scope '' is any file.
 const TABLE = [
@@ -39,8 +42,8 @@ const TABLE = [
   ['curl_pipe_shell', 'download_to_shell', 'critical', /\b(?:curl|wget)\b[^|\n]{1,200}\|[ \t]*(?:sudo[ \t]+(?:-[A-Za-z]+[ \t]+)*)?(?:ba|z|da|k)?sh\b/i, '', ''],
   ['curl_pipe_shell', 'process_substitution', 'critical', /\b(?:ba|z|k)?sh[ \t]+<\([ \t]*(?:curl|wget)\b/i, '', ''],
   ['curl_pipe_shell', 'powershell_download_exec', 'critical', /\b(?:iwr|irm|curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b[^|\n]{1,200}\|[ \t]*(?:iex|Invoke-Expression)\b|\b(?:iex|Invoke-Expression)\b[^\n]{0,120}\.DownloadString[ \t]*\(/i, '', ''],
-  ['workflow_injection', 'untrusted_expression', 'critical', /\$\{\{[ \t]*(?:github\.event\.(?:pull_request|issue|comment|review|review_comment|discussion|discussion_comment|pages|commits|head_commit|workflow_run)\b[^}\n]{0,120}\b(?:title|body|message|label|ref|head_branch|name|email|page_name|description|homepage)|github\.head_ref)[ \t]*\}\}/, 'run_context', 'workflow'],
-  ['workflow_injection', 'pr_head_checkout', 'critical', /\bref[ \t]*:[ \t]*["']?\$\{\{[ \t]*(?:github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref|github\.event\.workflow_run\.head_(?:sha|branch))[ \t]*\}\}|refs\/pull\/\$\{\{[^}\n]{1,80}\}\}\/(?:head|merge)/, 'privileged_trigger', 'workflow'],
+  ['workflow_injection', 'untrusted_expression', 'critical', /\$\{\{/, 'untrusted_expression', 'workflow'],
+  ['workflow_injection', 'pr_head_checkout', 'critical', /\b(?:ref|repository)[ \t]*:[ \t]*["']?\$\{\{[^}\n]{0,80}?(?:github\.event\.pull_request\.head\.(?:sha|ref|repo\.full_name)|github\.head_ref|github\.event\.workflow_run\.head_(?:sha|branch|repository\.full_name))|refs\/pull\/\$\{\{[^}\n]{1,80}\}\}\/(?:head|merge)|\bgh[ \t]+pr[ \t]+checkout\b|\bgit[ \t]+fetch\b[^\n]{0,200}\bpull\//, 'privileged_trigger', 'workflow'],
   ['command_injection', 'template_command', 'high', /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync|system|popen|shell_exec|passthru)[ \t]*\([ \t]*`[^`\n]{0,200}\$\{/, '', ''],
   ['command_injection', 'concatenated_command', 'high', /\b(?:exec|execSync|spawn|spawnSync|system|popen|shell_exec|passthru)[ \t]*\([ \t]*["'][^"'\n]{0,200}["'][ \t]*\+[ \t]*[A-Za-z_$]/, '', ''],
   ['command_injection', 'js_shell_true', 'high', /\b(?:exec|execSync|spawn|spawnSync|execFile|execFileSync)[ \t]*\([^\n]{0,200}\bshell[ \t]*:[ \t]*true\b/, 'js_dynamic', ''],
@@ -66,6 +69,7 @@ const TABLE = [
   ['insecure_config', 'tls_verification_disabled', 'high', /\brejectUnauthorized["']?[ \t]*[:=][ \t]*false\b|NODE_TLS_REJECT_UNAUTHORIZED["'\]]{0,2}[ \t]*[=:][ \t]*["']?0\b|\b[Ii]nsecureSkipVerify["']?[ \t]*[:=][ \t]*true\b|\binsecure-skip-tls-verify[ \t]*:[ \t]*true\b|\bverify[ \t]*=[ \t]*False\b|\bssl\._create_unverified_context\b|\bcheck_hostname[ \t]*=[ \t]*False\b|\bssl\.CERT_NONE\b/, '', ''],
   ['insecure_config', 'cors_wildcard_credentials', 'high', /Access-Control-Allow-Origin[^*\n]{0,40}\*[^;\n]{0,80}Allow-Credentials|\bcredentials[ \t]*:[ \t]*true\b[^}\n]{0,80}\borigin[ \t]*:[ \t]*(?:["']\*["']|true\b)|\borigin[ \t]*:[ \t]*(?:["']\*["']|true\b)[^}\n]{0,80}\bcredentials[ \t]*:[ \t]*true\b|\ballow_origins[ \t]*=[ \t]*\[[ \t]*["']\*["'][ \t]*\][^)\n]{0,120}\ballow_credentials[ \t]*=[ \t]*True\b/i, '', ''],
   ['insecure_config', 'install_script', 'high', /"(?:preinstall|install|postinstall)"[ \t]*:[ \t]*"[^"\n]{1,200}"/, '', 'package'],
+  ['insecure_config', 'publish_script', 'high', /"(?:prepack|postpack|prepublish|prepublishOnly|publish|postpublish)"[ \t]*:[ \t]*"[^"\n]{1,200}"/, '', 'package'],
   ['insecure_config', 'prepare_script', 'medium', /"prepare"[ \t]*:[ \t]*"[^"\n]{1,200}"/, '', 'package'],
   ['insecure_config', 'unpinned_action', 'medium', /^[ \t]*(?:-[ \t]*)?uses:[ \t]*["']?[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+@(?![0-9a-f]{40}(?![0-9A-Za-z]))[^ \t\n"'#]+/, '', 'workflow'],
 ];
@@ -99,6 +103,8 @@ export const VARIANT_REMEDIATIONS = Object.freeze({
   pr_head_checkout: 'Never check out pull request code in a pull_request_target or workflow_run job that holds secrets or a write token.',
   unsafe_diff_path: 'Keep every path inside the repository: no absolute path, .. segment, .git folder or control character.',
   install_script: 'Remove the install-time script, or review exactly what it runs: npm runs it on every install.',
+  publish_script: 'Remove the pack or publish script, or review exactly what it runs: npm runs prepack on every install from git.',
+  binary_code: 'Commit code, scripts, workflows and manifests as text: git shows this one as binary, so nobody can read or scan it.',
   prepare_script: 'Review what the prepare script runs: npm runs it on local installs and installs from git.',
   unpinned_action: 'Pin every third-party action to a full 40-character commit SHA, with the version in a comment.',
   submodule: 'Explain the submodule pointer change in the pull request body: reviewers must check the commit it points to.',
@@ -117,8 +123,20 @@ const PY_DYNAMIC_RE = /(?:^|[^A-Za-z0-9_])f["']|["'][ \t]*%[ \t]*[A-Za-z_(]|\.fo
 const JS_DYNAMIC_RE = /\$\{|["'`][ \t]*\+[ \t]*[A-Za-z_$]|[A-Za-z_$)\]][ \t]*\+[ \t]*["'`]/;
 const SQL_DYNAMIC_RE = /\$\{|["'`][ \t]*\+[ \t]*[A-Za-z_$]|[A-Za-z_$)\]][ \t]*\+[ \t]*["'`]|["'][ \t]*%[ \t]*[A-Za-z_(]|\.format[ \t]*\(|(?:^|[^A-Za-z0-9_])f(?:"[^"\n]*|'[^'\n]*)\{[A-Za-z_]/;
 const DEV_TCP_SHELL_RE = /(?:>&|&>)[ \t]*\/dev\/(?:tcp|udp)\/|\b(?:ba|z|k|da)?sh\b[^\n|;&]{0,20}<&[ \t]*[0-9]|0<&[ \t]*[0-9]|\b(?:ba|z|k|da)?sh[ \t]+-i\b|\bdo[ \t]+\$[A-Za-z_]+[ \t]+[0-9]?>&/;
-const YAML_MAPPING_RE = /^[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*:[ \t]*["']?\$\{\{[^}\n]*\}\}["']?[ \t]*(?:#[^\n]*)?$/;
+// A `key: ${{ ... }}` line (one whole expression as the value), an `if:` line, and each expression on a line.
+const YAML_MAPPING_RE = /^[ \t]*(?:-[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*:[ \t]*["']?\$\{\{((?:[^}\n]|\}(?!\}))*)\}\}["']?[ \t]*(?:#[^\n]*)?$/;
 const YAML_IF_RE = /^[ \t]*(?:-[ \t]+)?if[ \t]*:/;
+const EXPRESSION_RE = /\$\{\{((?:[^}\n]|\}(?!\})){0,400})\}\}/g;
+const BRACKET_RE = /\[[ \t]*['"]([A-Za-z0-9_-]{1,60})['"][ \t]*\]/g;
+const UNTRUSTED_RE = /\bgithub\.event\.(?:pull_request|issue|comment|review|review_comment|discussion|discussion_comment|pages|commits|head_commit|workflow_run|release)\b[A-Za-z0-9_.*\[\]-]{0,120}?\.(?:title|display_title|body|message|label|ref|head_branch|name|email|page_name|description|homepage|tag_name)\b|\bgithub\.head_ref\b|\btoJSON[ \t]*\([ \t]*github\.event\b/;
+const ENV_REF_RE = /\benv\.([A-Za-z_][A-Za-z0-9_]*)/g;
+/** Whether one expression reads text a pull request's author controls, directly or through an env var set from it. */
+function untrustedExpression(expr, tainted) {
+  const e = expr.replace(BRACKET_RE, '.$1');
+  if (UNTRUSTED_RE.test(e)) return true;
+  if (tainted.size) for (const m of e.matchAll(ENV_REF_RE)) if (tainted.has(m[1])) return true;
+  return false;
+}
 
 const NARROW = {
   secret(line, ctx, v) {
@@ -143,10 +161,13 @@ const NARROW = {
   stream_iex: line => /GetStream/i.test(line) && /\b(?:iex|Invoke-Expression)\b/i.test(line),
   php_exec: line => /\b(?:exec|shell_exec|system|passthru|proc_open|popen)[ \t]*\(/i.test(line),
   perl_exec: line => /\bexec[ \t]*\(?[ \t]*["'][^"'\n]{0,30}\bsh\b/.test(line),
-  run_context(line) {
+  // In run: or script: text (an if: condition or another key's whole value is data), any expression with untrusted text.
+  untrusted_expression(line, ctx) {
     if (YAML_IF_RE.test(line)) return false;
     const m = YAML_MAPPING_RE.exec(line);
-    return !(m && m[1] !== 'run' && m[1] !== 'script');
+    if (m && m[1] !== 'run' && m[1] !== 'script') return false;
+    for (const e of line.matchAll(EXPRESSION_RE)) if (untrustedExpression(e[1], ctx.tainted)) return true;
+    return false;
   },
   privileged_trigger: (line, ctx) => (ctx.privileged ? true : 'medium'),
   js_dynamic: line => JS_DYNAMIC_RE.test(line),
@@ -196,15 +217,36 @@ function normalizeForInjection(text) {
 }
 
 const PRIVILEGED_RE = /\b(?:pull_request_target|workflow_run)\b/;
+// Files that run or decide what runs: code, scripts, workflows and actions, and dependency manifests.
+const SCRIPT_RE = /\.(?:sh|bash|zsh|ksh|ps1|psm1|bat|cmd)$/i;
+const MANIFEST_RE = /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|requirements[^/]*\.txt|pyproject\.toml|setup\.(?:py|cfg)|Pipfile(?:\.lock)?|Cargo\.toml|go\.mod|Gemfile|[^/]+\.gemspec|composer\.json|pom\.xml|build\.gradle(?:\.kts)?|Makefile|Dockerfile|\.npmrc)$/i;
+export const isExecutablePath = p => isCodeFile(p) || isWorkflowPath(p) || SCRIPT_RE.test(p) || MANIFEST_RE.test(p);
 
 function signal(source, rule, detail, severity, path, line, remediation) {
   return {source, rule, detail, severity, path: path === null ? null : displayText(path, 300), line, remediation};
 }
 const remediationFor = (rule, detail) => VARIANT_REMEDIATIONS[detail] ?? REMEDIATIONS[rule];
 
-function scanLine(text, lineNo, ctx, out) {
-  const hit = new Set();
-  if (hiddenUnicode(text)) {
+/** Code-point windows of a long line: [0, 8192), [7680, 15872), ... to its end (Python slices the same). */
+function lineWindows(text) {
+  const step = MAX_SCAN_LINE - SCAN_OVERLAP;
+  const at = [];  // the UTF-16 offset of every code point index that is a multiple of SCAN_OVERLAP
+  let cps = 0;
+  for (let i = 0; i < text.length; cps++) {
+    if (cps % SCAN_OVERLAP === 0) at.push(i);
+    const c = text.charCodeAt(i);
+    i += c >= 0xd800 && c <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00 ? 2 : 1;
+  }
+  const offset = cp => (cp / SCAN_OVERLAP < at.length ? at[cp / SCAN_OVERLAP] : text.length);
+  const out = [];
+  for (let start = 0; ; start += step) {
+    out.push(text.slice(offset(start), offset(start + MAX_SCAN_LINE)));
+    if (start + MAX_SCAN_LINE >= cps) return out;
+  }
+}
+
+function scanLine(text, lineNo, ctx, out, hit) {
+  if (!hit.has('prompt_injection') && hiddenUnicode(text)) {
     hit.add('prompt_injection');
     out.push(signal('security', 'prompt_injection', 'hidden_unicode', 'critical', ctx.path, lineNo, REMEDIATIONS.prompt_injection));
   }
@@ -227,29 +269,46 @@ function scanLine(text, lineNo, ctx, out) {
   }
 }
 
-/** The 14 rules over a parsed diff. Signals name the rule, variant, path and line, never the matched text. */
+/** The 14 rules over a parsed diff; signals name rule, variant, path and line, never the matched text. */
 export function scanDiff(parsed) {
   const out = [];
   for (const file of parsed.files) {
     const path = file.path;
+    const p = path ?? '';
+    const runs = isExecutablePath(p);
     if (file.newMode === '120000') out.push(signal('security', 'symlink_or_submodule', 'symlink', 'high', path, null, REMEDIATIONS.symlink_or_submodule));
     else if (file.newMode === '160000') out.push(signal('security', 'symlink_or_submodule', 'submodule', 'medium', path, null, VARIANT_REMEDIATIONS.submodule));
-    const unsafe = [file.oldPath, file.newPath].find(p => typeof p === 'string' && isUnsafePath(p));
+    const unsafe = [file.oldPath, file.newPath].find(q => typeof q === 'string' && isUnsafePath(q));
     if (unsafe !== undefined) out.push(signal('security', 'path_traversal', 'unsafe_diff_path', 'high', unsafe, null, VARIANT_REMEDIATIONS.unsafe_diff_path));
-    if (file.isBinary) out.push(signal('diff', 'binary_file', 'binary_file', 'low', path, null, REMEDIATIONS.binary_file));
-    const p = path ?? '';
+    if (file.isBinary) {
+      out.push(runs ? signal('diff', 'binary_file', 'binary_code', 'high', path, null, VARIANT_REMEDIATIONS.binary_code)
+        : signal('diff', 'binary_file', 'binary_file', 'low', path, null, REMEDIATIONS.binary_file));
+    }
     const ctx = {path, test: isTestPath(p), doc: isDocPath(p), workflow: isWorkflowPath(p), package: isPackageJsonPath(p),
-      python: isPythonPath(p), js: isJsPath(p), privileged: false};
-    if (ctx.workflow) ctx.privileged = file.added.some(a => PRIVILEGED_RE.test(a.text)) || file.context.some(c => PRIVILEGED_RE.test(c.text));
+      python: isPythonPath(p), js: isJsPath(p), privileged: false, tainted: new Set()};
+    if (ctx.workflow) {
+      const rows = [...file.context, ...file.added];
+      ctx.privileged = rows.some(r => PRIVILEGED_RE.test(r.text));
+      // env names set from untrusted text anywhere in the file: `${{ env.NAME }}` in run: then interpolates that text.
+      for (const r of rows) {
+        const m = YAML_MAPPING_RE.exec(r.text);
+        if (m && m[1] !== 'run' && m[1] !== 'script' && m[1] !== 'if' && untrustedExpression(m[2], ctx.tainted)) ctx.tainted.add(m[1]);
+      }
+    }
     let longNoted = false;
     for (const a of file.added) {
-      let text = a.text;
-      if (text.length > MAX_SCAN_LINE && codePointLength(text) > MAX_SCAN_LINE) {
-        text = sliceCodePoints(text, MAX_SCAN_LINE);
-        if (!longNoted) out.push(signal('diff', 'line_too_long', 'line_too_long', 'medium', path, a.line, REMEDIATIONS.line_too_long));
-        longNoted = true;
+      if (!(a.text.length > MAX_SCAN_LINE && codePointLength(a.text) > MAX_SCAN_LINE)) { scanLine(a.text, a.line, ctx, out, new Set()); continue; }
+      if (!longNoted) out.push(signal('diff', 'line_too_long', 'line_too_long', runs ? 'high' : 'medium', path, a.line, REMEDIATIONS.line_too_long));
+      longNoted = true;
+      // One signal per rule for the line: the most severe of its windows, where the rule first showed.
+      const found = [], at = new Map(), merged = [];
+      for (const w of lineWindows(a.text)) scanLine(w, a.line, ctx, found, new Set());
+      for (const s of found) {
+        const i = at.get(s.rule);
+        if (i === undefined) { at.set(s.rule, merged.length); merged.push(s); }
+        else if (SEVERITY_RANK[s.severity] < SEVERITY_RANK[merged[i].severity]) merged[i] = s;
       }
-      scanLine(text, a.line, ctx, out);
+      out.push(...merged);
     }
   }
   const kinds = new Set();

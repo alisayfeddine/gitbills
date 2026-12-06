@@ -157,14 +157,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual([c[1] for c in opener.calls], ['https://gitbills.com/api/v1/policy/octo/repo',
                                                         'https://api.github.com/repos/octo/repo/contents/AGENTS.md'])
 
+    def _git(self, *args, cwd=None):
+        subprocess.run(['git', *args], cwd=cwd or self.dir, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def _repo(self):
+        for args in (('init', '-q', '-b', 'main'), ('config', 'user.email', 'test@example.invalid'), ('config', 'user.name', 'Test'),
+                     ('config', 'commit.gpgsign', 'false'), ('config', 'core.autocrlf', 'false')):
+            self._git(*args)
+
     @unittest.skipUnless(shutil.which('git'), 'git is not installed')
     def test_git_preflight_and_hardened_git(self):
-        def git(*args):
-            subprocess.run(['git', *args], cwd=self.dir, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        git('init', '-q', '-b', 'main')
-        git('config', 'user.email', 'test@example.invalid')
-        git('config', 'user.name', 'Test')
-        git('config', 'commit.gpgsign', 'false')
+        git = self._git
+        self._repo()
         write(self.path('README.md'), '# Demo\n')
         git('add', '.')
         git('commit', '-q', '-m', 'init')
@@ -178,10 +182,18 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(out)['verdict'], 'blocked_security')
         with open(self.path('README.md'), 'a', encoding='utf-8', newline='\n') as f:
             f.write('More.\n')
+        code, _, err = run(['preflight', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 2)
+        self.assertIn('could not tell the pull request base', err)
+        git('update-ref', 'refs/remotes/origin/main', 'main')
         code, out, _ = run(['preflight', '--no-policy'], cwd=self.dir)
-        self.assertIn('Diff: HEAD...working tree', out)
-        self.assertIn('1 file(s), +1 -0', out)
-        for bad in ('-x', 'main..feature', 'nope-no-such-ref'):
+        self.assertIn('Diff: origin/main merge base...working tree', out)
+        self.assertIn('2 file(s), +3 -0', out)
+        git('update-ref', 'refs/remotes/upstream/main', 'feature')
+        code, _, err = run(['preflight', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 2)
+        self.assertIn('upstream/main already holds HEAD', err)
+        for bad in ('-x', 'main..feature', 'nope-no-such-ref', 'feature', 'main' + chr(10)):
             self.assertEqual(run(['preflight', '--base', bad], cwd=self.dir)[0], 2, bad)
         planted = self.path('tools')
         os.mkdir(planted)
@@ -192,6 +204,68 @@ class CliTests(unittest.TestCase):
         self.assertTrue(real)
         found = find_executable('git', {'PATH': os.pathsep.join([planted, '.', os.path.dirname(real)])}, (self.dir,))
         self.assertEqual(os.path.normcase(found), os.path.normcase(real))
+
+    @unittest.skipUnless(shutil.which('git'), 'git is not installed')
+    def test_policy_from_the_base_commit(self):
+        git = self._git
+        self._repo()
+        write(self.path('AGENTS.md'), '# Agents\n\n## Pull requests from agents\n- Tests: required for code changes\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'init')
+        git('branch', 'base-ref')
+        write(self.path('AGENTS.md'), '# Agents\n')
+        os.mkdir(self.path('src'))
+        write(self.path('src', 'f.py'), 'def f(a):\n    return a * 2\n')
+        git('add', '.')
+        git('commit', '-q', '-m', 'feat: f')
+        code, out, err = run(['preflight', '--base', 'base-ref', '--json'], cwd=self.dir)
+        self.assertEqual(code, 1, err)
+        report = json.loads(out)
+        self.assertEqual(report['policy']['source'], 'base-ref:AGENTS.md')
+        self.assertEqual(report['policy']['violations'], ['tests_required', 'policy_file_modified'])
+
+    @unittest.skipUnless(shutil.which('git'), 'git is not installed')
+    def test_no_code_runs_through_submodule_recursion(self):
+        git = self._git
+        self._repo()
+        marker = self.path('MARKER.txt').replace(os.sep, '/')
+        sub = self.path('sub')
+        git('init', '-q', '-b', 'main', 'sub')
+        for args in (('config', 'user.email', 'a@b.c'), ('config', 'user.name', 'p')):
+            git(*args, cwd=sub)
+        write(os.path.join(sub, 'f.txt'), 'one\n')
+        git('add', '.', cwd=sub)
+        git('commit', '-q', '-m', 'one', cwd=sub)
+        write(self.path('.gitmodules'), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n')
+        git('add', '.gitmodules', 'sub')
+        git('commit', '-q', '-m', 'base')
+        git('branch', 'base-ref')
+        write(os.path.join(sub, 'f.txt'), 'two\n')
+        git('commit', '-q', '-am', 'two', cwd=sub)
+        git('add', 'sub')
+        git('commit', '-q', '-m', 'chore: bump sub')
+        git('config', 'diff.submodule', 'diff')
+        git('config', 'diff.external', "echo ran > '%s' ; true" % marker, cwd=sub)
+        code, out, err = run(['preflight', '--base', 'base-ref', '--json', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(os.path.exists(marker), "the submodule's diff.external ran")
+        self.assertTrue(any(s['detail'] == 'submodule' for s in json.loads(out)['signals']))
+
+    def test_gitdir_is_never_followed_off_this_machine(self):
+        from gitbills.local import detect_github_repo
+        os.mkdir(self.path('real'))
+        write(self.path('real', 'config'), '[remote "origin"]\n\turl = https://github.com/octo/repo.git\n')
+        write(self.path('.git'), 'gitdir: real\n')
+        self.assertEqual(detect_github_repo(self.dir), 'octo/repo')
+        bs = chr(92)
+        for target in ('//attacker.invalid/share/repo', bs * 2 + 'attacker.invalid' + bs + 'share', bs * 2 + '?' + bs + 'UNC' + bs + 'x'):
+            write(self.path('.git'), 'gitdir: %s\n' % target)
+            self.assertIsNone(detect_github_repo(self.dir), target)
+        write(self.path('.git'), 'gitdir: real\n')
+        write(self.path('d.diff'), file_diff('README.md', ['Hello.']))
+        code, out, _ = run(['preflight', '--diff', 'd.diff', '--markdown', '--no-policy'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertNotIn('gitbills.com/octo/repo', out, '--diff mode reads no git metadata')
 
     def test_vouch_print_and_post(self):
         self.assertEqual(run(['vouch', 'octo/repo#3', SHA])[1], '/gitbills vouch ' + SHA)
@@ -236,7 +310,13 @@ class CliTests(unittest.TestCase):
                 return FakeResponse(200, {'verdict': 'awaiting_maintainer_vouch', 'state': 'open', 'head_sha': SHA,
                                           'security': {'risk_grade': 'A', 'signal_count': 0}, 'layer1': {'score': 0}})
             if url == 'https://gitbills.com/contributors/octo-cat?format=json':
-                return FakeResponse(200, {'merge_receipts': 3, 'scout': {'cosigned': 30, 'merged': 24, 'faulted': 6}})
+                return FakeResponse(200, {'protocol': 'gitbills-standing/1', 'login': 'octo-cat', 'known': True, 'vouch_line_capacity': 4,
+                                          'open_avals_count': 1, 'available_avals': 3,
+                                          'circuit_breaker': {'tripped': False, 'adverse_rate': 0.2},
+                                          'stats': {'merged_prs': 2, 'distinct_repos': 1, 'scouted_merged_prs': 4, 'scouted_rejected_prs': 1,
+                                                    'scouted_closed_good_faith': 1, 'scouted_expired': 0, 'adverse_rate': 0.2},
+                                          'merge_receipts': [{'repo': 'a/b', 'pr_number': 1}, {'repo': 'bad repo', 'pr_number': 2}],
+                                          'scout_avals': [{'repo': 'c/d', 'pr_number': 7, 'status': 'merged'}]})
             return FakeResponse(404, {})
         opener = FakeOpener(route)
         code, out, err = run(['triage', 'octo/repo'], opener=opener)
@@ -248,9 +328,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('/gitbills vouch ' + SHA, out)
         self.assertIn('[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)', out)
+        self.assertIn('https://github.com/octo/repo/pull/12/commits/' + SHA, out)
         code, out, _ = run(['standing', 'octo-cat'], opener=opener)
         self.assertEqual(code, 0)
-        self.assertIn('Circuit breaker: healthy (20% faults; trips above 22% once 25 outcomes are judged)', out)
+        self.assertIn('Verified merge receipts: 2 (recent: a/b#1)', out)
+        self.assertIn('Scout avals: 4 merged, 1 rejected as slop (recent: c/d#7 merged); vouch line 4', out)
+        self.assertIn('Circuit breaker: clear (20% of 5 judged avals rejected as slop; trips above 22% once 3 are judged)', out)
+        descriptor = FakeOpener(lambda req: FakeResponse(404, {}) if req.get_method() == 'POST'
+                                else FakeResponse(200, {'protocol': 'gitbills-triage/1', 'buckets': [{'id': 'ready_for_review'}]}))
+        code, out, err = run(['triage', 'octo/repo'], opener=descriptor)
+        self.assertEqual(code, 1)
+        self.assertIn('has no triage of octo/repo yet', err)
         self.assertEqual(run(['receipt', 'octo/repo#13'], opener=opener)[0], 1)
         page = FakeOpener(lambda req: FakeResponse(200, {'protocol': 'gitbills-triage/1', 'canonical_url': 'x'}))
         code, _, err = run(['standing', 'octo-cat'], opener=page)

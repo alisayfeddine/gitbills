@@ -9,10 +9,13 @@ Notes for coding agents working on gitbills.
 - Every file stays plain ASCII: write invisible, bidi and non-Latin characters as escapes.
 - Tests: `node --test test/` and `python -B -m unittest discover -s python/tests`.
 
+- The release pins (`src/version.js`, `python/gitbills/version.py`, the hook's `PIN`, `install.sh`'s default) name one
+  version; a release bumps them together with `package.json` and `pyproject.toml`.
+
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.1.0 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 40
 - Max lines changed: 1500
 - Tests: required for code changes
 - Dependencies: none (standard library only)
-- Protected paths: LICENSE, .github/workflows/release.yml
+- Protected paths: LICENSE, .github/, action.yml, action/, bin/, package.json, pyproject.toml, devcontainer-features/, integrations/, scripts/

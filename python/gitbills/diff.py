@@ -221,12 +221,12 @@ def parse_diff(text) -> dict:
 
 
 _TEST_PATH_RE = re.compile(r'(?:^|/)(?:tests?|__tests__|specs?|e2e|fixtures?|testdata)/|'
-                           r'(?:\.test\.|\.spec\.|_test\.|(?:^|/)test_)[^/]*$', re.I | _A)
+                           r'(?:\.test\.|\.spec\.|_test\.|(?:^|/)test_)[^/]*\Z', re.I | _A)
 _DOC_PATH_RE = re.compile(r'\.(?:md|mdx|markdown|rst|txt|adoc)$|(?:^|/)docs?/', re.I | _A)
-_WORKFLOW_PATH_RE = re.compile(r'(?:^|/)\.github/workflows/[^/]+\.ya?ml$|(?:^|/)action\.ya?ml$', re.I | _A)
-_PACKAGE_RE = re.compile(r'(?:^|/)package\.json$', _A)
-_PY_RE = re.compile(r'\.py$', re.I | _A)
-_JS_RE = re.compile(r'\.[cm]?[jt]sx?$', re.I | _A)
+_WORKFLOW_PATH_RE = re.compile(r'(?:^|/)\.github/workflows/[^/]+\.ya?ml\Z|(?:^|/)action\.ya?ml\Z', re.I | _A)
+_PACKAGE_RE = re.compile(r'(?:^|/)package\.json\Z', _A)
+_PY_RE = re.compile(r'\.py\Z', re.I | _A)
+_JS_RE = re.compile(r'\.[cm]?[jt]sx?\Z', re.I | _A)
 
 
 def is_test_path(p) -> bool:
@@ -255,7 +255,7 @@ def is_js_path(p) -> bool:
 
 _DRIVE_RE = re.compile(r'^[A-Za-z]:', _A)
 _CTRL_RE = re.compile(r'[\x00-\x1f\x7f]', _A)
-_DOTGIT_RE = re.compile(r'^\.git[. ]*$', re.I | _A)
+_DOTGIT_RE = re.compile(r'^\.git[. ]*\Z', re.I | _A)
 _GIT8_RE = re.compile(r'^git~1(?:\.|$)', re.I | _A)
 
 

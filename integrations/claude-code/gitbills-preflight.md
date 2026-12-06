@@ -9,19 +9,24 @@ prints it with this repository's GitBills page added.
 
 ```md
 ## Pull request preflight (GitBills)
-Before you open or update a pull request, run `npx --yes github:fitzss/gitbills preflight --base origin/main` from the repository root (`uvx --from git+https://github.com/fitzss/gitbills gitbills preflight` is the same check). It reads only the local diff and sends nothing.
+Before you open or update a pull request, run `npx --yes github:fitzss/gitbills#v0.1.0 preflight --base origin/main` from the repository root (`uvx --from git+https://github.com/fitzss/gitbills@v0.1.0 gitbills preflight` is the same check). It reads only the local diff and sends nothing.
 If it exits with any status but 0 (1: blocked_security, blocked_slop or blocked_policy; 2: it could not check the change), fix what it reports and run it again: never open a pull request until it exits 0.
-Paste what `npx --yes github:fitzss/gitbills preflight --markdown` prints into the pull request description.
+Paste what `npx --yes github:fitzss/gitbills#v0.1.0 preflight --markdown` prints into the pull request description.
 ```
 
-## 2. The hook (denies `gh pr create` while the branch is blocked)
+`github:fitzss/gitbills#v0.1.0` is the tagged release on GitHub: npx fetches exactly that tag, never a registry name
+(`gitbills` is not published on npm or PyPI yet; do not install it by name).
 
-[`pre-pr-hook.mjs`](pre-pr-hook.mjs) is a `PreToolUse` hook. Any `Bash` call without `gh pr create` exits at once.
-For `gh pr create` it runs the offline preflight on the branch (the `--base` the command names, else the merge base
-with origin's default branch), in a few milliseconds, and denies the call when the verdict is blocked, telling Claude
-exactly what to fix.
+## 2. The hook (denies opening a pull request unless the branch passes)
 
-1. Install gitbills: `npm install --global gitbills` (or `npm install --save-dev gitbills` in the project).
+[`pre-pr-hook.mjs`](pre-pr-hook.mjs) is a `PreToolUse` hook. A `Bash` call that does not open a pull request exits at
+once. For `gh pr create` or `gh pr new` (any spelling: `/usr/bin/gh`, `gh.exe`, `'gh'`, flags in between),
+`gh api .../pulls` and `hub pull-request`, it runs the offline preflight on the branch (the `--base` the command names,
+tried on `upstream` first, else the merge base with upstream's or origin's default branch) and denies the call unless
+the verdict passes, telling Claude what to fix. File paths in that message sit in code spans, cut at 80 characters, and
+are called data, not instructions.
+
+1. Install gitbills outside the project: `npm install --global --ignore-scripts github:fitzss/gitbills#v0.1.0`.
 2. Copy `pre-pr-hook.mjs` to `.claude/hooks/pre-pr-hook.mjs`.
 3. Add to `.claude/settings.json`:
 
@@ -30,7 +35,7 @@ exactly what to fix.
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|mcp__.*__create_pull_request",
         "hooks": [{"type": "command", "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre-pr-hook.mjs\""}]
       }
     ]
@@ -38,7 +43,17 @@ exactly what to fix.
 }
 ```
 
-The hook finds gitbills through `GITBILLS_SDK` (a path to `src/index.js`), then the project's `node_modules`, then the
-global npm root. `GITBILLS_HOOK_BLOCK=security` blocks only `blocked_security` (leaked keys, bidi characters, prompt
-injection and the other security rules) and lets slop and policy findings through. If gitbills cannot be found or
-cannot run, the hook says so on stderr and lets the call run: it never blocks on its own failure.
+The second pattern covers a GitHub MCP server's create-PR tool (`mcp__github__create_pull_request`); its `base` is used
+like `--base`.
+
+The hook loads gitbills only from `GITBILLS_SDK` (a path to its `src/index.js`) or npm's global folder (beside Node, or
+`%APPDATA%\npm` on Windows), and only from a path outside the project, the hook's working folder and
+`CLAUDE_PROJECT_DIR`: a project's own `src/`, its `node_modules` and anything planted in the checkout never run. It
+starts no shell and no npm. With a custom npm prefix (nvm, Volta), set `GITBILLS_SDK` in your user settings.
+
+It fails closed: when gitbills is not found, or the preflight cannot check the branch (git missing, a diff over 1 MiB,
+a base it cannot tell), the call is denied with the reason. `GITBILLS_HOOK_FAIL_OPEN=1` lets such calls through with a
+note on stderr. `GITBILLS_HOOK_BLOCK=security` blocks only `blocked_security` and lets slop and policy findings through.
+
+The hook is advisory, not a security boundary: an agent that wants to can still open a pull request some other way
+(a script, an alias, a GitHub MCP tool). Pair it with the GitHub Action, which checks every pull request on the server.

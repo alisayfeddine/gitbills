@@ -292,6 +292,7 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
     if (minus.length && !plus.length && !droppedTests) add('test_assertion_deletion');
     else if (plus.length && plus.every(ln => TAUTOLOGY_RE.test(ln))) add('tautology_only_test_assertions');
   }
+  // Top-level folders and files this diff shows already exist; every path is folded once (linear in the diff).
   const known = new Set(KNOWN_ROOTS);
   for (const f of files) {
     if (!f.isNew && f.oldPath) {
@@ -299,7 +300,11 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
       if (slash > 0) known.add(l.slice(0, slash + 1));
     }
   }
-  const newOutside = files.some(f => f.isNew && f.newPath && ![...known].some(r => (r.endsWith('/') ? low(f.newPath).startsWith(r) : low(f.newPath) === r)));
+  const newOutside = files.some(f => {
+    if (!f.isNew || !f.newPath) return false;
+    const l = low(f.newPath), slash = l.indexOf('/');
+    return !known.has(l) && !(slash > 0 && known.has(l.slice(0, slash + 1)));
+  });
   if (newOutside && (FAKE_CVSS_RE.test(meta) || BOILERPLATE_RE.test(meta))) add('hallucinated_codebase_claim');
   if (BOILERPLATE_RE.test(meta)) add('generic_llm_pr_boilerplate');
 
