@@ -1,5 +1,5 @@
-// Executable AGENTS.md policy: the `## Pull requests from agents` section, read as `- Key: value` bullets that people
-// and the preflight both understand. python/gitbills/policy.py reads the same rules the same way.
+// Executable AGENTS.md policy: the `key: value` lines of its `## Pull requests from agents` section (docs/agents-md.md).
+// python/gitbills/policy.py reads the same rules the same way.
 import {isCodeFile, isTestFile} from './slop.js';
 import {displayText} from './text.js';
 import {NPX_COMMAND} from './version.js';
@@ -20,38 +20,65 @@ export const POLICY_BLOCK = [
 
 const HEADING_RE = /^(#{2,3})[ \t]+pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents[ \t]*:?[ \t]*#*[ \t]*$/i;
 const BULLET_RE = /^[ \t]*[-*+][ \t]+([^\n]+)$/;
+// A plain `key: value` line (4 spaces in is code).
+const DIRECTIVE_RE = /^ {0,3}[A-Za-z*`_][A-Za-z0-9_ `*'-]{0,60}:/;
 const KEYS = {
   preflight: 'preflight',
   'max-files-changed': 'max_files_changed', 'max-changed-files': 'max_files_changed', 'max-files': 'max_files_changed',
   'max-lines-changed': 'max_lines_changed', 'max-changed-lines': 'max_lines_changed', 'max-lines': 'max_lines_changed',
   'max-diff-lines': 'max_lines_changed',
-  tests: 'tests', 'tests-required': 'tests',
+  tests: 'tests', 'tests-required': 'tests', 'require-tests': 'tests', 'require-tests-for-code': 'tests',
   'protected-paths': 'protected_paths', 'forbidden-paths': 'protected_paths', 'do-not-touch': 'protected_paths',
-  'issue-link': 'issue_link', 'linked-issue': 'issue_link',
-  'ai-disclosure': 'ai_disclosure', 'disclose-ai': 'ai_disclosure', disclosure: 'ai_disclosure',
+  'issue-link': 'issue_link', 'linked-issue': 'issue_link', 'require-linked-issue': 'issue_link',
+  'ai-disclosure': 'ai_disclosure', 'disclose-ai': 'ai_disclosure', disclosure: 'ai_disclosure', 'require-disclosure': 'ai_disclosure',
   dependencies: 'dependencies', 'new-dependencies': 'dependencies', 'runtime-dependencies': 'dependencies',
   vouch: 'vouch', 'first-time-contributors': 'vouch',
+  agents: 'agents', 'agent-prs': 'agents', 'ai-prs': 'agents',
+  'max-open-prs-per-author': 'max_open_prs_per_author', 'max-open-prs': 'max_open_prs_per_author',
+  'commercial-vendor-prs': 'commercial_vendor_prs', 'vendor-prs': 'commercial_vendor_prs', 'scout-vouches': 'scout_vouches',
 };
 export const POLICY_RULE_KEYS = Object.freeze(['preflight', 'max_files_changed', 'max_lines_changed', 'tests',
-  'protected_paths', 'issue_link', 'ai_disclosure', 'dependencies', 'vouch']);
-// Keys lose Markdown emphasis; values lose backticks and the closing ** of a bold key (`**Tests:** required`), but
-// keep * and _ (globs and paths need them).
-const keyOf = s => s.replace(/[`*_]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-const plain = s => s.replace(/`/g, '').replace(/^[ \t]*(?:\*\*|__)(?=[ \t])/, '').replace(/^[ \t]+|[ \t]+$/g, '');
+  'protected_paths', 'issue_link', 'ai_disclosure', 'dependencies', 'vouch', 'agents', 'max_open_prs_per_author',
+  'commercial_vendor_prs', 'scout_vouches']);
+// value: other words for it.
+const choices = spec => Object.fromEntries(Object.entries(spec).flatMap(([v, w]) => [v, ...w.split(' ')].map(x => [x, v])));
+const CHOICES = {
+  agents: choices({allowed: 'open allow welcome yes true', allowed_with_preflight: 'preflight with_preflight require_preflight',
+    vouched_only: 'vouched require_vouch vouch_required', maintainers_only: 'none closed no false disallow forbidden'}),
+  commercial_vendor_prs: choices({allow: 'allowed', require_vouch: 'vouch_required', require_bond: 'bond_required', reject: 'rejected'}),
+  scout_vouches: choices({allow: 'allowed', maintainers_only: 'disabled'}),
+};
+const UNLIMITED_RE = /^(?:null|none|unlimited|~)$/i;
+// Linear: a plain /[ \t]+$/ is quadratic on a long run of spaces.
+const trimWs = s => s.replace(/^[ \t]+|(?<![ \t])[ \t]+$/g, '');
+// Keys lose Markdown emphasis and read _ as -; values lose backticks and the closing ** of a bold key
+// (`**Tests:** required`), but keep * and _ (globs and paths need them).
+const keyOf = s => s.replace(/[`*]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+const plain = s => trimWs(s.replace(/`/g, '').replace(/^[ \t]*(?:\*\*|__)(?=[ \t])/, ''));
 const REQUIRED_RE = /\b(?:required|require|must|yes|always|on|true)\b/i;
 const NEGATIVE_RE = /^(?:optional|not[ \t]+required|no|never|off|false)\b/i;
 const PATH_PATTERN_RE = /^[A-Za-z0-9_.*\/ -]{1,200}$/;
 
-/** The `## Pull requests from agents` section of an AGENTS.md text: every rule (null when unset) and unread bullets. */
+// A choice as written (lowercase, before any (note) or # comment), else null.
+function choiceOf(table, value) {
+  let v = value.length > 200 ? '' : value.toLowerCase().replace(/[`*"']/g, '');
+  const cut = v.search(/[ \t]#|\(/);
+  v = trimWs(cut < 0 ? v : v.slice(0, cut)).replace(/\.$/, '').replace(/[ \t-]+/g, '_').replace(/^_+|_+$/g, '');
+  return Object.hasOwn(table, v) ? table[v] : null;
+}
+
+/** The `## Pull requests from agents` section of an AGENTS.md text: every rule (null when unset) and unread lines. */
 export function parsePolicy(text) {
   const rules = Object.fromEntries(POLICY_RULE_KEYS.map(k => [k, k === 'protected_paths' ? [] : null]));
   const result = {protocol: POLICY_PROTOCOL, found: false, heading_line: null, rules, unrecognized: []};
   const lines = String(text ?? '').split('\n').map(l => (l.endsWith('\r') ? l.slice(0, -1) : l));
-  let level = 0, inFence = false;
+  let level = 0, inFence = false, inComment = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (inComment) { inComment = !line.includes('-->'); continue; }
     if (/^[ \t]*(?:```|~~~)/.test(line)) { inFence = !inFence; continue; }
     if (inFence) continue;
+    if (/^ {0,3}<!--/.test(line)) { inComment = !line.includes('-->', line.indexOf('<!--') + 4); continue; }  // commented out
     if (!result.found) {
       const h = HEADING_RE.exec(line);
       if (h) { result.found = true; result.heading_line = i + 1; level = h[1].length; }
@@ -60,9 +87,10 @@ export function parsePolicy(text) {
     const next = /^(#{1,6})[ \t]/.exec(line);
     if (next && next[1].length <= level) break;
     const bullet = BULLET_RE.exec(line);
-    if (!bullet) continue;
-    const item = bullet[1];
+    const item = bullet ? bullet[1] : DIRECTIVE_RE.test(line) ? line.replace(/^ +/, '') : null;
+    if (item === null) continue;
     const colon = item.indexOf(':');
+    if (!bullet && item.startsWith('//', colon + 1)) continue;  // a link (https://...), not a rule
     const k = colon > 0 ? keyOf(item.slice(0, colon)) : '';
     const key = Object.hasOwn(KEYS, k) ? KEYS[k] : undefined;
     const value = colon > 0 ? plain(item.slice(colon + 1)) : '';
@@ -70,19 +98,28 @@ export function parsePolicy(text) {
       if (result.unrecognized.length < 20) result.unrecognized.push(displayText(item, 160));
     }
   }
+  // What agents implies, unless the section says otherwise.
+  if (rules.agents === 'allowed_with_preflight' && rules.preflight === null) rules.preflight = true;
+  if (rules.agents === 'vouched_only' && rules.vouch === null) rules.vouch = 'required';
   return result;
 }
 
 function readRule(rules, key, value) {
   if (key === 'preflight') { rules.preflight = !NEGATIVE_RE.test(value); return true; }
-  if (key === 'max_files_changed' || key === 'max_lines_changed') {
+  if (key.startsWith('max_')) {
     const n = /(?:^|[^0-9])([0-9]{1,9})(?![0-9])/.exec(value);
+    if (!n && UNLIMITED_RE.test(value)) { rules[key] = null; return true; }
     if (!n || Number(n[1]) < 1) return false;
     rules[key] = Number(n[1]);
     return true;
   }
+  if (Object.hasOwn(CHOICES, key)) {
+    const c = choiceOf(CHOICES[key], value);
+    if (c !== null) rules[key] = c;
+    return c !== null;
+  }
   if (key === 'protected_paths') {
-    const items = value.split(',').map(p => p.replace(/^[ \t]+|[ \t]+$/g, '').replace(/^\.\//, '').replace(/^\/+/, ''))
+    const items = value.split(',').map(p => trimWs(p).replace(/^\.\//, '').replace(/^\/+/, ''))
       .filter(p => p && PATH_PATTERN_RE.test(p) && !p.split('/').includes('..'));
     for (const p of items) if (!rules.protected_paths.includes(p) && rules.protected_paths.length < 50) rules.protected_paths.push(p);
     return items.length > 0;
@@ -223,6 +260,7 @@ const ISSUE_LINK_RE = /(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https:\/\/github\.com\/[A-Z
 const DISCLOSURE_RE = /\b(?:ai|llm|agent|agents|copilot|claude|codex|cursor|gpt|gemini|generated|assisted|co-authored-by)\b/i;
 
 export const POLICY_REMEDIATIONS = Object.freeze({
+  agents_maintainers_only: 'AGENTS.md takes agent pull requests only from maintainers: ask one to make this change, or to vouch for its commit.',
   max_files_changed_exceeded: 'Split the change into smaller pull requests: AGENTS.md caps the files one may change.',
   max_lines_changed_exceeded: 'Split the change into smaller pull requests: AGENTS.md caps the lines one may change.',
   tests_required: 'Add or update tests for the code you changed: AGENTS.md requires tests for code changes.',
@@ -241,6 +279,8 @@ export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath
   const v = (rule, detail, path = null, severity = 'high') => out.push({rule, detail, severity, path});
   const changed = parsed.paths.length;
   const lines = parsed.linesAdded + parsed.linesRemoved;
+  // Offline nobody knows who opens it; the Action exempts maintainers.
+  if (rules.agents === 'maintainers_only') v('agents_maintainers_only', 'AGENTS.md restricts agent pull requests to repository maintainers');
   if (rules.max_files_changed !== null && changed > rules.max_files_changed) {
     v('max_files_changed_exceeded', `${changed} files changed, at most ${rules.max_files_changed} allowed`);
   }

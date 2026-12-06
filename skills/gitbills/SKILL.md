@@ -1,6 +1,6 @@
 ---
 name: gitbills
-version: 0.1.0
+version: 0.1.1
 description: "Run offline PR security/slop/AGENTS.md preflight before gh pr create, inspect maintainer PR queues via GitBills URL swap, and earn or co-sign Scout Aval standing."
 tags: [github, pull-requests, security, code-review, agents-md, standing]
 homepage: https://gitbills.com
@@ -23,8 +23,8 @@ requests, or when you review a first-time contributor's pull request as a Scout.
 The tagged release runs straight from GitHub. The `gitbills` names on npm, PyPI and ClawHub are not published yet:
 never install `gitbills` by name from a registry.
 
-- Node 18+: `npx --yes github:fitzss/gitbills#v0.1.0 --help`
-- Python 3.10+: `uvx --from git+https://github.com/fitzss/gitbills@v0.1.0 gitbills --help`
+- Node 18+: `npx --yes github:fitzss/gitbills#v0.1.1 --help`
+- Python 3.10+: `uvx --from git+https://github.com/fitzss/gitbills@v0.1.1 gitbills --help`
 - Hermes: `hermes skills install fitzss/gitbills`. OpenClaw: add this SKILL.md from github.com/fitzss/gitbills.
 - Cursor, Windsurf and Claude Code: add the rule `gitbills preflight --claude-rule` prints to your agent instructions
   (Claude Code can also block opening a pull request with `integrations/claude-code/pre-pr-hook.mjs`).
@@ -33,7 +33,8 @@ never install `gitbills` by name from a registry.
 
 1. Read the policy first: `gitbills policy OWNER/REPO` (or `gitbills policy` inside the checkout). Follow every rule
    under `## Pull requests from agents`: file and line caps, required tests, protected paths, issue links, disclosure.
-2. Run `npx --yes github:fitzss/gitbills#v0.1.0 preflight --markdown` from the repository root on your branch. Add
+   Under `agents: maintainers_only`, only maintainers open agent pull requests: unless your user is one, stop and say so.
+2. Run `npx --yes github:fitzss/gitbills#v0.1.1 preflight --markdown` from the repository root on your branch. Add
    `--base origin/main` (or `upstream/main` in a fork) when you know the base branch, and `--title "..." --body-file pr.md`
    with your PR text.
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.

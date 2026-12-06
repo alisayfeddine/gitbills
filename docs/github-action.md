@@ -18,7 +18,7 @@ jobs:
     if: github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, ' vouch '))
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@<40-hex commit of v0.1.0>   # v0.1.0
+      - uses: fitzss/gitbills@<40-hex commit of v0.1.1>   # v0.1.1
 ```
 
 ## Why `pull_request_target`, and how to keep it safe
@@ -70,8 +70,10 @@ jobs:
 
 A vouch counts only for the commit it names: a new push needs a new vouch. Nobody can vouch for their own pull request,
 and a member or collaborator without write access cannot vouch at all. The older command name gitbills.com receipts
-print is accepted as well as `/gitbills vouch`. `require-vouch: true` (or `- Vouch: required` in `AGENTS.md`) holds
-`newcomer` and `bot` pull requests as `blocked_policy`. `VOUCHED.td` is keyed by login: after a rename, update it.
+print is accepted as well as `/gitbills vouch`. `require-vouch: true` (or `- Vouch: required`, or
+`agents: vouched_only` / gitbills.com's `agents: vouch_required`, in `AGENTS.md`) holds `newcomer` and `bot` pull
+requests as `blocked_policy`. `agents: maintainers_only` blocks every pull request except a `maintainer`'s, a `vouched`
+login's and a `vouched_commit` ([agents-md.md](agents-md.md)). `VOUCHED.td` is keyed by login: after a rename, update it.
 
 ## Inputs and outputs
 

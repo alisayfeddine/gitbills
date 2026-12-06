@@ -3,8 +3,8 @@
 - **Offline by default.** `preflight`, local `policy`, `policy --init` and `vouch` without `--post` make no network
   request. `triage`, `receipt`, `standing` and `policy OWNER/REPO` read gitbills.com and the GitHub API only.
 - **Installed from a pinned tag.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md rule,
-  the receipt, the hook, the devcontainer feature) runs `github:fitzss/gitbills#v0.1.0` or
-  `git+https://github.com/fitzss/gitbills@v0.1.0`, never an unpinned registry name. Releases are built and tested in a
+  the receipt, the hook, the devcontainer feature) runs `github:fitzss/gitbills#v0.1.1` or
+  `git+https://github.com/fitzss/gitbills@v0.1.1`, never an unpinned registry name. Releases are built and tested in a
   job without an OIDC token, from hash-pinned build tools, and published as those exact files with `--ignore-scripts`.
 - **No code from the checkout runs.** git is taken from an absolute `PATH` entry outside the checkout (never a planted
   `./git` or `node_modules/.bin/git`, which npx puts first) and run in the checkout's top folder without a shell, with

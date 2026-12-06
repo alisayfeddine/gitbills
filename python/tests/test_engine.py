@@ -1,15 +1,25 @@
+import json
 import time
 import unittest
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
 from gitbills import (POLICY_BLOCK, RULE_IDS, RULES, append_policy_block, clean_login, clean_repo, clean_sha,
-                      evaluate_preflight, is_unsafe_path, lookup_vouched_td, looks_fake_secret, matches_protected,
-                      parse_diff, parse_policy, parse_pr_ref, parse_vouch_comment, parse_vouched_td, scan_diff,
-                      vouch_command)
+                      evaluate_policy, evaluate_preflight, format_policy_terminal, is_unsafe_path, lookup_vouched_td,
+                      looks_fake_secret, matches_protected, parse_diff, parse_policy, parse_pr_ref, parse_vouch_comment,
+                      parse_vouched_td, scan_diff, vouch_command)
 from gitbills.diff import unquote_path
+from gitbills.policy import POLICY_REMEDIATIONS, POLICY_RULE_KEYS
 from gitbills.text import GitBillsError, display_text, js_len, js_slice
 
 SHA = '0123456789abcdef0123456789abcdef01234567'
+POLICY_CASES = json.loads((vectors.ROOT / 'test' / 'vectors' / 'policy.json').read_text(encoding='utf-8'))['cases']
+SITE_BLOCK = '\n'.join(['## Pull requests from agents', '- agents: allowed_with_preflight', '- max_open_prs_per_author: 2',
+                        '- max_diff_lines: 800', '- require_linked_issue: true', '- require_disclosure: true',
+                        '- require_tests_for_code: true', '- commercial_vendor_prs: require_vouch', '- scout_vouches: allow'])
+
+
+def set_rules(rules):
+    return {k: v for k, v in rules.items() if v is not None and v != []}
 
 
 def file_diff(path, lines):
@@ -128,6 +138,67 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(matches_protected('a/b/key.pem', '**/*.pem'))
         self.assertTrue(matches_protected('infra/main.tf', 'infra'))
         self.assertFalse(matches_protected('LICENSE.md', 'LICENSE'))
+
+    def test_shared_policy_cases(self):
+        """test/vectors/policy.json: the Node suite checks the same file."""
+        self.assertGreaterEqual(len(POLICY_CASES), 12)
+        self.assertEqual(len({c['name'] for c in POLICY_CASES}), len(POLICY_CASES))
+        for c in POLICY_CASES:
+            p = parse_policy('\n'.join(c['text']))
+            with self.subTest(c['name']):
+                self.assertEqual(
+                    {'found': p['found'], 'heading_line': p['heading_line'], 'rules': set_rules(p['rules']), 'unrecognized': p['unrecognized']},
+                    {'found': c['found'], 'heading_line': c['heading_line'], 'rules': c['rules'], 'unrecognized': c['unrecognized']})
+
+    def test_the_gitbills_com_block(self):
+        p = parse_policy(SITE_BLOCK)
+        self.assertTrue(p['found'])
+        self.assertEqual(p['unrecognized'], [])
+        self.assertEqual(set_rules(p['rules']), {
+            'preflight': True, 'max_lines_changed': 800, 'tests': 'required', 'issue_link': 'required', 'ai_disclosure': 'required',
+            'agents': 'allowed_with_preflight', 'max_open_prs_per_author': 2, 'commercial_vendor_prs': 'require_vouch',
+            'scout_vouches': 'allow'})
+        self.assertEqual(parse_policy(SITE_BLOCK.replace('\n', '\r\n')), p)
+        self.assertEqual(parse_policy(SITE_BLOCK.replace('\n- ', '\n')), p)
+
+    def test_snake_case_keys_keep_their_words(self):
+        for key in ('max_diff_lines', '**max_diff_lines**', '__max_diff_lines__', '*max_diff_lines*', '_max_diff_lines_',
+                    '`max_diff_lines`', 'Max diff lines', 'max-diff-lines', 'MAX_DIFF_LINES'):
+            self.assertEqual(parse_policy('## Pull requests from agents\n- %s: 500\n' % key)['rules']['max_lines_changed'], 500, key)
+        self.assertIsNone(parse_policy('## Pull requests from agents\n- maxdifflines: 500\n')['rules']['max_lines_changed'])
+
+    def test_agents_maintainers_only_is_a_high_finding_offline(self):
+        diff = parse_diff(file_diff('docs/x.md', ['More.']))
+        findings = evaluate_policy(diff, parse_policy('## Pull requests from agents\nagents: maintainers_only\n')['rules'])
+        self.assertEqual(findings, [{'rule': 'agents_maintainers_only', 'severity': 'high', 'path': None,
+                                     'detail': 'AGENTS.md restricts agent pull requests to repository maintainers'}])
+        self.assertIn('maintainer', POLICY_REMEDIATIONS['agents_maintainers_only'])
+        for agents in ('allowed', 'allowed_with_preflight', 'vouched_only'):
+            self.assertEqual(evaluate_policy(diff, dict(parse_policy('')['rules'], agents=agents)), [], agents)
+        older = {k: v for k, v in parse_policy('')['rules'].items() if k != 'agents'}
+        self.assertEqual(evaluate_policy(diff, older), [])
+
+    def test_prototype_names_and_terminal_view(self):
+        p = parse_policy('## Pull requests from agents\n- Constructor: x\n- __proto__: y\n- toString: z\nhasOwnProperty: 1\n'
+                         '- agents: constructor\n- scout_vouches: __proto__\n')
+        self.assertEqual(list(p['rules']), list(POLICY_RULE_KEYS))
+        self.assertEqual(len(POLICY_RULE_KEYS), 13)
+        self.assertEqual(len(p['unrecognized']), 6)
+        self.assertEqual(set_rules(p['rules']), {})
+        site = format_policy_terminal(parse_policy(SITE_BLOCK), 'AGENTS.md')
+        for line in ('- preflight: required', '- max_lines_changed: 800', '- agents: allowed_with_preflight',
+                     '- max_open_prs_per_author: 2', '- commercial_vendor_prs: require_vouch', '- scout_vouches: allow'):
+            self.assertIn(line, site)
+        self.assertNotIn('Not read', site)
+
+    def test_a_long_run_of_spaces_parses_in_linear_time(self):
+        run = ' ' * 250000
+        started = time.perf_counter()
+        p = parse_policy('## Pull requests from agents\n- Tests: a%sb\nagents:%swelcome\n- Protected paths: a%sb, c\n' % (run, run, run))
+        self.assertLess(time.perf_counter() - started, 2.0)
+        self.assertEqual(p['rules']['tests'], 'optional')
+        self.assertEqual(p['rules']['agents'], 'allowed')
+        self.assertEqual(p['rules']['protected_paths'], ['c'])
 
 
 class VouchTests(unittest.TestCase):

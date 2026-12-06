@@ -32,8 +32,8 @@ Step 1 - PyPI: add a pending trusted publisher (no token, no first upload by han
   4. In GitHub: Settings > Secrets and variables > Actions > Variables: GITBILLS_PUBLISH_PYPI = true
   The next tagged release creates the project and claims the name.
 
-Step 2 - npm: publish 0.1.0 once from your machine, then switch to trusted publishing
-  1. git clone https://github.com/{OWNER}/{REPO} && cd {REPO} && git checkout v0.1.0
+Step 2 - npm: publish 0.1.1 once from your machine, then switch to trusted publishing
+  1. git clone https://github.com/{OWNER}/{REPO} && cd {REPO} && git checkout v0.1.1
   2. npm login --auth-type=web          (sign in with your browser passkey / WebAuthn)
   3. npm publish --access public --ignore-scripts   (approve the passkey prompt; this claims `{NAME}`)
   4. On https://www.npmjs.com/package/{NAME}/access add a Trusted Publisher:
@@ -45,9 +45,9 @@ Step 2 - npm: publish 0.1.0 once from your machine, then switch to trusted publi
   Also protect v* tags with a ruleset, so only maintainers can push a release tag.
 
 Release from then on:
-  git tag v0.1.1 && git push origin v0.1.1    (release.yml tests and builds without an OIDC token, then publishes
+  git tag v0.1.2 && git push origin v0.1.2    (release.yml tests and builds without an OIDC token, then publishes
                                               those exact files to PyPI + npm with provenance)
-Until the names are yours, every doc and planted command installs the GitHub tag (github:fitzss/gitbills#v0.1.0),
+Until the names are yours, every doc and planted command installs the GitHub tag (github:fitzss/gitbills#v0.1.1),
 never the registry name.
 """
 

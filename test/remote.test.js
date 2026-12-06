@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin} from '../src/index.js';
+import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin, VERSION} from '../src/index.js';
 
 function serve(handler) {
   return new Promise(resolve => {
@@ -22,7 +22,7 @@ test('requestJson refuses redirects, caps the answer and times out', async () =>
     const ok = await requestJson(`${base}/ok`);
     assert.equal(ok.status, 200);
     assert.equal(ok.json.ok, true);
-    assert.match(ok.json.ua, /^gitbills-cli\/0\.1\.0$/);
+    assert.equal(ok.json.ua, `gitbills-cli/${VERSION}`);
     await assert.rejects(requestJson(`${base}/redirect`), e => e.code === 'network_error' && /redirects are refused/.test(e.message));
     await assert.rejects(requestJson(`${base}/big`, {maxBytes: 1000}), e => e.code === 'response_too_large');
     await assert.rejects(requestJson(`${base}/slow`, {timeoutMs: 200}), e => e.code === 'timeout');

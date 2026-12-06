@@ -88,6 +88,22 @@ export function standingOf({pr, vouchList, comments, head, denied = new Set()}) 
   return {standing, login, head, vouched_by: vouches, scouts: scouts.map(s => s.login)};
 }
 
+// `agents: maintainers_only` in AGENTS.md is about who opens the pull request, which the offline preflight cannot know:
+// the gate exempts a maintainer, a login VOUCHED.td lists and a commit a maintainer vouched for.
+const AGENTS_EXEMPT = new Set(['maintainer', 'vouched', 'vouched_commit']);
+const AGENTS_RULE = 'agents_maintainers_only';
+function exemptFromAgentsRule(report) {
+  const shown = report.signals.filter(s => !(s.source === 'policy' && s.rule === AGENTS_RULE));
+  report.signal_count -= report.signals.length - shown.length;
+  report.signals = shown;
+  report.policy.violations = report.policy.violations.filter(r => r !== AGENTS_RULE);
+  if (report.verdict === 'blocked_policy' && !report.policy.violations.length) {
+    report.verdict = shown.some(s => s.severity !== 'info') ? 'review_recommended' : 'ready';
+    report.ok = true;
+    report.exit_code = 0;
+  }
+}
+
 // The AGENTS.md rules a file list can still check when the diff cannot be read: the caps (from the pull request's own
 // counts), tests, protected paths and policy files. Dependencies need the diff and stay unchecked.
 function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
@@ -270,6 +286,8 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     if (parseVouchComment(c.body)?.sha === headSha) await check(c.user.login, String(c.author_association ?? '').toUpperCase());
   }
 
+  const standing = standingOf({pr, vouchList, comments, head: headSha, denied});
+  const exempt = AGENTS_EXEMPT.has(standing.standing);
   const origin = cleanOrigin(env.GITBILLS_ORIGIN);
   const title = cleanText(pr.title, 1000), body = cleanText(pr.body, 65_536);
   const options = {title, body, repo, prNumber: number, policy: policyText, policySource, policyPath, origin, allowEmpty: true};
@@ -296,7 +314,8 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
       if (r.json.length < 100) break;
     }
     const policy = policyText === null ? null : parsePolicy(policyText);
-    const findings = policy?.found ? policyFromFiles(policy.rules, pr, files, {title, body, policyPath}) : [];
+    const findings = (policy?.found ? policyFromFiles(policy.rules, pr, files, {title, body, policyPath}) : [])
+      .filter(f => !(exempt && f.rule === AGENTS_RULE));
     report.signals = findings.map(f => ({source: 'policy', rule: f.rule, detail: f.detail, severity: f.severity, path: f.path, line: null,
       remediation: POLICY_REMEDIATIONS[f.rule]}));
     report.signal_count = report.signals.length;
@@ -307,9 +326,11 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     verdict = report.policy.violations.length || onTooLarge === 'block' ? 'blocked_policy' : 'review_recommended';
     extra.push(`The diff (${report.files_changed} files, +${report.lines_added} -${report.lines_removed}) is too large to read in full, so the 14 security rules and the slop heuristics did not run: `
       + (onTooLarge === 'block' ? 'blocked until a maintainer reviews it by hand (on-too-large: review lets it through as review_recommended).' : 'review it by hand.'));
-  } else verdict = report.verdict;
+  } else {
+    if (exempt) exemptFromAgentsRule(report);
+    verdict = report.verdict;
+  }
 
-  const standing = standingOf({pr, vouchList, comments, head: headSha, denied});
   const requireVouch = requireVouchInput || (policyText !== null && parsePolicy(policyText).rules.vouch === 'required');
   const hardBlocked = verdict === 'blocked_security' || verdict === 'blocked_slop';
   if (standing.standing === 'denounced') {

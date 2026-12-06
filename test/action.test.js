@@ -179,6 +179,59 @@ test('AGENTS.md comes from the base branch, so a pull request cannot relax its o
   assert.match(r.summary, /policy_file_modified/);
 });
 
+test('the gitbills.com AGENTS.md block is enforced: snake_case keys, its tests, issue link and disclosure rules', async () => {
+  const site = {'AGENTS.md': ['## Pull requests from agents', '- agents: allowed_with_preflight', '- max_open_prs_per_author: 2',
+    '- max_diff_lines: 800', '- require_linked_issue: true', '- require_disclosure: true', '- require_tests_for_code: true',
+    '- commercial_vendor_prs: require_vouch', '- scout_vouches: allow', ''].join('\n')};
+  const withTest = [CLEAN, fileDiff('test/a.test.js', ['assert.equal(a, 1);'])].join('');
+  const met = await go(fakeGithub({diff: withTest, files: site, body: 'Closes #3. Written with an AI agent.'}));
+  assert.equal(met.code, 0, met.logs);
+  assert.match(met.output, /^verdict=ready$/m);
+  const unmet = await go(fakeGithub({diff: CLEAN, files: site, body: 'Adds a thing.'}));
+  assert.equal(unmet.code, 1);
+  assert.match(unmet.output, /^verdict=blocked_policy$/m);
+  for (const rule of ['tests_required', 'issue_link_missing', 'ai_disclosure_missing']) assert.ok(unmet.summary.includes(rule), rule);
+});
+
+test('agents: maintainers_only holds all but maintainers, VOUCHED.td logins and vouched commits; vouch_required asks for a vouch', async () => {
+  const only = {'AGENTS.md': '## Pull requests from agents\nagents: maintainers_only\n'};
+  const newcomer = await go(fakeGithub({diff: CLEAN, files: only}));
+  assert.equal(newcomer.code, 1);
+  assert.match(newcomer.output, /^verdict=blocked_policy$/m);
+  assert.match(newcomer.summary, /agents_maintainers_only/);
+  const owner = await go(fakeGithub({diff: CLEAN, files: only, author: 'boss', assoc: 'OWNER'}));
+  assert.equal(owner.code, 0, owner.logs);
+  assert.match(owner.output, /^verdict=ready$/m);
+  assert.match(owner.output, /^standing=maintainer$/m);
+  assert.ok(!owner.summary.includes('agents_maintainers_only'));
+  const fresh = [{id: 2, user: {login: 'boss', type: 'User'}, author_association: 'OWNER', body: `/gitbills vouch ${HEAD}`}];
+  const vouched = await go(fakeGithub({diff: CLEAN, files: only, comments: fresh}));
+  assert.equal(vouched.code, 0, vouched.logs);
+  assert.match(vouched.output, /^standing=vouched_commit$/m);
+  assert.equal((await go(fakeGithub({diff: CLEAN, files: {...only, 'VOUCHED.td': 'newbie\n'}}))).code, 0, 'a VOUCHED.td login');
+  const scouts = [{id: 4, user: {login: 'scout1', type: 'User'}, author_association: 'NONE', body: `/gitbills vouch ${HEAD} --scout`}];
+  const scouted = await go(fakeGithub({diff: CLEAN, files: {...only, '.github/VOUCHED.td': 'scout1\n'}, comments: scouts}));
+  assert.match(scouted.output, /^standing=scout_vouched$/m);
+  assert.equal(scouted.code, 1, 'a Scout co-sign is no maintainer vouch');
+  const ownerTests = await go(fakeGithub({diff: CLEAN, author: 'boss', assoc: 'OWNER',
+    files: {'AGENTS.md': '## Pull requests from agents\nagents: maintainers_only\nrequire_tests_for_code: true\n'}}));
+  assert.equal(ownerTests.code, 1, 'a maintainer still meets the other rules');
+  assert.match(ownerTests.summary, /tests_required/);
+  assert.ok(!ownerTests.summary.includes('agents_maintainers_only'));
+  const vouchRequired = await go(fakeGithub({diff: CLEAN, files: {'AGENTS.md': '## Pull requests from agents\n- agents: vouch_required\n'}}));
+  assert.equal(vouchRequired.code, 1);
+  assert.match(vouchRequired.summary, /requires a maintainer vouch for first-time contributors/);
+  // The file list a diff too large to read leaves is checked with the same exemption.
+  const big = {diff: '', diffStatus: 406, changedFiles: 2, files: only, listed: [{filename: 'src/a.js', status: 'added'}]};
+  const review = {extraEnv: {GITBILLS_ON_TOO_LARGE: 'review'}};
+  const bigNewcomer = await go(fakeGithub(big), review);
+  assert.equal(bigNewcomer.code, 1);
+  assert.match(bigNewcomer.summary, /agents_maintainers_only/);
+  const bigOwner = await go(fakeGithub({...big, author: 'boss', assoc: 'OWNER'}), review);
+  assert.equal(bigOwner.code, 0, bigOwner.logs);
+  assert.match(bigOwner.output, /^verdict=review_recommended$/m);
+});
+
 test('a base AGENTS.md or VOUCHED.td too large to read fails the run instead of being skipped', async () => {
   const big = `## Pull requests from agents\n- Tests: required\n${'x'.repeat(300_000)}\n`;
   await assert.rejects(go(fakeGithub({diff: CLEAN, files: {'AGENTS.md': big}})), e => e.code === 'base_file_too_large');

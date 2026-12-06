@@ -1,11 +1,11 @@
 """Executable AGENTS.md policy (src/policy.js): the `## Pull requests from agents` section, read as `- Key: value`
-bullets that people and the preflight both understand."""
+bullets or plain `key: value` lines, in this tool's words or gitbills.com's (docs/agents-md.md)."""
 from __future__ import annotations
 
 import re
 
 from .slop import is_code_file, is_test_file
-from .text import display_text, js_trim
+from .text import display_text, js_len, js_trim
 from .version import NPX_COMMAND
 
 POLICY_PROTOCOL = 'gitbills-policy/1'
@@ -22,42 +22,78 @@ POLICY_BLOCK = '\n'.join([
     '- Protected paths: .github/workflows/, LICENSE',
 ])
 POLICY_RULE_KEYS = ('preflight', 'max_files_changed', 'max_lines_changed', 'tests', 'protected_paths', 'issue_link',
-                    'ai_disclosure', 'dependencies', 'vouch')
+                    'ai_disclosure', 'dependencies', 'vouch', 'agents', 'max_open_prs_per_author', 'commercial_vendor_prs',
+                    'scout_vouches')
 
 _A = re.ASCII
 _I = re.IGNORECASE | re.ASCII
 _HEADING_RE = re.compile(r'^(#{2,3})[ \t]+pull[ \t]+requests?[ \t]+from[ \t]+(?:ai[ \t]+)?agents[ \t]*:?[ \t]*#*[ \t]*$', _I)
 _BULLET_RE = re.compile(r'^[ \t]*[-*+][ \t]+([^\n]+)$', _A)
+# A plain `key: value` line (4 spaces in is code).
+_DIRECTIVE_RE = re.compile(r"^ {0,3}[A-Za-z*`_][A-Za-z0-9_ `*'-]{0,60}:", _A)
 _FENCE_RE = re.compile(r'^[ \t]*(?:```|~~~)', _A)
+_COMMENT_RE = re.compile(r'^ {0,3}<!--', _A)
 _NEXT_HEADING_RE = re.compile(r'^(#{1,6})[ \t]', _A)
 _KEYS = {
     'preflight': 'preflight',
     'max-files-changed': 'max_files_changed', 'max-changed-files': 'max_files_changed', 'max-files': 'max_files_changed',
     'max-lines-changed': 'max_lines_changed', 'max-changed-lines': 'max_lines_changed', 'max-lines': 'max_lines_changed',
     'max-diff-lines': 'max_lines_changed',
-    'tests': 'tests', 'tests-required': 'tests',
+    'tests': 'tests', 'tests-required': 'tests', 'require-tests': 'tests', 'require-tests-for-code': 'tests',
     'protected-paths': 'protected_paths', 'forbidden-paths': 'protected_paths', 'do-not-touch': 'protected_paths',
-    'issue-link': 'issue_link', 'linked-issue': 'issue_link',
+    'issue-link': 'issue_link', 'linked-issue': 'issue_link', 'require-linked-issue': 'issue_link',
     'ai-disclosure': 'ai_disclosure', 'disclose-ai': 'ai_disclosure', 'disclosure': 'ai_disclosure',
+    'require-disclosure': 'ai_disclosure',
     'dependencies': 'dependencies', 'new-dependencies': 'dependencies', 'runtime-dependencies': 'dependencies',
     'vouch': 'vouch', 'first-time-contributors': 'vouch',
+    'agents': 'agents', 'agent-prs': 'agents', 'ai-prs': 'agents',
+    'max-open-prs-per-author': 'max_open_prs_per_author', 'max-open-prs': 'max_open_prs_per_author',
+    'commercial-vendor-prs': 'commercial_vendor_prs', 'vendor-prs': 'commercial_vendor_prs', 'scout-vouches': 'scout_vouches',
 }
+
+
+def _choices(spec):
+    """value: other words for it."""
+    return {w: v for v, words in spec.items() for w in [v] + words.split(' ')}
+
+
+_CHOICES = {
+    'agents': _choices({'allowed': 'open allow welcome yes true',
+                        'allowed_with_preflight': 'preflight with_preflight require_preflight',
+                        'vouched_only': 'vouched require_vouch vouch_required',
+                        'maintainers_only': 'none closed no false disallow forbidden'}),
+    'commercial_vendor_prs': _choices({'allow': 'allowed', 'require_vouch': 'vouch_required', 'require_bond': 'bond_required',
+                                       'reject': 'rejected'}),
+    'scout_vouches': _choices({'allow': 'allowed', 'maintainers_only': 'disabled'}),
+}
+_UNLIMITED_RE = re.compile(r'^(?:null|none|unlimited|~)$', _I)
 _REQUIRED_RE = re.compile(r'\b(?:required|require|must|yes|always|on|true)\b', _I)
 _NEGATIVE_RE = re.compile(r'^(?:optional|not[ \t]+required|no|never|off|false)\b', _I)
 _PATH_PATTERN_RE = re.compile(r'^[A-Za-z0-9_.*/ -]{1,200}$', _A)
 _NUMBER_RE = re.compile(r'(?:^|[^0-9])([0-9]{1,9})(?![0-9])', _A)
 _NONE_DEPS_RE = re.compile(r'\b(?:none|no[ \t]+new|not[ \t]+allowed|forbidden|zero|never)\b', _I)
 _BOLD_CLOSE_RE = re.compile(r'^[ \t]*(?:\*\*|__)(?=[ \t])', _A)
-_EDGE_WS_RE = re.compile(r'^[ \t]+|[ \t]+$', _A)
+_CHOICE_CUT_RE = re.compile(r'[ \t]#|\(', _A)
 
 
 def _key_of(s):
-    s = re.sub(r'[`*_]', '', s).lower()
+    """Keys lose Markdown emphasis and read _ as -."""
+    s = re.sub(r'[`*]', '', s).lower()
     return re.sub(r'^-+|-+$', '', re.sub(r'[^a-z0-9]+', '-', s, flags=_A))
 
 
 def _plain(s):
-    return _EDGE_WS_RE.sub('', _BOLD_CLOSE_RE.sub('', s.replace('`', ''), count=1))
+    """Values lose backticks and the closing ** of a bold key, but keep * and _ (globs and paths need them)."""
+    return _BOLD_CLOSE_RE.sub('', s.replace('`', ''), count=1).strip(' \t')
+
+
+def _choice_of(table, value):
+    """A choice as written (lowercase, before any (note) or # comment), else None."""
+    v = '' if js_len(value) > 200 else re.sub(r'[`*"\']', '', value.lower())
+    cut = _CHOICE_CUT_RE.search(v)
+    v = (v if cut is None else v[:cut.start()]).strip(' \t')
+    v = re.sub(r'^_+|_+$', '', re.sub(r'[ \t-]+', '_', v[:-1] if v.endswith('.') else v))
+    return table.get(v)
 
 
 def parse_policy(text) -> dict:
@@ -67,11 +103,18 @@ def parse_policy(text) -> dict:
     lines = [ln[:-1] if ln.endswith('\r') else ln for ln in ('' if text is None else str(text)).split('\n')]
     level = 0
     in_fence = False
+    in_comment = False
     for i, line in enumerate(lines):
+        if in_comment:
+            in_comment = '-->' not in line
+            continue
         if _FENCE_RE.search(line):
             in_fence = not in_fence
             continue
         if in_fence:
+            continue
+        if _COMMENT_RE.search(line):  # commented out
+            in_comment = line.find('-->', line.find('<!--') + 4) < 0
             continue
         if not result['found']:
             h = _HEADING_RE.search(line)
@@ -82,15 +125,22 @@ def parse_policy(text) -> dict:
         if nxt and len(nxt.group(1)) <= level:
             break
         bullet = _BULLET_RE.search(line)
-        if not bullet:
+        item = bullet.group(1) if bullet else line.lstrip(' ') if _DIRECTIVE_RE.search(line) else None
+        if item is None:
             continue
-        item = bullet.group(1)
         colon = item.find(':')
+        if not bullet and item.startswith('//', colon + 1):
+            continue  # a link (https://...), not a rule
         key = _KEYS.get(_key_of(item[:colon])) if colon > 0 else None
         value = _plain(item[colon + 1:]) if colon > 0 else ''
         if not key or not _read_rule(rules, key, value):
             if len(result['unrecognized']) < 20:
                 result['unrecognized'].append(display_text(item, 160))
+    # What agents implies, unless the section says otherwise.
+    if rules['agents'] == 'allowed_with_preflight' and rules['preflight'] is None:
+        rules['preflight'] = True
+    if rules['agents'] == 'vouched_only' and rules['vouch'] is None:
+        rules['vouch'] = 'required'
     return result
 
 
@@ -98,14 +148,22 @@ def _read_rule(rules, key, value):
     if key == 'preflight':
         rules['preflight'] = not _NEGATIVE_RE.search(value)
         return True
-    if key in ('max_files_changed', 'max_lines_changed'):
+    if key.startswith('max_'):
         n = _NUMBER_RE.search(value)
+        if not n and _UNLIMITED_RE.search(value):
+            rules[key] = None
+            return True
         if not n or int(n.group(1)) < 1:
             return False
         rules[key] = int(n.group(1))
         return True
+    if key in _CHOICES:
+        c = _choice_of(_CHOICES[key], value)
+        if c is not None:
+            rules[key] = c
+        return c is not None
     if key == 'protected_paths':
-        items = [re.sub(r'^/+', '', re.sub(r'^\./', '', _EDGE_WS_RE.sub('', p), count=1), count=1) for p in value.split(',')]
+        items = [re.sub(r'^/+', '', re.sub(r'^\./', '', p.strip(' \t'), count=1), count=1) for p in value.split(',')]
         items = [p for p in items if p and _PATH_PATTERN_RE.search(p) and '..' not in p.split('/')]
         for p in items:
             if p not in rules['protected_paths'] and len(rules['protected_paths']) < 50:
@@ -276,6 +334,7 @@ _ISSUE_LINK_RE = re.compile(r'(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https://github\.com/
 _DISCLOSURE_RE = re.compile(r'\b(?:ai|llm|agent|agents|copilot|claude|codex|cursor|gpt|gemini|generated|assisted|co-authored-by)\b', _I)
 
 POLICY_REMEDIATIONS = {
+    'agents_maintainers_only': 'AGENTS.md takes agent pull requests only from maintainers: ask one to make this change, or to vouch for its commit.',
     'max_files_changed_exceeded': 'Split the change into smaller pull requests: AGENTS.md caps the files one may change.',
     'max_lines_changed_exceeded': 'Split the change into smaller pull requests: AGENTS.md caps the lines one may change.',
     'tests_required': 'Add or update tests for the code you changed: AGENTS.md requires tests for code changes.',
@@ -299,6 +358,9 @@ def evaluate_policy(parsed, rules, title='', body='', policy_path=None) -> list:
 
     changed = len(parsed['paths'])
     lines = parsed['linesAdded'] + parsed['linesRemoved']
+    # Offline nobody knows who opens it; the Action exempts maintainers.
+    if rules.get('agents') == 'maintainers_only':
+        v('agents_maintainers_only', 'AGENTS.md restricts agent pull requests to repository maintainers')
     if rules['max_files_changed'] is not None and changed > rules['max_files_changed']:
         v('max_files_changed_exceeded', '%d files changed, at most %d allowed' % (changed, rules['max_files_changed']))
     if rules['max_lines_changed'] is not None and lines > rules['max_lines_changed']:

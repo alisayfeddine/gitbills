@@ -282,6 +282,26 @@
     {"name": "adding yourself to VOUCHED.td is flagged", "files": [{"path": ".github/VOUCHED.td", "context": ["alice"], "added": ["newbie"]}],
       "title": "chore: trust", "policy": "## Pull requests from agents\n- Max files changed: 10\n", "expect": {"verdict": "blocked_policy", "has": ["policy:policy_file_modified:high"]}},
     {"name": "without a policy an AGENTS.md edit is fine", "files": [{"path": "AGENTS.md", "context": ["# Agents"], "added": ["- Be kind."]}],
-      "title": "docs: agents", "expect": {"verdict": "ready", "lacks": ["policy"]}}
+      "title": "docs: agents", "expect": {"verdict": "ready", "lacks": ["policy"]}},
+    {"name": "policy: the gitbills.com block is read and met", "files": [
+      {"path": "src/a.js", "added": ["export const a = 1;"]}, {"path": "test/a.test.js", "added": ["assert.equal(a, 1);"]}],
+      "title": "feat: add a", "body": "Fixes #12. Written with an AI agent.",
+      "policy": "## Pull requests from agents\n- agents: allowed_with_preflight\n- max_open_prs_per_author: 2\n- max_diff_lines: 800\n- require_linked_issue: true\n- require_disclosure: true\n- require_tests_for_code: true\n- commercial_vendor_prs: require_vouch\n- scout_vouches: allow\n",
+      "expect": {"verdict": "ready", "lacks": ["policy"]}},
+    {"name": "policy: the gitbills.com block is read and not met", "files": [{"path": "src/a.js", "added": ["export const a = 1;"]}],
+      "title": "feat: add a", "body": "Adds a.",
+      "policy": "## Pull requests from agents\n- agents: allowed_with_preflight\n- max_open_prs_per_author: 2\n- max_diff_lines: 800\n- require_linked_issue: true\n- require_disclosure: true\n- require_tests_for_code: true\n- commercial_vendor_prs: require_vouch\n- scout_vouches: allow\n",
+      "expect": {"verdict": "blocked_policy", "has": ["policy:tests_required:high", "policy:issue_link_missing:high", "policy:ai_disclosure_missing:high"]}},
+    {"name": "policy: agents maintainers_only blocks every change", "files": [{"path": "docs/guide.md", "context": ["# Guide"], "added": ["More."]}],
+      "title": "docs: guide", "policy": "## Pull requests from agents\nagents: maintainers_only\n",
+      "expect": {"verdict": "blocked_policy", "has": ["policy:agents_maintainers_only:high"]}},
+    {"name": "policy: snake_case keys and plain key: value lines are rules", "files": [
+      {"path": "src/a.js", "added": ["export const a = 1;", "export const b = 2;"]}, {"path": "src/b.js", "added": ["export const c = 3;"]}],
+      "title": "feat: a b c", "policy": "## Pull requests from agents\nmax_files_changed: 1\n- **max_diff_lines**: 2\n- _require_linked_issue_: true\n",
+      "expect": {"verdict": "blocked_policy", "has": ["policy:max_files_changed_exceeded:high", "policy:max_lines_changed_exceeded:high", "policy:issue_link_missing:high"]}},
+    {"name": "policy: agents vouch_required asks for a vouch online and blocks nothing offline", "files": [
+      {"path": "src/a.js", "added": ["export const a = 1;"]}, {"path": "test/a.test.js", "added": ["assert.equal(a, 1);"]}],
+      "title": "feat: add a", "policy": "## Pull requests from agents\nagents: vouch_required\n",
+      "expect": {"verdict": "ready", "lacks": ["policy"]}}
   ]
 }
