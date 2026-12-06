@@ -144,6 +144,8 @@ def request_json(url, method='GET', body=None, headers=None, timeout_s=TIMEOUT_S
                 pass
     finally:
         watch.cancel()
+    if watch.fired:
+        fail('timeout', 'The answer from %s could not be read within %d s.' % (host, timeout_s))
     if len(raw) > max_bytes:
         fail('response_too_large', 'The answer is over %d bytes.' % max_bytes)
     text = decode_utf8(raw)
