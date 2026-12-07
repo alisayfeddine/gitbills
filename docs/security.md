@@ -8,8 +8,8 @@
   others make the requests their commands make. Arguments are checked and unknown ones refused, a message is capped at
   8 MiB (an oversized line or body is answered with an error and skipped), and nothing it reads becomes an instruction.
 - **Installed from a pinned release.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md
-  rule, the receipt, the hook, the devcontainer feature, `server.json`) runs PyPI's `gitbills==0.2.1` (published by this
-  project), `github:fitzss/gitbills#v0.2.1` or `git+https://github.com/fitzss/gitbills@v0.2.1`, never an unpinned
+  rule, the receipt, the hook, the devcontainer feature, `server.json`) runs PyPI's `gitbills==0.2.2` (published by this
+  project), `github:fitzss/gitbills#v0.2.2` or `git+https://github.com/fitzss/gitbills@v0.2.2`, never an unpinned
   registry name. Releases are built and tested in a job without an OIDC token, from hash-pinned build tools, and
   published as those exact files with `--ignore-scripts`.
 - **No code from the checkout runs.** git is taken from an absolute `PATH` entry outside the checkout (never a planted
