@@ -102,12 +102,19 @@ export function renderIconPng(size) {
 // ---------- the package: a ZIP of PACKAGE_FILES ----------
 const DOS_DATE = (0 << 9) | (1 << 5) | 1;
 const DOS_TIME = 0;
-/** A ZIP archive of [{name, data}], in that order: each entry deflated when that is smaller, else stored. */
-export function zipFiles(files) {
+const isRootName = name => /^[A-Za-z0-9_.-]+$/.test(name);
+// Whatever `isName` allows, a name never leaves the folder it is unpacked into: printable ASCII, no backslash, no
+// leading "/", no "." or ".." segment.
+const isSafeName = name => typeof name === 'string' && /^[\x21-\x7e]{1,255}$/.test(name) && !/\\|^\/|(?:^|\/)\.\.?(?:\/|$)/.test(name);
+/**
+ * A ZIP archive of [{name, data}], in that order: each entry deflated when that is smaller, else stored. A name is a
+ * file at the archive's root, unless `isName` allows more (integrations/vscode/build.js: the folder paths of a .vsix).
+ */
+export function zipFiles(files, isName = isRootName) {
   const parts = [], central = [];
   let offset = 0;
   for (const {name, data} of files) {
-    if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw new TypeError(`not a package file name: ${name}`);
+    if (!isSafeName(name) || !isName(name)) throw new TypeError(`not a package file name: ${name}`);
     const nameBytes = Buffer.from(name, 'ascii');
     const deflated = zlib.deflateRawSync(data, {level: 9});
     const method = deflated.length < data.length ? 8 : 0;

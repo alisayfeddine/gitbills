@@ -28,7 +28,8 @@ Exit `1`: fix what it lists. Exit `2`: pass `--base`.
 
 **Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
 [gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.2.1`): `gitbills-preflight`
-and `gitbills-policy`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+and `gitbills-policy`. VS Code, Cursor and Windsurf: the branch's verdict in the status bar
+([integrations/vscode/](integrations/vscode/)). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## MCP directories
 

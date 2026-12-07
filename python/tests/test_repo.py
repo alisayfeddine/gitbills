@@ -22,7 +22,7 @@ def all_files():
             if p.is_dir():
                 if p.name not in SKIP_DIRS and not p.name.endswith('.egg-info'):
                     stack.append(p)
-            else:
+            elif p.name != '.git':  # a git worktree's .git is a file
                 out.append(p)
     return out
 

@@ -52,6 +52,8 @@ Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --a
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
+- A [VS Code, Cursor and Windsurf extension](../integrations/vscode/README.md) shows the branch's verdict in the
+  status bar and copies the receipt.
 - A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.2.1"}`, installs that tag.
 
 ## SDK

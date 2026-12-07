@@ -11,7 +11,7 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache
 function allFiles(dir = ROOT, out = []) {
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
     if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name) && !entry.name.endsWith('.egg-info')) allFiles(path.join(dir, entry.name), out); }
-    else out.push(path.join(dir, entry.name));
+    else if (entry.name !== '.git') out.push(path.join(dir, entry.name));  // a git worktree's .git is a file
   }
   return out;
 }
