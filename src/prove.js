@@ -7,7 +7,8 @@ import {spawn, spawnSync} from 'node:child_process';
 import {AUTO_BASES, detectGithubRepo, findExecutable, findRepoRoot, preflightCheckout, runGit} from './local.js';
 import {RULES} from './scan.js';
 import {cleanRepo} from './vouch.js';
-import {decodeUtf8, displayText, fail, hasLoneSurrogate} from './text.js';
+import {decodeUtf8, displayText, fail, hasLoneSurrogate, mdCode} from './text.js';
+import {UVX_COMMAND} from './version.js';
 
 export const PROOF_PROTOCOL = 'gitbills-proof/1';
 const WIN = process.platform === 'win32';
@@ -101,15 +102,27 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
   for (const p of named ?? []) if (!deleted.has(p)) bad(`${displayText(p, 200)} is not a file this change touches.`);
   const {test_files, impl_files} = classifyProofFiles([...deleted.keys()], named);
 
+  const mdFiles = a => a.slice(0, 8).map(p => mdCode(plain(p), 120)).join(', ') + (a.length > 8 ? `, \`+${a.length - 8} more\`` : '');
   const proof = (verdict, pr = null, fb = null, pa = null) => {
     const st = s => (!s ? 'not run' : s.timed_out ? 'timeout' : `exit ${s.exit_code}`);
     const pf = pr && {verdict: pr.verdict, risk_grade: pr.risk_grade, signal_count: pr.signal_count, slop_score: pr.slop_score};
+    const headLine = `**GitBills Execution Proof (\`${PROOF_PROTOCOL}\`):** \`${verdict.toUpperCase()}\` at commit \`${head.slice(0, 12)}\` `
+      + `on base \`${baseSha.slice(0, 12)}\` | Fail-before \`${st(fb)}\` -> Pass-after \`${st(pa)}\` | Security `
+      + (pf ? `\`${pf.risk_grade}\` (${pf.signal_count} signal${pf.signal_count === 1 ? '' : 's'})` : '`not run`');
+    const details = verdict !== 'proven' ? '' : [
+      `<details><summary>Execution details &amp; reproduction (${PROOF_PROTOCOL})</summary>`,
+      '',
+      `- Test files (\`${test_files.length}\`): ${mdFiles(test_files)}`,
+      `- Implementation files (\`${impl_files.length}\`): ${mdFiles(impl_files)}`,
+      `- Reproduce: \`${UVX_COMMAND} prove --base ${baseRef}\``,
+      ...(slug ? [`- Queue &amp; receipt: https://gitbills.com/${slug}`] : []),
+      '',
+      '</details>',
+    ].join('\n');
     return {protocol: PROOF_PROTOCOL, verdict, exit_code: verdict === 'proven' ? 0 : /^(?:empty|no_)/.test(verdict) ? 2 : 1, base_ref: baseRef,
       base_sha: baseSha, merge_base_sha: mb, head_sha: head, diff_sha256: pr?.diff_sha256 ?? null, repo: slug, test_command: shown, test_files,
       impl_files, fail_before: fb, pass_after: pa, preflight: pf,
-      markdown_receipt: `**GitBills Execution Proof (\`${PROOF_PROTOCOL}\`):** \`${verdict.toUpperCase()}\` at commit \`${head.slice(0, 12)}\` `
-        + `on base \`${baseSha.slice(0, 12)}\` | Fail-before \`${st(fb)}\` -> Pass-after \`${st(pa)}\` | Security `
-        + (pf ? `\`${pf.risk_grade}\` (${pf.signal_count} signal${pf.signal_count === 1 ? '' : 's'})` : '`not run`')};
+      markdown_receipt: details ? `${headLine}\n${details}` : headLine};
   };
   if (!deleted.size) return proof('empty_diff');
   if (!test_files.length) return proof('no_test_changes');
@@ -165,7 +178,7 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
 /** A proof as terminal lines. */
 export function formatProofTerminal(r) {
   const list = a => a.slice(0, 8).map(p => displayText(p, 120)).join(', ') + (a.length > 8 ? ` +${a.length - 8}` : '') || 'none';
-  return [r.markdown_receipt.replace(/\*\*|`/g, ''), `  Test files: ${list(r.test_files)}`, `  Implementation files: ${list(r.impl_files)}`,
+  return [r.markdown_receipt.split('\n')[0].replace(/\*\*|`/g, ''), `  Test files: ${list(r.test_files)}`, `  Implementation files: ${list(r.impl_files)}`,
     ...[['Fail-before', r.fail_before], ['Pass-after', r.pass_after]].flatMap(([n, s]) => (s ? [`  ${n}:`, ...s.excerpt.split('\n')
       .map(l => `    | ${l}`)] : []))].join('\n');
 }

@@ -111,6 +111,55 @@ test('a read-only token (fork pull_request) still passes: the summary carries th
   assert.match(r.logs, /Sticky comment not written \(HTTP 403\)/);
 });
 
+test('read-only zero-write mode (comment: false) renders the full Maintainer Cockpit in GITHUB_STEP_SUMMARY', async () => {
+  const gh = fakeGithub({diff: [CLEAN, fileDiff('test/a.test.js', ['assert.equal(a, 1);'])].join(''),
+    files: {'AGENTS.md': '## Pull requests from agents\n- Tests: required\n', '.github/VOUCHED.td': 'newbie\n'}});
+  const r = await go(gh, {extraEnv: {GITBILLS_COMMENT: 'false'}});
+  assert.equal(r.code, 0, r.logs);
+  assert.ok(!commented(gh), 'comment: false makes zero comment writes');
+  assert.match(r.summary, new RegExp(`^${MARKER}\\n### GitBills PR Gate: \`ready\``));
+  assert.match(r.summary, new RegExp(`\\*\\*Commit\\*\\* \`${HEAD.slice(0, 12)}\` \\| \\*\\*14-Rule Security\\*\\* \`A\` \\(risk 0/100\\) \\| \\*\\*Layer 1 Diff Check\\*\\* \`0/100\` \\| \\*\\*AGENTS\\.md\\*\\* \`met\` \\| \\*\\*VOUCHED\\.td\\*\\* \`vouched\` \\(\`\\.github/VOUCHED\\.td\`\\)`));
+  assert.ok(r.summary.includes('[Open PR Receipt on GitBills](https://gitbills.com/octo/repo/pull/7)'));
+  assert.ok(r.summary.includes('[Triage octo/repo Open PR Queue](https://gitbills.com/octo/repo)'));
+  assert.ok(r.summary.includes('`gh extension install fitzss/gh-bills`'));
+});
+
+test('hostile filenames in signals are confined inside code spans with backticks and pipes neutralized', async () => {
+  const evilPath = 'src/`[pwn](https://evil.invalid)`|<img onerror=1>.js';
+  const gh = fakeGithub({diff: fileDiff(evilPath, ['const v = eval(input);'])});
+  const r = await go(gh, {extraEnv: {GITBILLS_COMMENT: 'false'}});
+  assert.equal(r.code, 1);
+  assert.ok(r.summary.includes("`src/'[pwn](https://evil.invalid)'/<img onerror=1>.js` line 1"));
+  assert.ok(!r.summary.includes('`|'), 'a pipe inside a filename cannot split the Markdown table');
+});
+
+test('GITHUB_STEP_SUMMARY and GITHUB_OUTPUT refuse symlinks, junctions and non-regular files via lstatSync', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitbills-action-link-'));
+  const target = path.join(dir, 'victim.txt');
+  fs.writeFileSync(target, 'untouched\n');
+  const linkSummary = path.join(dir, 'summary-link.md');
+  let madeFileSymlink = false;
+  try { fs.symlinkSync(target, linkSummary); madeFileSymlink = true; } catch { /* unprivileged Windows */ }
+  if (madeFileSymlink) {
+    const gh = fakeGithub({diff: CLEAN});
+    await assert.rejects(go(gh, {extraEnv: {GITHUB_STEP_SUMMARY: linkSummary}}), e => e.code === 'symlink_refused');
+    assert.equal(gh.calls.length, 0, 'fails closed before any API call');
+    assert.equal(fs.readFileSync(target, 'utf8'), 'untouched\n');
+  }
+  const subDir = path.join(dir, 'sub');
+  fs.mkdirSync(subDir);
+  const ghDir = fakeGithub({diff: CLEAN});
+  await assert.rejects(go(ghDir, {extraEnv: {GITHUB_STEP_SUMMARY: subDir}}), e => e.code === 'symlink_refused');
+  assert.equal(ghDir.calls.length, 0);
+  if (process.platform === 'win32') {
+    const junc = path.join(dir, 'summary-junc');
+    fs.symlinkSync(subDir, junc, 'junction');
+    const ghJunc = fakeGithub({diff: CLEAN});
+    await assert.rejects(go(ghJunc, {extraEnv: {GITHUB_STEP_SUMMARY: junc}}), e => e.code === 'symlink_refused');
+    assert.equal(ghJunc.calls.length, 0);
+  }
+});
+
 test('an existing sticky comment from the bot is updated in place', async () => {
   const gh = fakeGithub({diff: CLEAN,
     comments: [{id: 41, user: {login: 'someone', type: 'User'}, body: `${MARKER} fake`}, {id: 42, user: {login: 'github-actions[bot]', type: 'Bot'}, body: `${MARKER}\nold`}]});

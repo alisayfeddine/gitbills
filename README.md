@@ -2,20 +2,18 @@
 
 <!-- mcp-name: io.github.fitzss/gitbills -->
 
-**Security X-Ray, AGENTS.md policy, queue triage and contributor standing for GitHub pull requests.**
-A CLI and MCP server for contributors and their coding agents, a GitHub Action for maintainers. Zero dependencies:
-Node 18+ or Python 3.10+, MIT.
+**Pre-flight and prove pull requests before `gh pr create` -- so maintainers merge instead of insta-closing.**
+Checks your diff in `<1ms` (14 security rules, slop tripwires, `AGENTS.md` policy) and proves your regression test **fails on base and passes on HEAD** in a clean temporary git worktree. Zero dependencies, offline, Python 3.10+ or Node 18+, MIT.
 
 ```sh
-uvx --from gitbills==0.3.0 gitbills preflight          # Python, from PyPI
-npx --yes github:fitzss/gitbills#v0.3.0 preflight      # Node, from the GitHub tag (npm's gitbills is not ours yet)
+uvx --from gitbills==0.3.0 gitbills preflight                         # <1ms offline security + slop + AGENTS.md check
+uvx --from gitbills==0.3.0 gitbills prove -- pytest tests/test_fix.py # clean worktree: must fail on base, pass on HEAD
+claude mcp add gitbills -- uvx --from gitbills==0.3.0 gitbills mcp    # stdio MCP for Claude Code, Cursor, Cline, Windsurf
+gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
+npx --yes github:fitzss/gitbills#v0.3.0 preflight                     # Node 18+ zero-install alternative
 ```
 
-Both give the same answers, byte for byte ([docs/usage.md](docs/usage.md)).
-
-`preflight` reads your branch's diff and the base branch's `AGENTS.md`, decides in ~1 ms and **sends nothing**:
-[14 security rules](docs/rules.md), slop checks and [AGENTS.md policy](docs/agents-md.md). Exit `0`: open the PR.
-Exit `1`: fix what it lists. Exit `2`: pass `--base`.
+Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md)). Exit `0`: open the PR. Exit `1`: fix what it lists. Exit `2`: pass `--base`.
 
 ## Commands
 
@@ -53,7 +51,7 @@ jobs:
       - uses: fitzss/gitbills@v0.3.0   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
-No checkout and no pull request code run: [docs/github-action.md](docs/github-action.md).
+No checkout and no pull request code run (or use `pull_request` with `permissions: {contents: read}` and `comment: 'false'` for a zero-write `$GITHUB_STEP_SUMMARY` Maintainer Cockpit): [docs/github-action.md](docs/github-action.md).
 
 ## Executable AGENTS.md
 

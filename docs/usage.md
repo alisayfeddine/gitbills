@@ -53,8 +53,8 @@ packages installs them (`--test "npm ci && npm test"`) or finds them through `NO
 `--json` prints `gitbills-proof/1`: the verdict, the base, merge base and head commits, `diff_sha256`, the test and
 implementation files, each run's exit code, duration and output excerpt (the last 600 characters of stdout and stderr
 as they arrived, plain ASCII, ANSI codes dropped, credentials and secrets `[REDACTED]`; Node and Python may interleave
-the two streams differently), and preflight's verdict, grade, signal count and slop score. `--markdown` prints one
-receipt line for the pull request. Exit 0: proven; 1: not proven; 2: nothing to prove, or bad input. The checkout is
+the two streams differently), and preflight's verdict, grade, signal count and slop score. `--markdown` prints a
+receipt for the pull request (with collapsible `<details>` reproduction when proven). Exit 0: proven; 1: not proven; 2: nothing to prove, or bad input. The checkout is
 never touched, and the worktree is removed whatever happens.
 
 ## standing

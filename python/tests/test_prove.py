@@ -8,7 +8,7 @@ import time
 import unittest
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
-from gitbills import PROOF_PROTOCOL, classify_proof_files, prove_checkout
+from gitbills import PROOF_PROTOCOL, UVX_COMMAND, classify_proof_files, prove_checkout
 from gitbills.cli import main
 from gitbills.mcp import handle_mcp_message
 from gitbills.text import GitBillsError
@@ -105,8 +105,29 @@ class ProveTest(unittest.TestCase):
         self.assertTrue(os.path.basename(ran).startswith('gitbills-prove-') and not ran.startswith(d), ran)
         self.assertFalse(os.path.exists(ran))
         self.assertEqual(r['preflight'], {'verdict': 'ready', 'risk_grade': 'A', 'signal_count': 0, 'slop_score': 0})
-        self.assertEqual(r['markdown_receipt'], '**GitBills Execution Proof (`gitbills-proof/1`):** `PROVEN` at commit `%s` on base `%s` | '
-                         'Fail-before `exit 1` -> Pass-after `exit 0` | Security `A` (0 signals)' % (head[:12], r['base_sha'][:12]))
+        self.assertEqual(r['markdown_receipt'], '\n'.join([
+            '**GitBills Execution Proof (`gitbills-proof/1`):** `PROVEN` at commit `%s` on base `%s` | '
+            'Fail-before `exit 1` -> Pass-after `exit 0` | Security `A` (0 signals)' % (head[:12], r['base_sha'][:12]),
+            '<details><summary>Execution details &amp; reproduction (gitbills-proof/1)</summary>',
+            '',
+            '- Test files (`1`): `tests/check_calc.py`',
+            '- Implementation files (`1`): `src/calc.py`',
+            '- Reproduce: `%s prove --base main`' % UVX_COMMAND,
+            '',
+            '</details>',
+        ]))
+        with_repo = self.prove(d, repo='Octo/Repo')
+        self.assertEqual(with_repo['repo'], 'octo/repo')
+        self.assertIn('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>', with_repo['markdown_receipt'])
+        hd, _ = self.scratch({'src/`[x](evil.invalid)`.py': FIXED,
+                              'tests/test_`evil`.py': ('import importlib.util, sys\n'
+                                                       'spec = importlib.util.spec_from_file_location("c", "src/`[x](evil.invalid)`.py")\n'
+                                                       'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+                                                       'sys.exit(0 if m.add(2, 3) == 5 else 1)\n')})
+        hostile = self.prove(hd, command=[PY, '-B', 'tests/test_`evil`.py'])
+        self.assertEqual(hostile['verdict'], 'proven')
+        self.assertIn("- Test files (`1`): `tests/test_'evil'.py`", hostile['markdown_receipt'])
+        self.assertIn("- Implementation files (`1`): `src/'[x](evil.invalid)'.py`", hostile['markdown_receipt'])
         self.assertEqual(self.worktrees(git), 1)
         self.assertEqual((git('rev-parse', 'HEAD'), git('status', '--porcelain')), (head, status))
 
@@ -215,11 +236,14 @@ class ProveTest(unittest.TestCase):
         code, out, err = run(['prove', '--base', 'main', '--json', '--test-file', 'checks/verify.py', '--test-file=tests/check_calc.py', '--', *COMMAND])
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)['test_files'], ['checks/verify.py', 'tests/check_calc.py'])
-        code, out, err = run(['prove', '--base=main', '--markdown', '--test', '"%s" -B tests/check_calc.py' % PY])
+        code, out, err = run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', '"%s" -B tests/check_calc.py' % PY])
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith('**GitBills Execution Proof (`gitbills-proof/1`):** `PROVEN`'))
+        self.assertIn('<details><summary>Execution details &amp; reproduction (gitbills-proof/1)</summary>', out)
+        self.assertTrue(out.endswith('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>'), out)
         code, out, err = run(['prove', '--base', 'main', '--timeout', '30', '--', *COMMAND])
         self.assertEqual(code, 0, err)
+        self.assertNotIn('<details>', out)
         self.assertTrue(out.endswith('\n  Fail-before:\n    | add(2, 3) is -1\n  Pass-after:\n    | add(2, 3) is 5'), out)
         for argv in (['prove'], ['prove', '--test', 'x', '--', 'y'], ['prove', '--timeout', '0', '--', 'x'], ['prove', '--timeout', 'abc', '--', 'x'],
                      ['prove', '--json', '--markdown', '--', 'x'], ['prove', 'stray', '--', 'x'], ['prove', '--'], ['prove', '--base', 'nope', '--', PY]):

@@ -36,7 +36,8 @@ import time
 
 from .local import AUTO_BASES, detect_github_repo, find_executable, find_repo_root, preflight_checkout, run_git
 from .scan import RULES
-from .text import decode_utf8, display_text, fail, has_lone_surrogate, js_len, js_trim
+from .text import decode_utf8, display_text, fail, has_lone_surrogate, js_len, js_trim, md_code
+from .version import UVX_COMMAND
 from .vouch import clean_repo
 
 PROOF_PROTOCOL = 'gitbills-proof/1'
@@ -246,20 +247,38 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
     parts = classify_proof_files(list(deleted), named)
     tests, impl = parts['test_files'], parts['impl_files']
 
+    def md_files(a):
+        return ', '.join(md_code(_plain(p), 120) for p in a[:8]) + (', `+%d more`' % (len(a) - 8) if len(a) > 8 else '')
+
     def proof(verdict, pr=None, fb=None, pa=None):
         def st(s):
             return 'not run' if not s else 'timeout' if s['timed_out'] else 'exit %d' % s['exit_code']
         pf = None if pr is None else {'verdict': pr['verdict'], 'risk_grade': pr['risk_grade'], 'signal_count': pr['signal_count'],
                                       'slop_score': pr['slop_score']}
         security = '`not run`' if pf is None else '`%s` (%d signal%s)' % (pf['risk_grade'], pf['signal_count'], '' if pf['signal_count'] == 1 else 's')
+        head_line = ('**GitBills Execution Proof (`%s`):** `%s` at commit `%s` on base `%s` | Fail-before `%s` -> '
+                     'Pass-after `%s` | Security %s' % (PROOF_PROTOCOL, verdict.upper(), head[:12], base_sha[:12], st(fb),
+                                                        st(pa), security))
+        if verdict == 'proven':
+            details = [
+                '<details><summary>Execution details &amp; reproduction (%s)</summary>' % PROOF_PROTOCOL,
+                '',
+                '- Test files (`%d`): %s' % (len(tests), md_files(tests)),
+                '- Implementation files (`%d`): %s' % (len(impl), md_files(impl)),
+                '- Reproduce: `%s prove --base %s`' % (UVX_COMMAND, base_ref),
+                *(['- Queue &amp; receipt: https://gitbills.com/%s' % slug] if slug else []),
+                '',
+                '</details>',
+            ]
+            receipt = head_line + '\n' + '\n'.join(details)
+        else:
+            receipt = head_line
         return {'protocol': PROOF_PROTOCOL, 'verdict': verdict,
                 'exit_code': 0 if verdict == 'proven' else 2 if re.match(r'empty|no_', verdict) else 1, 'base_ref': base_ref,
                 'base_sha': base_sha, 'merge_base_sha': mb, 'head_sha': head, 'diff_sha256': None if pr is None else pr['diff_sha256'],
                 'repo': slug, 'test_command': shown, 'test_files': tests, 'impl_files': impl, 'fail_before': fb, 'pass_after': pa,
                 'preflight': pf,
-                'markdown_receipt': '**GitBills Execution Proof (`%s`):** `%s` at commit `%s` on base `%s` | Fail-before `%s` -> '
-                                    'Pass-after `%s` | Security %s' % (PROOF_PROTOCOL, verdict.upper(), head[:12], base_sha[:12], st(fb),
-                                                                      st(pa), security)}
+                'markdown_receipt': receipt}
 
     if not deleted:
         return proof('empty_diff')
@@ -330,7 +349,7 @@ def format_proof_terminal(r) -> str:
     """A proof as terminal lines (src/prove.js formatProofTerminal)."""
     def listed(a):
         return (', '.join(display_text(p, 120) for p in a[:8]) + (' +%d' % (len(a) - 8) if len(a) > 8 else '')) or 'none'
-    lines = [r['markdown_receipt'].replace('**', '').replace('`', ''), '  Test files: ' + listed(r['test_files']),
+    lines = [r['markdown_receipt'].split('\n', 1)[0].replace('**', '').replace('`', ''), '  Test files: ' + listed(r['test_files']),
              '  Implementation files: ' + listed(r['impl_files'])]
     for name, s in (('Fail-before', r['fail_before']), ('Pass-after', r['pass_after'])):
         if s:

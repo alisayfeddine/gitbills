@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync, spawn} from 'node:child_process';
 import {ROOT} from './helpers.js';
-import {main, proveCheckout, classifyProofFiles, handleMcpMessage, PROOF_PROTOCOL} from '../src/index.js';
+import {main, proveCheckout, classifyProofFiles, handleMcpMessage, PROOF_PROTOCOL, UVX_COMMAND} from '../src/index.js';
 
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 const skip = !hasGit && 'git is not installed';
@@ -74,8 +74,26 @@ test('a genuine fix: fails on the merge base, passes merged onto the moved base;
   assert.ok(path.basename(ran).startsWith('gitbills-prove-') && !ran.startsWith(dir), ran);
   assert.ok(!fs.existsSync(ran), 'the temporary worktree is gone');
   assert.deepEqual(r.preflight, {verdict: 'ready', risk_grade: 'A', signal_count: 0, slop_score: 0});
-  assert.equal(r.markdown_receipt, `**GitBills Execution Proof (\`gitbills-proof/1\`):** \`PROVEN\` at commit \`${head.slice(0, 12)}\` on base `
-    + `\`${r.base_sha.slice(0, 12)}\` | Fail-before \`exit 1\` -> Pass-after \`exit 0\` | Security \`A\` (0 signals)`);
+  assert.equal(r.markdown_receipt, [
+    `**GitBills Execution Proof (\`gitbills-proof/1\`):** \`PROVEN\` at commit \`${head.slice(0, 12)}\` on base \`${r.base_sha.slice(0, 12)}\` | Fail-before \`exit 1\` -> Pass-after \`exit 0\` | Security \`A\` (0 signals)`,
+    '<details><summary>Execution details &amp; reproduction (gitbills-proof/1)</summary>',
+    '',
+    '- Test files (`1`): `test/calc.test.cjs`',
+    '- Implementation files (`1`): `src/calc.cjs`',
+    `- Reproduce: \`${UVX_COMMAND} prove --base main\``,
+    '',
+    '</details>',
+  ].join('\n'));
+  const withRepo = await prove(dir, {repo: 'Octo/Repo'});
+  assert.equal(withRepo.repo, 'octo/repo');
+  assert.ok(withRepo.markdown_receipt.includes('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>'));
+  assert.ok(withRepo.markdown_receipt.split('\n')[0].includes('gitbills-proof/1') && withRepo.markdown_receipt.split('\n')[0].includes('`PROVEN`'));
+  const hostile = await proveCheckout({cwd: scratch({'src/`[x](evil.invalid)`.cjs': FIXED,
+    'test/`evil`.test.cjs': 'const {add} = require("../src/`[x](evil.invalid)`.cjs");\nprocess.exit(add(2, 3) === 5 ? 0 : 1);\n'}).dir,
+    base: 'main', command: [NODE, 'test/`evil`.test.cjs'], env});
+  assert.equal(hostile.verdict, 'proven');
+  assert.match(hostile.markdown_receipt, /- Test files \(`1`\): `test\/'evil'\.test\.cjs`/);
+  assert.match(hostile.markdown_receipt, /- Implementation files \(`1`\): `src\/'\[x\]\(evil\.invalid\)'\.cjs`/);
   assert.equal(worktrees(git), 1);
   assert.deepEqual([git('rev-parse', 'HEAD'), git('status', '--porcelain')], [head, status]);
   assert.equal(fs.readFileSync(path.join(dir, 'scratch.txt'), 'utf8'), 'uncommitted work\n');
@@ -198,12 +216,15 @@ test('gitbills prove: argv after --, --test through the shell, repeatable --test
     'test/calc.test.cjs']);
   assert.equal(json.code, 0, json.err);
   assert.deepEqual(JSON.parse(json.out).test_files, ['checks/verify.cjs', 'test/calc.test.cjs']);
-  const md = await run(['prove', '--base=main', '--markdown', '--test', `"${NODE}" test/calc.test.cjs`]);
+  const md = await run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', `"${NODE}" test/calc.test.cjs`]);
   assert.equal(md.code, 0, md.err);
   assert.match(md.out, /^\*\*GitBills Execution Proof \(`gitbills-proof\/1`\):\*\* `PROVEN`/);
+  assert.match(md.out, /<details><summary>Execution details &amp; reproduction \(gitbills-proof\/1\)<\/summary>/);
+  assert.match(md.out, /- Queue &amp; receipt: https:\/\/gitbills\.com\/octo\/repo\n\n<\/details>$/);
   const term = await run(['prove', '--base', 'main', '--timeout', '30', '--', NODE, 'test/calc.test.cjs']);
   assert.equal(term.code, 0, term.err);
   assert.match(term.out, /^GitBills Execution Proof \(gitbills-proof\/1\): PROVEN at commit [0-9a-f]{12} on base [0-9a-f]{12} \| Fail-before exit 1/);
+  assert.ok(!term.out.includes('<details>'), 'terminal output has no HTML details block');
   assert.match(term.out, /\n  Fail-before:\n    \| add\(2, 3\) is -1\n  Pass-after:\n    \| add\(2, 3\) is 5$/);
   const passed = await run(['prove', '--base', 'main', '--', NODE, 'checks/verify.cjs', '--json']);
   assert.equal(passed.code, 0, 'what follows -- belongs to the program, even --json');
@@ -264,7 +285,7 @@ test('the Node and Python CLIs print the same proof, verdict for verdict', {skip
     {'src/calc.cjs': 'exports.add = (a, b) => b - a;\n'})];
   for (const [i, {dir}] of cases.entries()) {
     for (const view of i ? ['--json'] : ['--json', '--markdown', null]) {
-      const argv = ['prove', '--base', 'main', ...(view ? [view] : []), '--', NODE, 'test/calc.test.cjs'];
+      const argv = ['prove', '--base', 'main', ...(i === 0 && view === '--markdown' ? ['--repo', 'octo/repo'] : []), ...(view ? [view] : []), '--', NODE, 'test/calc.test.cjs'];
       // One after the other: two runs at once in one checkout would each prune worktrees while the other works.
       const n = await cli(NODE, [path.join(ROOT, 'bin/gitbills.js'), ...argv], dir);
       const p = await cli(pythonCmd(), ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',

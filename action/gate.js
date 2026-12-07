@@ -41,9 +41,38 @@ export function cleanText(v, max) {
 
 function readEvent(file) {
   if (!file) return {};
-  const st = fs.statSync(file);
-  if (!st.isFile() || st.size > 25_000_000) throw new GitBillsError('invalid_event', 'GITHUB_EVENT_PATH is not a readable event file.');
+  const st = fs.lstatSync(file);
+  if (st.isSymbolicLink() || !st.isFile() || st.size > 25_000_000) {
+    throw new GitBillsError('invalid_event', 'GITHUB_EVENT_PATH is not a readable regular event file.');
+  }
   return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+function checkNotSymlink(file, label) {
+  if (!file) return;
+  let st = null;
+  try { st = fs.lstatSync(file); } catch (e) {
+    if (e?.code === 'ENOENT') return;
+    throw new GitBillsError('invalid_file', `${label} cannot be inspected.`);
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new GitBillsError('symlink_refused', `${label} is a symbolic link or not a regular file: refused.`);
+  }
+}
+
+function appendSafeFile(file, text, label) {
+  checkNotSymlink(file, label);
+  const flags = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try { fd = fs.openSync(file, flags, 0o600); } catch {
+    throw new GitBillsError('symlink_refused', `${label} could not be opened safely as a regular file.`);
+  }
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new GitBillsError('symlink_refused', `${label} is not a regular file: refused.`);
+    fs.writeSync(fd, text, null, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function safePath(p, fallback) {
@@ -121,31 +150,49 @@ function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
   return [...out, ...evaluatePolicy(parsed, {...rules, max_files_changed: null, max_lines_changed: null}, {title, body, policyPath})];
 }
 
-function summaryMarkdown({repo, number, report, standing, effective, verdict, extra, receiptUrl, scanned}) {
+function summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned}) {
+  const safeRepo = cleanRepo(repo);
+  if (!Number.isSafeInteger(number) || number < 1) throw new GitBillsError('invalid_input', 'PR number must be a positive integer.');
+  const safeOrigin = cleanOrigin(origin);
+  const prReceiptUrl = `${safeOrigin}/${safeRepo}/pull/${number}`;
+  const queueUrl = `${safeOrigin}/${safeRepo}`;
   const head = standing.head ? standing.head.slice(0, 12) : '?';
   const policy = !report.policy.found ? 'none' : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
-  const grade = scanned ? `**Grade** \`${report.risk_grade}\` (risk ${report.risk_score}/100) | **Slop** ${report.slop_score}/100` : '**Grade** not scanned';
-  const lines = [MARKER, `### GitBills PR Gate: \`${verdict}\``, '',
-    `**Commit** \`${head}\` | ${grade} | **AGENTS.md** ${policy} | **Standing** \`${standing.standing}\``, ''];
+  const vouchedStanding = `${mdCode(standing.standing, 40)}${vouchSource ? ` (${mdCode(vouchSource, 80)})` : ''}`;
+  const metrics = scanned
+    ? `**14-Rule Security** ${mdCode(report.risk_grade, 4)} (risk ${count(report.risk_score)}/100) | **Layer 1 Diff Check** \`${count(report.slop_score)}/100\``
+    : '**14-Rule Security** `not scanned` | **Layer 1 Diff Check** `not scanned`';
+  const lines = [
+    MARKER,
+    `### GitBills PR Gate: ${mdCode(verdict, 40)}`,
+    '',
+    `**Commit** \`${head}\` | ${metrics} | **AGENTS.md** \`${policy}\` | **VOUCHED.td** ${vouchedStanding}`,
+    '',
+  ];
   for (const e of extra) lines.push(`- ${e}`);
   if (extra.length) lines.push('');
   const shown = report.signals.filter(s => s.severity !== 'info').slice(0, 25);
   if (shown.length) {
     lines.push('| Severity | Finding | Where | Fix |', '|---|---|---|---|');
     for (const s of shown) {
+      const sev = ['critical', 'high', 'medium', 'low', 'info'].includes(s.severity) ? s.severity : mdCode(s.severity, 20);
       const where = s.path ? `${mdCode(s.path, 100)}${Number.isSafeInteger(s.line) ? ` line ${s.line}` : ''}` : '-';
       const what = s.detail && s.detail !== s.rule && s.source !== 'policy' ? `${s.rule}/${s.detail}` : s.rule;
-      lines.push(`| ${s.severity} | ${mdCode(what, 80)} | ${where} | ${s.remediation.replace(/\|/g, '/')} |`);
+      const finding = s.source === 'policy' && s.detail ? `${mdCode(what, 80)} (${mdCode(s.detail, 80)})` : mdCode(what, 80);
+      const fix = String(s.remediation ?? '').replace(/[\r\n]+/g, ' ').replace(/\|/g, '/');
+      lines.push(`| ${sev} | ${finding} | ${where} | ${fix} |`);
     }
+    const hiddenAboveInfo = report.signals.filter(s => s.severity !== 'info').length - shown.length;
+    if (hiddenAboveInfo > 0) lines.push('', `_${hiddenAboveInfo} more finding(s) omitted; open the full PR receipt below._`);
     lines.push('');
   } else if (scanned) lines.push('No findings above info: the 14 security rules, the slop heuristics and the AGENTS.md policy all pass.', '');
   if ((effective === 'newcomer' || effective === 'bot') && standing.head) {
-    lines.push(`Not vouched for yet: a maintainer who has read commit [\`${head}\`](${commitLink(repo, number, standing.head)}) can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
+    lines.push(`Not vouched for yet: a maintainer who has read commit [\`${head}\`](${commitLink(safeRepo, number, standing.head)}) can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
   }
   if (standing.vouched_by.length) lines.push(`Vouched for this commit by ${standing.vouched_by.map(l => mdCode(l, 40)).join(', ')}.`, '');
   if (standing.scouts.length) lines.push(`Scout co-signs for this commit: ${standing.scouts.map(l => mdCode(l, 40)).join(', ')}.`, '');
-  lines.push(`<sub>GitBills PR Gate ${VERSION} (${report.protocol}, ${report.rules_checked} security rules) read ${repo}#${number} through the GitHub API: no checkout, no code run.`
-    + `${receiptUrl ? ` [Receipt](${receiptUrl})` : ''}</sub>`);
+  lines.push(`**Maintainer Cockpit:** [Open PR Receipt on GitBills](${prReceiptUrl}) | [Triage ${safeRepo} Open PR Queue](${queueUrl}) | CLI: \`gh extension install fitzss/gh-bills\``, '');
+  lines.push(`<sub>GitBills PR Gate ${VERSION} (${report.protocol}, ${report.rules_checked} security rules) read ${safeRepo}#${number} through the GitHub API: no checkout, no code run. [Receipt](${prReceiptUrl})</sub>`);
   return lines.join('\n');
 }
 
@@ -163,6 +210,8 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   const vouchPaths = env.GITBILLS_VOUCH_FILE && env.GITBILLS_VOUCH_FILE.trim() ? [safePath(env.GITBILLS_VOUCH_FILE, null)] : [...VOUCH_FILES];
   const requireVouchInput = (env.GITBILLS_REQUIRE_VOUCH || 'false').trim().toLowerCase() === 'true';
   const repo = cleanRepo(env.GITHUB_REPOSITORY);
+  checkNotSymlink(env.GITHUB_STEP_SUMMARY, 'GITHUB_STEP_SUMMARY');
+  checkNotSymlink(env.GITHUB_OUTPUT, 'GITHUB_OUTPUT');
   const event = readEvent(env.GITHUB_EVENT_PATH);
   const eventName = env.GITHUB_EVENT_NAME || '';
 
@@ -340,7 +389,7 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   const hardBlocked = verdict === 'blocked_security' || verdict === 'blocked_slop';
   const held = requireVouch && (effective === 'newcomer' || effective === 'bot');
   if (standing.standing === 'denounced') {
-    extra.push(`The author is denounced in ${vouchSource}: blocked by this repository's policy.`);
+    extra.push(`The author is denounced in ${mdCode(vouchSource, 80)}: blocked by this repository's policy.`);
     if (!hardBlocked) verdict = 'blocked_policy';
   } else if (held) {
     extra.push(`This repository requires a maintainer vouch for ${effective === 'bot' ? 'bot accounts VOUCHED.td does not list' : 'first-time contributors'} (AGENTS.md or require-vouch).`);
@@ -365,13 +414,13 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   if (now !== headSha) {
     extra.unshift(`The pull request moved to ${now ? `\`${now.slice(0, 12)}\`` : 'an unknown commit'} while this run read \`${headSha.slice(0, 12)}\`: this report is stale, so the run fails. The new head gets its own run.`);
   }
-  const summary = summaryMarkdown({repo, number, report, standing, effective, verdict, extra, receiptUrl: report.receipt_url, scanned: !tooLarge});
-  if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+  const summary = summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned: !tooLarge});
+  if (env.GITHUB_STEP_SUMMARY) appendSafeFile(env.GITHUB_STEP_SUMMARY, `${summary}\n`, 'GITHUB_STEP_SUMMARY');
   if (env.GITHUB_OUTPUT) {
     const q = v => (tooLarge ? '?' : v);
-    fs.appendFileSync(env.GITHUB_OUTPUT, [`verdict=${verdict}`, `risk-grade=${q(report.risk_grade)}`, `risk-score=${q(report.risk_score)}`,
+    appendSafeFile(env.GITHUB_OUTPUT, [`verdict=${verdict}`, `risk-grade=${q(report.risk_grade)}`, `risk-score=${q(report.risk_score)}`,
       `slop-score=${q(report.slop_score)}`, `standing=${standing.standing}`, `head-sha=${headSha}`,
-      `receipt-url=${report.receipt_url ?? ''}`].join('\n') + '\n');
+      `receipt-url=${report.receipt_url ?? ''}`].join('\n') + '\n', 'GITHUB_OUTPUT');
   }
   if (now !== headSha) {
     log(`::error title=GitBills PR Gate::${escData(`${repo}#${number} moved from ${headSha} to ${now ?? 'an unknown commit'} during this run: re-run the gate on the new head.`)}`);
