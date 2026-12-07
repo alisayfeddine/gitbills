@@ -1,0 +1,19 @@
+# Hooks for https://pre-commit.com. pre-commit installs this repository's Python package (standard library
+# only, no dependencies) into its own environment and runs the gitbills console script. Both hooks are offline.
+- id: gitbills-preflight
+  name: GitBills PR Preflight (security, slop & AGENTS.md)
+  description: Offline pre-PR check for leaked secrets, Trojan Source bidi, supply-chain patterns, AI scratch artifacts, and AGENTS.md policy.
+  entry: gitbills preflight
+  language: python
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push, manual]
+  minimum_pre_commit_version: '3.2.0'
+- id: gitbills-policy
+  name: GitBills Validate AGENTS.md Policy
+  description: Validates the AGENTS.md Pull requests from agents directives; fails when the root AGENTS.md has no such section, and lists every line it does not read.
+  entry: gitbills policy
+  language: python
+  files: '(^|/)\.github/AGENTS\.md$|(^|/)AGENTS\.md$'
+  pass_filenames: false
+  minimum_pre_commit_version: '3.2.0'

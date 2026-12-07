@@ -7,15 +7,15 @@ A CLI and MCP server for contributors and their coding agents, a GitHub Action f
 Node 18+ or Python 3.10+, MIT.
 
 ```sh
-uvx --from gitbills==0.2.0 gitbills preflight          # Python, from PyPI
-npx --yes github:fitzss/gitbills#v0.2.0 preflight      # Node, from the GitHub tag (npm's gitbills is not ours yet)
+uvx --from gitbills==0.2.1 gitbills preflight          # Python, from PyPI
+npx --yes github:fitzss/gitbills#v0.2.1 preflight      # Node, from the GitHub tag (npm's gitbills is not ours yet)
 ```
 
-Both give the same answers, byte for byte ([pinned installs](docs/usage.md)).
+Both give the same answers, byte for byte ([docs/usage.md](docs/usage.md)).
 
-`preflight` reads your branch's diff and the base branch's `AGENTS.md`, decides in about a millisecond and **sends
-nothing**: [14 security rules](docs/rules.md), slop heuristics and the [AGENTS.md policy](docs/agents-md.md). Exit `0`:
-open the pull request. Exit `1`: fix what it lists first. Exit `2`: it could not check (pass `--base`).
+`preflight` reads your branch's diff and the base branch's `AGENTS.md`, decides in ~1 ms and **sends nothing**:
+[14 security rules](docs/rules.md), slop checks and [AGENTS.md policy](docs/agents-md.md). Exit `0`: open the PR.
+Exit `1`: fix what it lists. Exit `2`: pass `--base`.
 
 ## Commands
 
@@ -24,9 +24,19 @@ open the pull request. Exit `1`: fix what it lists first. Exit `2`: it could not
 - `gitbills triage OWNER/REPO`, `gitbills receipt OWNER/REPO#N`: read gitbills.com.
 - `gitbills standing LOGIN [--markdown]`: pull requests merged and closed outside their own repositories, tier, bursts.
 - `gitbills vouch OWNER/REPO#N SHA [--scout] [--post]`: a vouch for one exact 40-hex commit (`--post` uses `gh`).
-- `gitbills mcp`: the same as MCP tools, `claude mcp add gitbills -- uvx --from gitbills==0.2.0 gitbills mcp` ([docs/mcp.md](docs/mcp.md)).
+- `gitbills mcp`: the same as MCP tools, `claude mcp add gitbills -- uvx --from gitbills==0.2.1 gitbills mcp` ([docs/mcp.md](docs/mcp.md)).
 
-**Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO`.
+**Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
+[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.2.1`): `gitbills-preflight`
+and `gitbills-policy`. Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## MCP directories
+
+[![fitzss/gitbills MCP server](https://glama.ai/mcp/servers/fitzss/gitbills/badges/score.svg)](https://glama.ai/mcp/servers/fitzss/gitbills)
+
+`gitbills mcp` is `io.github.fitzss/gitbills` in the
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.fitzss/gitbills) and on
+[Glama](https://glama.ai/mcp/servers/fitzss/gitbills) ([llms-install.md](llms-install.md)).
 
 ## GitHub Action
 
@@ -38,7 +48,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@v0.2.0   # pin the release's commit SHA; never add a checkout of the pull request here
+      - uses: fitzss/gitbills@v0.2.1   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
 No checkout and no pull request code run: [docs/github-action.md](docs/github-action.md).
@@ -49,7 +59,7 @@ No checkout and no pull request code run: [docs/github-action.md](docs/github-ac
 
 ```md
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.2.0 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.2.1 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 25
 - Max lines changed: 800
 - Tests: required for code changes

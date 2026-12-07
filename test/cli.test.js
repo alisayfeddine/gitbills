@@ -30,7 +30,7 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.2.0');
+  assert.equal((await run(['--version'])).out, '0.2.1');
   const help = await run([]);
   assert.equal(help.code, 0);
   for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing']) assert.match(help.out, new RegExp(`gitbills ${c}`));

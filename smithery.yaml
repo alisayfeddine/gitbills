@@ -1,0 +1,13 @@
+# Smithery configuration for GitBills: a zero-credential stdio launch of `gitbills mcp`.
+# The command matches server.json (io.github.fitzss/gitbills) and docs/mcp.md; bump the pin with each release.
+startCommand:
+  type: stdio
+  configSchema:
+    # No settings and no secrets. Preflight runs offline; triage, standing and remote policy read public data.
+    type: object
+    properties: {}
+  commandFunction:
+    # A JS function that turns the (empty) config into the command that starts the MCP server on stdio.
+    |-
+    (config) => ({ command: 'uvx', args: ['--from', 'gitbills==0.2.1', 'gitbills', 'mcp'] })
+  exampleConfig: {}
