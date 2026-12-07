@@ -59,10 +59,11 @@ def _inside(d, root):
     return rel == '.' or not (rel == '..' or rel.startswith('..' + os.sep) or os.path.isabs(rel))
 
 
-def find_executable(name, env=None, untrusted_dirs=()):
-    """An executable by absolute path from PATH, skipping relative entries, folders inside untrusted_dirs and any
-    node_modules folder; None if none."""
+def find_executable(name, env=None, untrusted_dirs=(), exts=None):
+    """An executable (name plus one of `exts`, by default .exe on Windows and nothing elsewhere) by absolute path from
+    PATH, skipping relative entries, folders inside untrusted_dirs and any node_modules folder; None if none."""
     env = os.environ if env is None else env
+    exts = ('.exe' if _WIN else '',) if exts is None else exts
     roots = [r for r in (_real(d) for d in untrusted_dirs) if r]
     path_var = env.get('PATH') or env.get('Path') or env.get('path') or ''
     for raw in path_var.split(os.pathsep):
@@ -72,13 +73,13 @@ def find_executable(name, env=None, untrusted_dirs=()):
         real = _real(d)
         if not real or any(seg.lower() == 'node_modules' for seg in re.split(r'[\\/]', real)) or any(_inside(real, r) for r in roots):
             continue
-        cand = os.path.join(real, name + '.exe' if _WIN else name)
-        try:
-            if not os.path.isfile(cand) or (not _WIN and not os.access(cand, os.X_OK)):
-                continue
-        except OSError:
-            continue
-        return cand
+        for ext in exts:
+            cand = os.path.join(real, name + ext)
+            try:
+                if os.path.isfile(cand) and (_WIN or os.access(cand, os.X_OK)):
+                    return cand
+            except OSError:
+                pass
     return None
 
 

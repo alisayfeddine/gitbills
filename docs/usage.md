@@ -23,6 +23,40 @@ repository's [AGENTS.md policy](agents-md.md): file and line caps, tests, protec
 issue links, AI disclosure, `Dependencies: none`, vouches and who may open agent pull requests. A change that edits
 `AGENTS.md` or `VOUCHED.td` under a policy is flagged.
 
+## prove
+
+`gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]` shows
+that the change's tests are real. It takes what HEAD commits since its merge base with the base (`--base`, else
+`upstream`'s, `origin`'s or the local `main` branch) and runs the command twice in a detached worktree under the
+system's temporary folder:
+
+1. Fail-before: the merge base with only the change's test files (deleted ones removed). The command must fail, or the
+   verdict is `tautological_test`: the tests pass without the implementation.
+2. Pass-after: the base with HEAD merged into it (no commit). The command must pass: `proven`, else `fix_failed`; a
+   change that does not merge is `merge_conflict`.
+
+Test files are the ones `--test-file` names (repeatable), else every changed path in a `test`, `tests`, `__tests__`,
+`spec`, `specs` or `mdtest` folder or named like `a.test.js`, `a_test.go` or `test_a.py`; the rest is the
+implementation. Without either, or without a change, it says `no_test_changes`, `no_impl_changes` or `empty_diff`
+(exit 2). preflight runs first, and a change it blocks never runs (`blocked_preflight`).
+
+The command after `--` is argv, run without a shell from an absolute `PATH` entry (a Windows `.cmd` or `.bat`, such as
+`npm`, goes through `cmd.exe` with every argument quoted, and refuses `"`, `%`, `!` and line breaks); `--test "CMD"`
+runs one shell command instead. Each run has `--timeout` seconds (1 to 600, default 120), then its process group (on
+Windows its process tree) is killed: `timeout_before` or `timeout_after`. Variables named like credentials (ending, in
+any case, in `TOKEN`, `SECRET`, `SECRET_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`, `API_KEY` or `APIKEY`, `PASSWORD`, `PASSWD`,
+`PASSPHRASE` or `CREDENTIALS`, as `gh bills prove` scrubs them) and every `GIT_*` variable are kept from the
+command, which gets `CI=1`, `GIT_TERMINAL_PROMPT=0` and `NO_COLOR=1`. `PATH`, `VIRTUAL_ENV` and `NODE_PATH` pass
+through, so an activated virtualenv works; the worktree holds tracked files only, so a test that needs installed
+packages installs them (`--test "npm ci && npm test"`) or finds them through `NODE_PATH`.
+
+`--json` prints `gitbills-proof/1`: the verdict, the base, merge base and head commits, `diff_sha256`, the test and
+implementation files, each run's exit code, duration and output excerpt (the last 600 characters of stdout and stderr
+as they arrived, plain ASCII, ANSI codes dropped, credentials and secrets `[REDACTED]`; Node and Python may interleave
+the two streams differently), and preflight's verdict, grade, signal count and slop score. `--markdown` prints one
+receipt line for the pull request. Exit 0: proven; 1: not proven; 2: nothing to prove, or bad input. The checkout is
+never touched, and the worktree is removed whatever happens.
+
 ## standing
 
 `gitbills standing LOGIN` asks GitHub's public search (three requests: set `GITHUB_TOKEN` for more than 10 a minute)
@@ -48,7 +82,7 @@ Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --a
 ## For agents, editors and containers
 
 - [SKILL.md](../SKILL.md): `hermes skills install fitzss/gitbills`.
-- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage and standing as tools.
+- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing and prove as tools.
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
@@ -61,7 +95,8 @@ Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --a
 `evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.2.2`) and
 `evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.2.2`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
-`parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both. How git, files and the network are handled:
+`parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both, and `proveCheckout({cwd, base, command})` /
+`prove_checkout(cwd, base, command)` return the same `gitbills-proof/1` proof. How git, files and the network are handled:
 [security.md](security.md).
 
 Tests: `node --test test/` and `python -B -m unittest discover -s python/tests` (more in [AGENTS.md](../AGENTS.md)).

@@ -27,7 +27,8 @@ Python runs this release from PyPI (`gitbills==0.2.2`); Node runs its tag from G
 - Python 3.10+: `uvx --from gitbills==0.2.2 gitbills --help`
 - Node 18+: `npx --yes github:fitzss/gitbills#v0.2.2 --help`
 - MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.2.2 gitbills mcp` serves
-  `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage` and `gitbills_standing` (docs/mcp.md).
+  `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage`, `gitbills_standing` and `gitbills_prove`
+  (docs/mcp.md).
 - Hermes: `hermes skills install fitzss/gitbills`. OpenClaw: `clawhub install @fitzss/gitbills`, or add this SKILL.md
   from github.com/fitzss/gitbills.
 - Cursor, Windsurf and Claude Code: add the rule `gitbills preflight --claude-rule` prints to your agent instructions
@@ -45,10 +46,17 @@ Python runs this release from PyPI (`gitbills==0.2.2`); Node runs its tag from G
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.
    - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists, then run it again.
    - Exit 2: it could not check (bad input, or no base it can trust): fix that, pass `--base`, and run it again.
-3. Never call `gh pr create` while preflight exits 1 or 2. Never get a pass by deleting or skipping tests, by editing
+3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.2.2 prove --base origin/main -- <test command>`
+   (argv, such as `-- pytest -q tests/test_x.py` or `-- node --test test/x.test.js`). In a temporary worktree, the
+   change's test files alone must fail on the merge base and the change merged onto the base must pass.
+   - Exit 0 (`proven`): paste its `--markdown` line under the preflight receipt.
+   - Exit 1: `tautological_test` (the test passes without your change: make it test the fix), `fix_failed`,
+     `merge_conflict` (rebase), a timeout, or `blocked_preflight`. Exit 2: no test or no code changed (add a
+     regression test, or name it with `--test-file`).
+4. Never call `gh pr create` while preflight exits 1 or 2. Never get a pass by deleting or skipping tests, by editing
    AGENTS.md (the base branch's copy is the one read), by adding AI scratch files (CLAUDE.md, .cursor/, solution.md) or
    by moving a secret somewhere else: remove and rotate it.
-4. Paste the two-line receipt into the PR body. Once `gh pr create` returns the number N, the commit-pinned receipt is
+5. Paste the two-line receipt into the PR body. Once `gh pr create` returns the number N, the commit-pinned receipt is
    `https://gitbills.com/OWNER/REPO/pull/N` (run `gitbills receipt OWNER/REPO#N`); re-run with `--pr N` to link it.
 
 ## Triage a maintainer's queue

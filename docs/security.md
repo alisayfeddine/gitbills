@@ -3,7 +3,9 @@
 - **Offline by default.** `preflight`, local `policy`, `policy --init` and `vouch` without `--post` make no network
   request. `triage`, `receipt`, `standing` and `policy OWNER/REPO` read gitbills.com and the GitHub API only
   (`standing`: three public searches and the passport). `preflight --author` adds that standing lookup and nothing else.
-- **The MCP server is read-only.** `gitbills mcp` answers on standard input and output only, with read-only tools:
+- **The MCP server is read-only, but for `gitbills_prove`.** `gitbills mcp` answers on standard input and output
+  only. `gitbills_prove` runs the command it is given (argv, never a shell) as `prove` does, and is marked
+  `readOnlyHint: false` so that clients ask first. The other tools are read-only:
   `gitbills_preflight` runs offline exactly as `preflight` does (an absolute `cwd`, the same hardened git) and the
   others make the requests their commands make. Arguments are checked and unknown ones refused, a message is capped at
   8 MiB (an oversized line or body is answered with an error and skipped), and nothing it reads becomes an instruction.
@@ -12,7 +14,12 @@
   project), `github:fitzss/gitbills#v0.2.2` or `git+https://github.com/fitzss/gitbills@v0.2.2`, never an unpinned
   registry name. Releases are built and tested in a job without an OIDC token, from hash-pinned build tools, and
   published as those exact files with `--ignore-scripts`.
-- **No code from the checkout runs.** git is taken from an absolute `PATH` entry outside the checkout (never a planted
+- **`prove` runs only the command you name.** Twice, in a detached worktree under the system's temporary folder that
+  git populates (hooks off, literal pathspecs), never in the checkout; the worktree is removed and pruned whatever
+  happens. Variables named like credentials and every `GIT_*` variable are kept from the command, those values and
+  the scanner's secret patterns are redacted from its output, each run is killed with its process group (on Windows
+  its process tree) at the timeout, and a change that preflight blocks never runs.
+- **No code from the checkout runs** (but the tests `prove` is told to run). git is taken from an absolute `PATH` entry outside the checkout (never a planted
   `./git` or `node_modules/.bin/git`, which npx puts first) and run in the checkout's top folder without a shell, with
   `core.fsmonitor` off, hooks pointed at the null device, no index refresh, `GIT_NO_LAZY_FETCH=1` and
   `GIT_ALLOW_PROTOCOL=none` (no fetch, even on a git that predates the first, whatever `protocol.*.allow` says),

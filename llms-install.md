@@ -1,7 +1,9 @@
 # Installing the GitBills MCP server (for Cline and other agents)
 
-GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves four read-only tools:
-`gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage` and `gitbills_standing`.
+GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves five tools: four
+read-only ones, `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage` and `gitbills_standing`, and
+`gitbills_prove`, which runs the test command you pass (argv, no shell) in a temporary worktree: approve it like a
+shell command.
 
 ## Requirements
 
@@ -52,5 +54,5 @@ other arguments.
 
 ## Check it
 
-List the tools of the `gitbills` server: there are four. Then call `gitbills_policy` with `repo` set to
+List the tools of the `gitbills` server: there are five. Then call `gitbills_policy` with `repo` set to
 `fitzss/gitbills`: it answers that repository's AGENTS.md rules for agent pull requests.

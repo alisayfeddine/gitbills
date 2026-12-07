@@ -14,6 +14,7 @@ from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_exec
                     read_stdin_bounded, repo_path, safe_read_file)
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
 from .mcp import serve_mcp
+from .prove import format_proof_terminal, prove_checkout
 from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
 from .remote import (fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, format_receipt_markdown,
                      format_receipt_terminal, format_server_policy, format_standing_markdown, format_standing_terminal,
@@ -33,9 +34,10 @@ Usage:
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
+  gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills mcp
 
-preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
+preflight and prove run offline and send nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
 (GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set). mcp serves them
 as Model Context Protocol tools.
 Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
@@ -65,20 +67,23 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.""",
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.""",
     'standing': """Usage: gitbills standing LOGIN [--json | --markdown]
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.""",
+    'prove': """Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
+In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
+the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
 _USAGE_CODES = {'usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field', 'invalid_diff',
-                'diff_too_large', 'invalid_options'}
+                'diff_too_large', 'invalid_options', 'git_failed', 'policy_unreadable'}
 
 
 def _usage(message):
     raise GitBillsError('usage', message)
 
 
-def _parse_args(args, values=(), bools=()):
+def _parse_args(args, values=(), bools=(), multi=()):
     opts, pos = {}, []
-    v, b = set(values), set(bools) | {'--help', '-h'}
+    v, b = set(values) | set(multi), set(bools) | {'--help', '-h'}
     i = 0
     while i < len(args):
         a = args[i]
@@ -92,16 +97,18 @@ def _parse_args(args, values=(), bools=()):
         eq = a.find('=') if a.startswith('--') else -1
         name = a[:eq] if eq > 0 else a
         if name in v:
-            if name in opts:
+            many = name in multi
+            if name in opts and not many:
                 _usage('%s given twice' % name)
             if eq > 0:
-                opts[name] = a[eq + 1:]
+                value = a[eq + 1:]
             else:
                 nxt = args[i + 1] if i + 1 < len(args) else None
                 if nxt is None or (nxt.startswith('--') and len(nxt) > 2):
                     _usage('%s needs a value' % name)
-                opts[name] = nxt
+                value = nxt
                 i += 1
+            opts[name] = opts.get(name, []) + [value] if many else value
             i += 1
             continue
         if name in b:
@@ -390,6 +397,28 @@ def _cmd_standing(args, ctx):
     return 0
 
 
+def _cmd_prove(args, ctx):
+    cut = args.index('--') if '--' in args else -1
+    opts, pos = _parse_args(args if cut < 0 else args[:cut], ['--base', '--test', '--timeout', '--repo'], ['--json', '--markdown'],
+                            ['--test-file'])
+    if opts.get('--help'):
+        ctx['out'](HELP['prove'])
+        return 0
+    if pos:
+        _usage('unexpected argument %s' % display_text(pos[0], 60))
+    _exclusive(opts, ['--json', '--markdown'])
+    if (cut < 0) == ('--test' not in opts):
+        _usage('name the test command once: -- PROGRAM [ARGS...], or --test "COMMAND"')
+    if not re.match(r'^[0-9]{1,3}\Z', opts.get('--timeout', '0'), re.ASCII):
+        _usage('--timeout must be 1 to 600 seconds')
+    r = prove_checkout(ctx['cwd'], opts.get('--base'), None if cut < 0 else args[cut + 1:], opts.get('--test'), opts.get('--test-file'),
+                       int(opts.get('--timeout', '120')), opts.get('--repo'), ctx['env'])
+    ctx['out'](ascii_json(r) if opts.get('--json') else r['markdown_receipt'] if opts.get('--markdown') else format_proof_terminal(r))
+    if r['verdict'] == 'no_test_changes':
+        ctx['err']('gitbills prove: add a regression test, or name one with --test-file PATH')
+    return r['exit_code']
+
+
 def _cmd_mcp(args, ctx):
     opts, pos = _parse_args(args)
     if opts.get('--help'):
@@ -401,7 +430,7 @@ def _cmd_mcp(args, ctx):
 
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
-             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'mcp': _cmd_mcp}
+             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

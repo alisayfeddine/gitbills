@@ -10,6 +10,7 @@ import {VERSION} from './version.js';
 import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
   fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal, formatStandingMarkdown} from './remote.js';
 import {serveMcp} from './mcp.js';
+import {proveCheckout, formatProofTerminal} from './prove.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
@@ -25,9 +26,10 @@ Usage:
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
+  gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills mcp
 
-preflight runs offline and sends nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
+preflight and prove run offline and send nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
 (GITBILLS_ORIGIN overrides it) and the GitHub API (GITHUB_TOKEN or GH_TOKEN is used when set). mcp serves them
 as Model Context Protocol tools.
 Exit codes: 0 ready or done; 1 blocked, or a remote failure; 2 invalid usage or input.
@@ -57,16 +59,19 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.`,
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
   standing: `Usage: gitbills standing LOGIN [--json | --markdown]
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.`,
+  prove: `Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
+In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
+the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.`,
   mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
 const USAGE_CODES = new Set(['usage', 'invalid_repo', 'invalid_pr', 'invalid_login', 'invalid_sha', 'invalid_field',
-  'invalid_diff', 'diff_too_large', 'invalid_options']);
+  'invalid_diff', 'diff_too_large', 'invalid_options', 'git_failed', 'policy_unreadable']);
 const usage = message => { throw new GitBillsError('usage', message); };
 
-function parseArgs(args, {values = [], bools = []}) {
+function parseArgs(args, {values = [], bools = [], multi = []}) {
   const opts = {}, pos = [];
-  const v = new Set(values), b = new Set([...bools, '--help', '-h']);
+  const v = new Set([...values, ...multi]), b = new Set([...bools, '--help', '-h']);
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--') { pos.push(...args.slice(i + 1)); break; }
@@ -74,14 +79,11 @@ function parseArgs(args, {values = [], bools = []}) {
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
     const name = eq > 0 ? a.slice(0, eq) : a;
     if (v.has(name)) {
-      if (Object.hasOwn(opts, name)) usage(`${name} given twice`);
-      if (eq > 0) opts[name] = a.slice(eq + 1);
-      else {
-        const next = args[i + 1];
-        if (next === undefined || (next.startsWith('--') && next.length > 2)) usage(`${name} needs a value`);
-        opts[name] = next;
-        i++;
-      }
+      const many = multi.includes(name), next = args[i + 1];
+      if (Object.hasOwn(opts, name) && !many) usage(`${name} given twice`);
+      if (eq < 0 && (next === undefined || (next.startsWith('--') && next.length > 2))) usage(`${name} needs a value`);
+      const value = eq > 0 ? a.slice(eq + 1) : args[++i];
+      opts[name] = many ? [...(opts[name] ?? []), value] : value;
       continue;
     }
     if (b.has(name)) usage(`${name} takes no value`);
@@ -316,6 +318,23 @@ async function cmdStanding(args, ctx) {
   return 0;
 }
 
+async function cmdProve(args, ctx) {
+  const cut = args.indexOf('--');
+  const {opts, pos} = parseArgs(cut < 0 ? args : args.slice(0, cut), {values: ['--base', '--test', '--timeout', '--repo'],
+    bools: ['--json', '--markdown'], multi: ['--test-file']});
+  if (opts['--help']) { ctx.out(HELP.prove); return 0; }
+  if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+  exclusive(opts, ['--json', '--markdown']);
+  if ((cut < 0) === (opts['--test'] === undefined)) usage('name the test command once: -- PROGRAM [ARGS...], or --test "COMMAND"');
+  if (!/^[0-9]{1,3}$/.test(opts['--timeout'] ?? '0')) usage('--timeout must be 1 to 600 seconds');
+  const r = await proveCheckout({cwd: ctx.cwd, base: opts['--base'] ?? null, command: cut < 0 ? null : args.slice(cut + 1),
+    shellCommand: opts['--test'] ?? null, testFiles: opts['--test-file'] ?? null, timeout: Number(opts['--timeout'] ?? 120),
+    repo: opts['--repo'] ?? null, env: ctx.env});
+  ctx.out(opts['--json'] ? asciiJson(r) : opts['--markdown'] ? r.markdown_receipt : formatProofTerminal(r));
+  if (r.verdict === 'no_test_changes') ctx.err('gitbills prove: add a regression test, or name one with --test-file PATH');
+  return r.exit_code;
+}
+
 async function cmdMcp(args, ctx) {
   const {opts, pos} = parseArgs(args, {});
   if (opts['--help']) { ctx.out(HELP.mcp); return 0; }
@@ -324,7 +343,7 @@ async function cmdMcp(args, ctx) {
 }
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
-  mcp: cmdMcp};
+  prove: cmdProve, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {

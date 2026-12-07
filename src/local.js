@@ -27,8 +27,8 @@ function inside(dir, root) {
   return rel === '' || !(rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel));
 }
 
-/** An executable from an absolute PATH entry outside `untrustedDirs` and outside any node_modules; null if none. */
-export function findExecutable(name, env = process.env, untrustedDirs = []) {
+/** An executable (name + one of `exts`) from an absolute PATH entry outside `untrustedDirs` and any node_modules; or null. */
+export function findExecutable(name, env = process.env, untrustedDirs = [], exts = [process.platform === 'win32' ? '.exe' : '']) {
   const win = process.platform === 'win32';
   const roots = untrustedDirs.map(realOrNull).filter(Boolean);
   const pathVar = env.PATH ?? env.Path ?? env.path ?? '';
@@ -37,12 +37,12 @@ export function findExecutable(name, env = process.env, untrustedDirs = []) {
     if (!dir || !path.isAbsolute(dir)) continue;
     const real = realOrNull(dir);
     if (!real || real.split(/[\\/]/).some(seg => seg.toLowerCase() === 'node_modules') || roots.some(r => inside(real, r))) continue;
-    const candidate = path.join(real, win ? `${name}.exe` : name);
-    try {
-      if (!fs.statSync(candidate).isFile()) continue;
-      if (!win) fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch { /* not here */ }
+    for (const ext of exts) {
+      const candidate = path.join(real, name + ext);
+      try {
+        if (fs.statSync(candidate).isFile() && (win || !fs.accessSync(candidate, fs.constants.X_OK))) return candidate;
+      } catch { /* not here */ }
+    }
   }
   return null;
 }

@@ -1,6 +1,6 @@
 # gitbills as an MCP server
 
-`gitbills mcp` serves four read-only tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
+`gitbills mcp` serves five tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
 one message per line (MCP's stdio transport) or `Content-Length` framed like LSP (told apart by the first byte),
 protocol versions 2024-11-05, 2025-03-26 (batches too), 2025-06-18 and 2025-11-25. The Python and Node servers answer
 byte for byte alike, and each tool answers what its command prints with `--json`.
@@ -11,6 +11,12 @@ byte for byte alike, and each tool answers what its command prints with `--json`
 | `gitbills_policy` | `text` (an AGENTS.md), or `repo` (`OWNER/REPO`) | `repo`: GitHub, gitbills.com | the rules, as `gitbills policy --json` |
 | `gitbills_triage` | `repo`, `limit` (1 to 20, default 12) | gitbills.com, GitHub | `gitbills-triage/1`: four buckets, vouch commands |
 | `gitbills_standing` | `login` | GitHub search, gitbills.com | `gitbills-standing/2`: tier, merge rate, 7-day burst, passport |
+| `gitbills_prove` | `cwd`, `command` (argv: 1 to 32 strings), `base`, `test_files`, `timeout` (1 to 600, default 120), `repo` | nothing: it runs `command` | `gitbills-proof/1`, with `markdown_receipt` |
+
+`gitbills_prove` runs `command` without a shell, twice, in a temporary worktree of `cwd`, as `gitbills prove` does
+([usage.md](usage.md#prove)): the change's test files alone must fail on the merge base, and the change merged onto the
+base must pass. It never takes a shell command. Its run durations, and how a command's stdout and stderr interleave,
+can differ from run to run and between the two servers.
 
 With `cwd`, preflight checks the branch against its base (`base`, else upstream's, else origin's default branch) and
 reads `AGENTS.md` as the base commit holds it, exactly as `gitbills preflight` does in that folder.
@@ -53,7 +59,10 @@ its `verdict`. Protocol errors are JSON-RPC errors: -32700 (not JSON), -32600 (n
 
 ## Safety
 
-- Every tool is read-only (`readOnlyHint: true`, `destructiveHint: false`); `gitbills_preflight` sends nothing
+- `gitbills_prove` runs the command it is given, so it is not marked read-only (`readOnlyHint: false`): approve it as
+  you would a shell command. It writes only its temporary worktree, never `cwd`, and keeps credential and `GIT_*`
+  variables from the command.
+- Every other tool is read-only (`readOnlyHint: true`, `destructiveHint: false`); `gitbills_preflight` sends nothing
   (`openWorldHint: false`) and runs git as `gitbills preflight` does: from an absolute `PATH` entry outside the
   checkout, hooks pointed at the null device, `GIT_ALLOW_PROTOCOL=none`, no shell ([security.md](security.md)).
 - Arguments are checked and unknown ones refused; a message is capped at 8 MiB, and an oversized line or body is

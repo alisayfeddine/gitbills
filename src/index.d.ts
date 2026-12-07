@@ -38,5 +38,7 @@ export function fetchStanding(login: string, options?: {origin?: string; githubA
   Promise<Record<string, unknown>>;
 export function fetchRemotePolicy(repo: string, options?: {origin?: string; githubApi?: string; token?: string | null}):
   Promise<{repo: string; source: string; text: string | null; server: Record<string, unknown> | null}>;
+export function proveCheckout(options: {cwd?: string; command?: string[]; shellCommand?: string; base?: string; testFiles?: string[];
+  timeout?: number; repo?: string; env?: Record<string, string | undefined>}): Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

@@ -20,6 +20,7 @@ Exit `1`: fix what it lists. Exit `2`: pass `--base`.
 ## Commands
 
 - `gitbills preflight [--base REF | --diff FILE] [--title T] [--body-file F] [--markdown | --json]`: offline.
+- `gitbills prove [--base REF] -- PROGRAM [ARGS...]`: the change's tests must fail without it and pass with it.
 - `gitbills policy [PATH | OWNER/REPO] [--init [--write]]`: read, print or add the AGENTS.md policy section.
 - `gitbills triage OWNER/REPO`, `gitbills receipt OWNER/REPO#N`: read gitbills.com.
 - `gitbills standing LOGIN [--markdown]`: pull requests merged and closed outside their own repositories, tier, bursts.

@@ -3,7 +3,8 @@
 startCommand:
   type: stdio
   configSchema:
-    # No settings and no secrets. Preflight runs offline; triage, standing and remote policy read public data.
+    # No settings and no secrets. Preflight runs offline; triage, standing and remote policy read public data; prove
+    # runs the test command it is given in a temporary worktree.
     type: object
     properties: {}
   commandFunction:

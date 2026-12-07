@@ -87,7 +87,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(run(['--version'])[1], '0.2.2')
         code, out, _ = run([])
         self.assertEqual(code, 0)
-        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing'):
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove'):
             self.assertIn('gitbills ' + c, out)
             self.assertEqual(run([c, '--help'])[0], 0)
         self.assertEqual(run(['frobnicate'])[0], 2)
