@@ -31,6 +31,10 @@ FILES = all_files()
 # The words are assembled from pieces so that this file does not match itself.
 FORBIDDEN = re.compile('|'.join(['er' + 'go', 'nano' + 'erg', 'te' + 'rg', 'zc' + 'ash', 'av' + r'l\.js', '@fitz' + r'doud\/va' + 'lun']), re.I)
 JARGON = re.compile('|'.join(['va' + 'lun', 'bit' + 'coin', 'block' + 'chain', 'wal' + 'let', r'\bto' + r'kens\b']), re.I)
+# The one binary exception: the browser extension's three icons (test/extension.test.js decodes each one and checks
+# every pixel against extension/build.js, which draws them).
+BINARY_FILES = {'extension/icon16.png', 'extension/icon48.png', 'extension/icon128.png'}
+PNG_SIGNATURE = bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
 
 def rel(p):
@@ -47,8 +51,10 @@ class RepoTests(unittest.TestCase):
         self.assertEqual([rel(p) for p in FILES if JARGON.search(p.read_bytes().decode('latin-1'))], [])
 
     def test_every_file_is_plain_ascii(self):
-        bad = [rel(p) for p in FILES if re.search(rb'[^\x09\x0a\x0d\x20-\x7e]', p.read_bytes())]
+        bad = [rel(p) for p in FILES if rel(p) not in BINARY_FILES and re.search(rb'[^\x09\x0a\x0d\x20-\x7e]', p.read_bytes())]
         self.assertEqual(bad, [])
+        for name in sorted(BINARY_FILES):
+            self.assertEqual((ROOT / name).read_bytes()[:8], PNG_SIGNATURE, name)
 
     def test_versions_and_zero_dependencies(self):
         pkg = json.loads((ROOT / 'package.json').read_text(encoding='utf-8'))

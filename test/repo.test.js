@@ -33,8 +33,14 @@ test('zero product jargon from elsewhere either', () => {
   assert.deepEqual(FILES.filter(f => JARGON.test(read(f))).map(rel), []);
 });
 
-test('every file is plain ASCII (invisible and bidi characters are written as escapes)', () => {
-  assert.deepEqual(FILES.filter(f => /[^\x09\x0a\x0d\x20-\x7e]/.test(read(f))).map(rel), []);
+// The one binary exception: the browser extension's three icons (test/extension.test.js decodes each one and checks
+// every pixel against extension/build.js, which draws them).
+const BINARY_FILES = new Set(['extension/icon16.png', 'extension/icon48.png', 'extension/icon128.png']);
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+test('every file is plain ASCII (invisible and bidi characters are written as escapes), but the extension\'s PNG icons', () => {
+  assert.deepEqual(FILES.filter(f => !BINARY_FILES.has(rel(f)) && /[^\x09\x0a\x0d\x20-\x7e]/.test(read(f))).map(rel), []);
+  for (const f of BINARY_FILES) assert.ok(fs.readFileSync(path.join(ROOT, f)).subarray(0, 8).equals(PNG_SIGNATURE), `${f} is a PNG`);
 });
 
 test('package.json: unscoped gitbills, zero dependencies, bin/main/types at the root layout', () => {

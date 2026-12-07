@@ -1,0 +1,73 @@
+/* GitBills (gitbills-userscript/1): the bar under a pull request's title and the link above its list, on github.com. */
+#gitbills-inline-bar.gitbills-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 8px 0;
+  padding: 6px 10px;
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+  border-radius: 6px;
+  background: var(--bgColor-muted, #f6f8fa);
+  color: var(--fgColor-default, #1f2328);
+  font-size: 12px;
+  line-height: 20px;
+}
+#gitbills-inline-bar .gitbills-brand {
+  font-weight: 600;
+}
+#gitbills-inline-bar .gitbills-pill {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+#gitbills-inline-bar .gitbills-pill-ready {
+  background: #047857;
+}
+#gitbills-inline-bar .gitbills-pill-vouch {
+  background: #b45309;
+}
+#gitbills-inline-bar .gitbills-pill-attention {
+  background: #be123c;
+}
+#gitbills-inline-bar .gitbills-pill-neutral {
+  background: #57606a;
+}
+#gitbills-inline-bar .gitbills-item {
+  color: var(--fgColor-muted, #59636e);
+}
+#gitbills-inline-bar .gitbills-link {
+  color: var(--fgColor-accent, #0969da);
+  text-decoration: none;
+}
+#gitbills-inline-bar .gitbills-burst {
+  color: var(--fgColor-danger, #d1242f);
+  font-weight: 600;
+}
+#gitbills-inline-bar .gitbills-cta {
+  color: var(--fgColor-accent, #0969da);
+  font-weight: 600;
+  text-decoration: none;
+}
+#gitbills-queue-btn.gitbills-queue-btn {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 8px 8px 0;
+  padding: 3px 12px;
+  border: 1px solid var(--borderColor-default, #d1d9e0);
+  border-radius: 6px;
+  background: var(--bgColor-default, #ffffff);
+  color: var(--fgColor-accent, #0969da);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-decoration: none;
+}
+#gitbills-inline-bar a:hover,
+#gitbills-queue-btn:hover {
+  text-decoration: underline;
+}
