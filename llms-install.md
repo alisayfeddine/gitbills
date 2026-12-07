@@ -21,7 +21,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.2.2", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.3.0", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -36,7 +36,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "github:fitzss/gitbills#v0.2.2", "mcp"],
+      "args": ["--yes", "github:fitzss/gitbills#v0.3.0", "mcp"],
       "disabled": false,
       "autoApprove": []
     }

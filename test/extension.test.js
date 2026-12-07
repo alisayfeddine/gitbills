@@ -41,7 +41,7 @@ test('manifest.json: Manifest V3 with no permissions, one host permission, one c
   assert.ok(MANIFEST.name.length <= 75, 'the store allows 75 characters');
   assert.ok(MANIFEST.description.length <= 132, `the store allows 132 characters: ${MANIFEST.description.length}`);
   assert.equal(MANIFEST.short_name, 'GitBills');
-  assert.equal(MANIFEST.version, '0.2.2');
+  assert.equal(MANIFEST.version, '0.3.0');
   assert.equal(MANIFEST.version, VERSION, 'the extension ships with the release');
   assert.equal(MANIFEST.homepage_url, 'https://gitbills.com');
   assert.deepEqual(MANIFEST.permissions, []);
