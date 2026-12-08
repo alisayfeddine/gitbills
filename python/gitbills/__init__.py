@@ -8,6 +8,18 @@ from .policy import (POLICY_BLOCK, POLICY_HEADING, POLICY_PROTOCOL, append_polic
 from .prove import PROOF_PROTOCOL, classify_proof_files, format_proof_terminal, prove_checkout
 from .hook import (HOOK_MARKER, HOOK_PROTOCOL, HOOK_TYPES, format_hook_terminal, hook_status, install_hook,
                    render_hook_script, resolve_hooks_dir, uninstall_hook)
+from .schnorr import (blake2b256, derive_public_key, generate_secret_bytes, generate_secret_key, is_valid_public_key,
+                      public_key_bytes, schnorr_sign, schnorr_sign_bytes, schnorr_verify, schnorr_verify_bytes)
+from .identity import (DEFAULT_LOCAL_HANDLE, IDENTITY_PROTOCOL, SIGNATURE_PROTOCOL, enroll_statement,
+                       format_identity_terminal, format_signature_terminal, format_verify_signature_terminal,
+                       init_identity, load_identity, public_identity_view, resolve_identity_path, show_identity,
+                       sign_identity_message, verify_identity_signature)
+from .endorse import (ENDORSE_ID_RE, ENDORSE_PROTOCOL, ENDORSE_PURPOSES, ZERO_HASH, create_endorse_chain_id,
+                      endorse_hop_digest, endorse_statement, extract_endorsement_hops, format_endorse_verify_terminal,
+                      format_endorsement_terminal, post_endorsement_hop, sign_endorsement_hop,
+                      verify_endorsement_chain, verify_endorsement_hop)
+from .credit import (CREDIT_PROTOCOL, SCORECARD_GROUPS, clean_credit_handle, fetch_credit, format_credit_terminal,
+                     normalize_credit)
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
@@ -25,6 +37,16 @@ __all__ = [
     'preflight_checkout', 'safe_read_file', 'PROOF_PROTOCOL', 'classify_proof_files', 'format_proof_terminal', 'prove_checkout',
     'HOOK_MARKER', 'HOOK_PROTOCOL', 'HOOK_TYPES', 'format_hook_terminal', 'hook_status', 'install_hook',
     'render_hook_script', 'resolve_hooks_dir', 'uninstall_hook',
+    'blake2b256', 'derive_public_key', 'generate_secret_bytes', 'generate_secret_key', 'is_valid_public_key',
+    'public_key_bytes', 'schnorr_sign', 'schnorr_sign_bytes', 'schnorr_verify', 'schnorr_verify_bytes',
+    'DEFAULT_LOCAL_HANDLE', 'IDENTITY_PROTOCOL', 'SIGNATURE_PROTOCOL', 'enroll_statement', 'format_identity_terminal',
+    'format_signature_terminal', 'format_verify_signature_terminal', 'init_identity', 'load_identity',
+    'public_identity_view', 'resolve_identity_path', 'show_identity', 'sign_identity_message',
+    'verify_identity_signature', 'ENDORSE_ID_RE', 'ENDORSE_PROTOCOL', 'ENDORSE_PURPOSES', 'ZERO_HASH',
+    'create_endorse_chain_id', 'endorse_hop_digest', 'endorse_statement', 'extract_endorsement_hops',
+    'format_endorse_verify_terminal', 'format_endorsement_terminal', 'post_endorsement_hop', 'sign_endorsement_hop',
+    'verify_endorsement_chain', 'verify_endorsement_hop', 'CREDIT_PROTOCOL', 'SCORECARD_GROUPS',
+    'clean_credit_handle', 'fetch_credit', 'format_credit_terminal', 'normalize_credit',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
     'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',

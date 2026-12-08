@@ -51,5 +51,34 @@ export function installHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-co
   env?: Record<string, string | undefined>}): HookReport;
 export function uninstallHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; env?: Record<string, string | undefined>}): HookReport;
 export function formatHookTerminal(report: HookReport, action?: 'status' | 'install' | 'uninstall'): string;
+export const IDENTITY_PROTOCOL: 'gitbills-id/1';
+export const SIGNATURE_PROTOCOL: 'gitbills-sig/1';
+export const ENDORSE_PROTOCOL: 'valun-endorse/1';
+export const CREDIT_PROTOCOL: 'gitbills-credit/1';
+export const ENDORSE_PURPOSES: readonly ['relay_bounty', 'vouch_pr', 'pay_peer', 'redeem_compute'];
+export function blake2b256(...parts: Uint8Array[]): Uint8Array;
+export function generateSecretKey(randomBytes?: (n: number) => Uint8Array): string;
+export function derivePublicKey(secret: string | Uint8Array): string;
+export function isValidPublicKey(pubkey: string | Uint8Array): boolean;
+export function schnorrSign(message: string | Uint8Array, secret: string | Uint8Array,
+  options?: {deterministic?: boolean; randomBytes?: (n: number) => Uint8Array; pubkey?: string | Uint8Array | null}): string;
+export function schnorrVerify(signature: string | Uint8Array, message: string | Uint8Array, pubkey: string | Uint8Array): boolean;
+export interface IdentityView {protocol: 'gitbills-id/1'; path: string; handle: string; pubkey: string; fingerprint: string;
+  created_at: string; registered: boolean; participant_id: string | null; network: string | null; registered_origin: string | null}
+export function initIdentity(options?: {handle?: string | null; register?: boolean; force?: boolean; cwd?: string;
+  env?: Record<string, string | undefined>; identityFile?: string | null; origin?: string | null}): Promise<IdentityView>;
+export function showIdentity(options?: {cwd?: string; env?: Record<string, string | undefined>; identityFile?: string | null}): IdentityView;
+export function signIdentityMessage(message: string, options?: {cwd?: string; env?: Record<string, string | undefined>;
+  identityFile?: string | null}): {protocol: 'gitbills-sig/1'; handle: string; pubkey: string; message_sha256: string; signature: string};
+export function verifyIdentitySignature(pubkey: string, message: string, signature: string):
+  {protocol: 'gitbills-sig/1'; valid: boolean; pubkey: string; message_sha256: string; signature: string};
+export function createEndorseChainId(): string;
+export function endorseStatement(hop: Record<string, unknown>): string;
+export function signEndorsementHop(fields: Record<string, unknown>, secretKey: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): Record<string, unknown>;
+export function verifyEndorsementHop(hop: Record<string, unknown>, options?: {publicKey?: string; nowMs?: number}): boolean;
+export function endorseHopDigest(hop: Record<string, unknown>): string;
+export function verifyEndorsementChain(hops: unknown, options?: {nowMs?: number}): Record<string, unknown>;
+export function fetchCredit(options?: {handle?: string | null; origin?: string}): Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

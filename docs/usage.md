@@ -3,9 +3,9 @@
 ## Install
 
 Every command names one release. Python takes it from PyPI, where this project publishes `gitbills`:
-`uvx --from gitbills==0.3.3 gitbills` runs it once and `pipx install gitbills==0.3.3` keeps it installed. The npm name
-is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.3.3`
-runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.3.3` keeps it. Never install
+`uvx --from gitbills==0.4.0 gitbills` runs it once and `pipx install gitbills==0.4.0` keeps it installed. The npm name
+is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.4.0`
+runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.4.0` keeps it. Never install
 `gitbills` from npm by name.
 
 ## preflight
@@ -79,21 +79,37 @@ Scout avals, circuit breaker) sits beside it as `passport`, or `null` while gitb
 `gitbills-standing/2` view; `--markdown` prints two lines for a pull request description that link the Contributor
 Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --author LOGIN` adds them to the receipt.
 
+## id, endorse and credit
+
+`gitbills id init [--handle HANDLE] [--register] [--force] [--json]` generates a local `secp256k1` Basis Schnorr keypair
+at `${GITBILLS_HOME || ~/.gitbills}/identity.json` (`0700` directory, `0600` file, symlinks and junctions refused,
+`secret_key` never printed). `--register` self-enrolls on `${GITBILLS_ORIGIN}/pilot/v1/join-sandbox` and
+`/pilot/v1/enroll` (`valun-pilot/enroll/1`). `gitbills id [show]`, `gitbills id sign <MESSAGE>` and
+`gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE>` inspect, sign and offline-verify messages.
+
+`gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M` signs a `valun-endorse/1` Bill-of-Exchange
+hop (`--post` submits it to `/pilot/v1/endorse`). `gitbills endorse verify [FILE|-]` verifies single hops or multi-hop
+chains offline (`secp256k1` Schnorr signatures, `prev_hop_sha256` links, expiry, `velocity_multiplier`, and circular
+`loop_closed` par set-off).
+
+`gitbills credit [HANDLE] [--json]` reads live circulating signed GitBills, closed par set-off loops, Acceptance House
+underwriting (`22%` circuit breaker) and Proof-of-Work reserve locks from gitbills.com.
+
 ## For agents, editors and containers
 
 - [SKILL.md](../SKILL.md): `hermes skills install fitzss/gitbills`.
-- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing and prove as tools.
+- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing, prove, verify_bill and credit as tools.
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
 - A [VS Code, Cursor and Windsurf extension](../integrations/vscode/README.md) shows the branch's verdict in the
   status bar and copies the receipt.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.3.3"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.4.0"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.3.3`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.3.3`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.4.0`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.4.0`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both, and `proveCheckout({cwd, base, command})` /
 `prove_checkout(cwd, base, command)` return the same `gitbills-proof/1` proof. How git, files and the network are handled:

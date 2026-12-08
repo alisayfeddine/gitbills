@@ -4,12 +4,19 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
 
+from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
+from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
+                      format_endorsement_terminal, post_endorsement_hop, sign_endorsement_hop,
+                      validate_endorse_cli_fields, verify_endorsement_chain)
+from .identity import (format_identity_terminal, format_signature_terminal, format_verify_signature_terminal,
+                       init_identity, load_identity, show_identity, sign_identity_message, verify_identity_signature)
 from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_executable, find_repo_root, read_policy_file,
                     read_stdin_bounded, repo_path, safe_read_file)
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
@@ -20,7 +27,7 @@ from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_
 from .remote import (fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, format_receipt_markdown,
                      format_receipt_terminal, format_server_policy, format_standing_markdown, format_standing_terminal,
                      format_triage_markdown, format_triage_terminal, remote_options)
-from .text import GitBillsError, ascii_json, decode_utf8, display_text
+from .text import GitBillsError, ascii_json, decode_utf8, display_text, fail
 from .version import VERSION
 from .vouch import clean_login, clean_repo, clean_sha, parse_pr_ref, vouch_command
 
@@ -36,6 +43,9 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills id [show | init | sign <MESSAGE> | verify <PUBKEY> <MESSAGE> <SIGNATURE>] [--handle H] [--register] [--json]
+  gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
+  gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
 
@@ -75,6 +85,22 @@ the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1
     'hook': """Usage: gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--cwd DIR] [--json]
 Install, remove or inspect the local GitBills git hook (# gitbills-managed-hook/1, default pre-push).
 Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: invalid flags, not a git repo, or symlinked hooks.""",
+    'id': """Usage: gitbills id [show] [--identity FILE] [--json]
+       gitbills id init [--handle HANDLE] [--register] [--force] [--identity FILE] [--json]
+       gitbills id sign <MESSAGE> [--identity FILE] [--json]
+       gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]
+Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed).
+Exit 0: done or valid signature; 1: missing/existing identity, invalid signature or remote failure; 2: bad usage.""",
+    'endorse': """Usage: gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT]
+                        [--purpose relay_bounty|vouch_pr|pay_peer|redeem_compute] [--from HANDLE] [--network NET]
+                        [--chain vend_...] [--hop INT] [--prev-sha256 HEX64] [--expires-days INT] [--identity FILE]
+                        [--post] [--json]
+       gitbills endorse verify [FILE|-] [--json]
+Sign or offline-verify valun-endorse/1 Bill-of-Exchange hops and circular par set-off loops.
+Exit 0: signed or valid chain; 1: missing identity, invalid/expired chain or remote failure; 2: bad usage.""",
+    'credit': """Usage: gitbills credit [HANDLE] [--json]
+Inspect live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (22% circuit breaker),
+and Proof-of-Work reserve locks on gitbills.com.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -456,6 +482,137 @@ def _cmd_hook(args, ctx):
     return code
 
 
+def _cmd_id(args, ctx):
+    opts, pos = _parse_args(args, ['--handle', '--identity'], ['--register', '--force', '--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['id'])
+        return 0
+    sub = pos[0] if pos else 'show'
+    identity_file = opts.get('--identity')
+    if sub == 'show':
+        if len(pos) > 1:
+            _usage('unexpected argument %s' % display_text(pos[1], 60))
+        if '--handle' in opts or opts.get('--register') or opts.get('--force'):
+            _usage('--handle, --register and --force go with gitbills id init')
+        view = show_identity(ctx['cwd'], ctx['env'], identity_file)
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_identity_terminal(view))
+        return 0
+    if sub == 'init':
+        if len(pos) > 1:
+            _usage('unexpected argument %s' % display_text(pos[1], 60))
+        view = init_identity(opts.get('--handle'), bool(opts.get('--register')), bool(opts.get('--force')),
+                             ctx['cwd'], ctx['env'], identity_file, _remote_opts(ctx)['origin'], ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_identity_terminal(view))
+        return 0
+    if sub == 'sign':
+        if '--handle' in opts or opts.get('--register') or opts.get('--force'):
+            _usage('--handle, --register and --force go with gitbills id init')
+        if len(pos) != 2:
+            _usage('usage: gitbills id sign <MESSAGE> [--json]')
+        sig = sign_identity_message(pos[1], ctx['cwd'], ctx['env'], identity_file)
+        ctx['out'](ascii_json(sig) if opts.get('--json') else format_signature_terminal(sig))
+        return 0
+    if sub == 'verify':
+        if '--handle' in opts or opts.get('--register') or opts.get('--force') or '--identity' in opts:
+            _usage('gitbills id verify takes only <PUBKEY> <MESSAGE> <SIGNATURE> [--json]')
+        if len(pos) != 4:
+            _usage('usage: gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]')
+        res = verify_identity_signature(pos[1], pos[2], pos[3])
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_verify_signature_terminal(res))
+        return 0 if res['valid'] else 1
+    _usage('unknown id action %s (expected show, init, sign or verify)' % display_text(sub, 60))
+
+
+def _cmd_endorse(args, ctx):
+    if args and args[0] == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['endorse'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills endorse verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'endorsement JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'endorsement input is not valid JSON')
+        res = verify_endorsement_chain(parsed)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_endorse_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    opts, pos = _parse_args(
+        args,
+        ['--to', '--origin', '--target', '--amount', '--purpose', '--from', '--network', '--chain', '--hop',
+         '--prev-sha256', '--expires-days', '--identity'],
+        ['--post', '--json'],
+    )
+    if opts.get('--help'):
+        ctx['out'](HELP['endorse'])
+        return 0
+    if pos:
+        _usage('unexpected argument %s' % display_text(pos[0], 60))
+    if '--to' not in opts or '--origin' not in opts or '--target' not in opts:
+        _usage('endorse requires --to HANDLE, --origin OWNER/REPO#N and --target OWNER/REPO#M')
+    if '--amount' not in opts:
+        amount = 100_000
+    elif re.match(r'^[1-9][0-9]{0,12}\Z', opts['--amount'], re.ASCII):
+        amount = int(opts['--amount'])
+    else:
+        fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000')
+    if '--hop' not in opts:
+        hop_index = 1
+    elif re.match(r'^[1-9][0-9]?\Z', opts['--hop'], re.ASCII):
+        hop_index = int(opts['--hop'])
+    else:
+        fail('invalid_field', '--hop must be a whole number from 1 to 32')
+    if '--expires-days' not in opts:
+        expires_days = 30
+    elif re.match(r'^[1-9][0-9]?\Z', opts['--expires-days'], re.ASCII):
+        expires_days = int(opts['--expires-days'])
+    else:
+        fail('invalid_field', '--expires-days must be a whole number from 1 to 90')
+    prev_sha256 = ZERO_HASH if '--prev-sha256' not in opts else opts['--prev-sha256'].lower()
+    purpose = opts.get('--purpose', 'pay_peer')
+    ident = load_identity(ctx['cwd'], ctx['env'], opts.get('--identity'))['record']
+    from_handle = opts.get('--from') or ident['handle']
+    network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+    chain_id = opts.get('--chain')
+    validate_endorse_cli_fields(opts['--to'], opts['--origin'], opts['--target'], from_handle, network, chain_id,
+                                hop_index, prev_sha256, amount, purpose, expires_days)
+    hop = sign_endorsement_hop({
+        'network': network,
+        'chain_id': chain_id,
+        'hop_index': hop_index,
+        'prev_hop_sha256': prev_sha256,
+        'origin_ref': opts['--origin'],
+        'endorser_handle': from_handle,
+        'endorsee_handle': opts['--to'],
+        'amount_micro_credits': amount,
+        'purpose': purpose,
+        'target_ref': opts['--target'],
+        'expires_days': expires_days,
+    }, ident['secret_key'])
+    hop_sha256 = endorse_hop_digest(hop)
+    if opts.get('--post'):
+        server_receipt = post_endorsement_hop(hop, _remote_opts(ctx)['origin'], ctx['opener'])
+        result = {'protocol': ENDORSE_PROTOCOL, 'hop': hop, 'hop_sha256': hop_sha256, 'posted': True, 'server_receipt': server_receipt}
+    else:
+        result = {'protocol': ENDORSE_PROTOCOL, 'hop': hop, 'hop_sha256': hop_sha256, 'posted': False}
+    ctx['out'](ascii_json(result) if opts.get('--json') else format_endorsement_terminal(result))
+    return 0
+
+
+def _cmd_credit(args, ctx):
+    opts, pos = _parse_args(args, (), ['--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['credit'])
+        return 0
+    if len(pos) > 1:
+        _usage('usage: gitbills credit [HANDLE] [--json]')
+    c = fetch_credit(pos[0] if pos else None, _remote_opts(ctx)['origin'], ctx['opener'])
+    ctx['out'](ascii_json(c) if opts.get('--json') else format_credit_terminal(c))
+    return 0
+
+
 def _cmd_mcp(args, ctx):
     opts, pos = _parse_args(args)
     if opts.get('--help'):
@@ -467,7 +624,8 @@ def _cmd_mcp(args, ctx):
 
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
-             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'hook': _cmd_hook, 'mcp': _cmd_mcp}
+             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'hook': _cmd_hook,
+             'id': _cmd_id, 'endorse': _cmd_endorse, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

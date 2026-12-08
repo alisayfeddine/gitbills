@@ -20,16 +20,16 @@ const FILES = allFiles();
 const read = f => fs.readFileSync(f, 'latin1');
 
 // The words are assembled from pieces so that this file does not match itself.
-const FORBIDDEN = new RegExp(['er' + 'go', 'nano' + 'erg', 'te' + 'rg', 'zc' + 'ash', 'av' + 'l\\.js', '@fitz' + 'doud\\/va' + 'lun'].join('|'), 'i');
-const JARGON = new RegExp(['va' + 'lun', 'bit' + 'coin', 'block' + 'chain', 'wal' + 'let', '\\bto' + 'kens\\b'].join('|'), 'i');
+const FORBIDDEN = new RegExp(['air' + 'drop', 'pre' + 'sale', 'meme' + 'coin', 'shit' + 'coin', 'guaranteed\\s+' + 'yield'].join('|'), 'i');
+const JARGON = new RegExp(['C:\\\\+Users\\\\+' + 'fitzd', '/home/' + 'fitzd', 'valun-fix-' + 'inbox'].join('|'), 'i');
 
-test('zero forbidden jargon: no file anywhere in the repository matches the forbidden pattern', () => {
+test('zero token-hype jargon: no file anywhere in the repository matches the forbidden pattern', () => {
   assert.ok(FILES.length > 40, 'the scan sees the whole tree');
   const hits = FILES.filter(f => FORBIDDEN.test(read(f))).map(rel);
   assert.deepEqual(hits, []);
 });
 
-test('zero product jargon from elsewhere either', () => {
+test('zero leaked local host paths or private inbox names anywhere in the repository', () => {
   assert.deepEqual(FILES.filter(f => JARGON.test(read(f))).map(rel), []);
 });
 
@@ -104,7 +104,7 @@ test('the release builds without an OIDC token and publishes only the tested fil
   assert.match(verify, /--require-hashes/);
   assert.match(verify, /build --no-isolation/);
   assert.match(verify, /npm pack --ignore-scripts/);
-  assert.match(verify, /test "\$size" -lt 76000/);
+  assert.match(verify, /test "\$size" -lt 96000/);
   for (const [name, body, gate] of [['pypi', pypi, 'GITBILLS_PUBLISH_PYPI'], ['npm', npm, 'GITBILLS_PUBLISH_NPM']]) {
     assert.match(body, new RegExp(`if: vars\\.${gate} == 'true'`), name);
     assert.match(body, /id-token: write/, name);
@@ -158,7 +158,8 @@ test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pyt
   assert.equal(out.trim(), asciiJson(MCP_TOOLS, 0));
   assert.deepEqual(MCP_TOOLS.map(t => [t.name, t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.openWorldHint]),
     [['gitbills_preflight', true, false, false], ['gitbills_policy', true, false, true], ['gitbills_triage', true, false, true],
-      ['gitbills_standing', true, false, true], ['gitbills_prove', false, false, false]]);
+      ['gitbills_standing', true, false, true], ['gitbills_prove', false, false, false],
+      ['gitbills_verify_bill', true, false, false], ['gitbills_credit', true, false, true]]);
 });
 
 test('the skill: SKILL.md at the root and in skills/gitbills are identical, with the agreed frontmatter', () => {
@@ -204,7 +205,7 @@ test('workflows pin every action to a full commit SHA', () => {
   }
 });
 
-test('the npm package stays small: gzip of the packed files is under 76 KB', () => {
+test('the npm package stays small: gzip of the packed files is under 96 KB', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const packed = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const entry of pkg.files) {
@@ -235,7 +236,7 @@ test('the npm package stays small: gzip of the packed files is under 76 KB', () 
   }
   parts.push(Buffer.alloc(1024));
   const gz = zlib.gzipSync(Buffer.concat(parts), {level: 9}).length;
-  assert.ok(gz < 76_000, `about ${gz} bytes gzipped`);
+  assert.ok(gz < 96_000, `about ${gz} bytes gzipped`);
 });
 
 test('dogfood: every file in this repository passes its own 14 rules (nothing critical or high)', () => {

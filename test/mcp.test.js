@@ -7,7 +7,7 @@ import path from 'node:path';
 import {Readable} from 'node:stream';
 import {execFileSync, spawn} from 'node:child_process';
 import {ROOT} from './helpers.js';
-import {serveMcp, handleMcpMessage, MCP_TOOLS, MCP_VERSIONS, asciiJson, VERSION} from '../src/index.js';
+import {serveMcp, handleMcpMessage, MCP_TOOLS, MCP_VERSIONS, asciiJson, VERSION, signEndorsementHop, endorseHopDigest} from '../src/index.js';
 
 const MAX = 8_388_608;
 const DIFF = ['diff --git a/src/x.js b/src/x.js', 'new file mode 100644', '--- /dev/null', '+++ b/src/x.js', '@@ -0,0 +1,1 @@',
@@ -56,13 +56,13 @@ test('newline JSON-RPC: initialize, notifications, ping, tools/list and protocol
     serverInfo: {name: 'gitbills', title: 'GitBills', version: VERSION}, instructions: r[0].result.instructions}});
   assert.deepEqual(r[1], {jsonrpc: '2.0', id: 'a', result: {}});
   assert.deepEqual(r[2].result.tools.map(t => t.name), ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing',
-    'gitbills_prove']);
+    'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit']);
   for (const t of r[2].result.tools) {
     assert.equal(t.inputSchema.type, 'object');
     assert.equal(t.inputSchema.additionalProperties, false);
     assert.equal(t.annotations.readOnlyHint, t.name !== 'gitbills_prove', 'only prove runs a command');
     assert.equal(t.annotations.destructiveHint, false);
-    assert.equal(t.annotations.openWorldHint, !['gitbills_preflight', 'gitbills_prove'].includes(t.name));
+    assert.equal(t.annotations.openWorldHint, !['gitbills_preflight', 'gitbills_prove', 'gitbills_verify_bill'].includes(t.name));
   }
   assert.deepEqual(r.slice(3).map(x => [x.id, x.error?.code ?? null]), [[null, -32700], [3, -32601], [5, -32600], [null, -32600], [null, -32600],
     [6, -32602], [7, -32602], [8, -32602], [9, null], [10, null]]);
@@ -187,7 +187,7 @@ test('handleMcpMessage leaves notifications and client responses unanswered, and
   assert.equal(await handleMcpMessage({jsonrpc: '2.0', id: 1, error: {code: 1}}), null);
   assert.deepEqual(await handleMcpMessage(null), {jsonrpc: '2.0', id: null, error: {code: -32600, message: 'Invalid Request'}});
   assert.deepEqual(await handleMcpMessage({jsonrpc: '1.0', id: 1, method: 'ping'}), {jsonrpc: '2.0', id: 1, error: {code: -32600, message: 'Invalid Request'}});
-  assert.equal(MCP_TOOLS.length, 5);
+  assert.equal(MCP_TOOLS.length, 7);
 });
 
 test('gitbills_preflight with cwd checks a git checkout offline, against its base, as preflight does', {skip: !hasGit && 'git is not installed'}, async () => {
@@ -266,6 +266,17 @@ test('the Node and Python servers answer the same session byte for byte, network
       return json(200, {protocol: 'gitbills-standing/1', known: true, vouch_line_capacity: 2, circuit_breaker: {tripped: false},
         stats: {merged_prs: 1, scouted_merged_prs: 2, scouted_rejected_prs: 1, adverse_rate: 0.3333}, merge_receipts: [{repo: 'x/y', pr_number: 4}]});
     }
+    if (u.pathname === '/credit') {
+      return json(200, {protocol: 'gitbills-credit/1', circulation: {chain_count: 1, independent_chains: 1, hop_count: 3, closed_loops: 1,
+        total_face_micro_credits: 100000, total_endorsed_micro_credits: 300000, chains: [{chain_id: 'vend_0102030405060708',
+          origin_ref: 'octo/repo#1', hop_count: 3, parties: ['alice', 'bob', 'carol', 'alice'], current_holder: 'alice',
+          face_micro_credits: 100000, total_endorsed_micro_credits: 300000, velocity_multiplier: 3, loop_closed: true}]},
+      acceptance_houses: {summary: {underwriter_count: 1, total_vouches: 5, total_merged: 5, total_resolved: 5,
+        total_verified_slop_defaults: 0, suspended_underwriters: 0}, independent: {underwriters: [{underwriter_handle: 'alice-house',
+          vouch_count: 5, merge_rate_pct: 100, realized_default_bps: 0, circuit_breaker_status: 'veteran', vouch_capacity_multiplier: 1.5,
+          par_pricing: {implied_pct_of_face: 100, par_status: 'at_par'}}]}},
+      pow_reserves: {status: 'active', active_locks: 1, verified_height: 840000, total_locked_atomic: 250000, networks: ['bitcoin']}});
+    }
     return json(404, {});
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -274,13 +285,24 @@ test('the Node and Python servers answer the same session byte for byte, network
     const env = {...process.env, GITBILLS_ORIGIN: base, GITBILLS_GITHUB_API: base};
     delete env.GITHUB_TOKEN;
     delete env.GH_TOKEN;
+    const skA = '0000000000000000000000000000000000000000000000000000000000000011';
+    const skB = '0000000000000000000000000000000000000000000000000000000000000022';
+    const hop1 = signEndorsementHop({network: 'valun-testnet-1', chain_id: 'vend_0102030405060708', hop_index: 1,
+      origin_ref: 'octo/repo#1', endorser_handle: 'alice', endorsee_handle: 'bob', amount_micro_credits: 100000,
+      purpose: 'pay_peer', target_ref: 'octo/repo#2', expires_at: '2030-01-15T00:00:00.000Z'}, skA, {deterministic: true});
+    const hop2 = signEndorsementHop({network: 'valun-testnet-1', chain_id: 'vend_0102030405060708', hop_index: 2,
+      prev_hop_sha256: endorseHopDigest(hop1), origin_ref: 'octo/repo#1', endorser_handle: 'bob', endorsee_handle: 'alice',
+      amount_micro_credits: 100000, purpose: 'pay_peer', target_ref: 'octo/repo#3', expires_at: '2030-01-15T00:00:00.000Z'}, skB, {deterministic: true});
+    const fixedNow = Date.parse('2030-01-01T00:00:00.000Z');
     const session = [rpc(1, 'initialize', {protocolVersion: '2025-06-18'}), JSON.stringify({jsonrpc: '2.0', method: 'notifications/initialized'}),
       rpc(2, 'tools/list'), call(3, 'gitbills_preflight', {diff: DIFF, title: 'feat: x', policy: POLICY, repo: 'octo/repo', pr: 1}),
       call(4, 'gitbills_policy', {text: `${POLICY}- Protected paths: .github/, ${String.fromCharCode(0xe9)}t${String.fromCharCode(0xe9)}/\n`}),
       call(5, 'gitbills_policy', {repo: 'octo/repo'}),
       call(6, 'gitbills_triage', {repo: 'octo/repo'}), call(7, 'gitbills_standing', {login: 'octo-cat'}), call(8, 'gitbills_standing', {login: 'x-'}),
       '{"jsonrpc":"2.0","id":1.0,"method":"ping"}', '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"gitbills_triage","arguments":{"repo":"a/b","limit":2.5}}}',
-      '[]', 'NaN', `[${rpc(10, 'ping')},{"jsonrpc":"2.0","method":"x"}]`, call(11, 'gitbills_preflight', {diff: DIFF, x: 1})].join('\n') + '\n';
+      '[]', 'NaN', `[${rpc(10, 'ping')},{"jsonrpc":"2.0","method":"x"}]`, call(11, 'gitbills_preflight', {diff: DIFF, x: 1}),
+      call(12, 'gitbills_verify_bill', {hops: [hop1, hop2], now_ms: fixedNow}),
+      call(13, 'gitbills_credit', {})].join('\n') + '\n';
     const py = ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',
       path.join(ROOT, 'python'), 'mcp'];
     const [n, p] = await Promise.all([runServer(process.execPath, [path.join(ROOT, 'bin/gitbills.js'), 'mcp'], session, env),
@@ -290,9 +312,14 @@ test('the Node and Python servers answer the same session byte for byte, network
     const timeless = s => s.replace(/(\\?"elapsed_ms\\?":)[0-9.e+-]+/g, '$1X');
     assert.equal(timeless(p.out), timeless(n.out));
     const answers = lines(n.out);
-    assert.equal(answers.length, 14);
+    assert.equal(answers.length, 16);
     assert.equal(answers[6].result.structuredContent.top_repos[0].repo, 'x/y');
     assert.equal(answers[6].result.structuredContent.passport.merged_prs, 1);
+    assert.equal(answers[14].result.structuredContent.ok, true);
+    assert.equal(answers[14].result.structuredContent.loop_closed, true);
+    assert.equal(answers[14].result.structuredContent.velocity_multiplier, 2);
+    assert.equal(answers[15].result.structuredContent.circulation.closed_loops, 1);
+    assert.equal(answers[15].result.structuredContent.pow_reserves.active_locks, 1);
   } finally {
     server.closeAllConnections?.();
     server.close();

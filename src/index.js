@@ -12,4 +12,8 @@ export * from './text.js';
 export * from './mcp.js';
 export * from './prove.js';
 export * from './hook.js';
+export * from './schnorr.js';
+export * from './identity.js';
+export * from './endorse.js';
+export * from './credit.js';
 export {main} from './cli.js';

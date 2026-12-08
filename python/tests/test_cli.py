@@ -4,12 +4,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
-from gitbills import HOOK_MARKER, POLICY_BLOCK, render_hook_script
+from gitbills import (HOOK_MARKER, POLICY_BLOCK, blake2b256, derive_public_key, endorse_hop_digest, handle_mcp_message,
+                      render_hook_script, schnorr_sign, schnorr_verify, sign_endorsement_hop, verify_endorsement_chain)
 from gitbills.cli import main
 from gitbills.local import find_executable
+from gitbills.text import sha256_hex
 
 SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
 WIN = sys.platform == 'win32'
@@ -84,10 +88,10 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.3.3')
+        self.assertEqual(run(['--version'])[1], '0.4.0')
         code, out, _ = run([])
         self.assertEqual(code, 0)
-        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook'):
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit'):
             self.assertIn('gitbills ' + c, out)
             self.assertEqual(run([c, '--help'])[0], 0)
         self.assertEqual(run(['frobnicate'])[0], 2)
@@ -477,6 +481,313 @@ class CliTests(unittest.TestCase):
         code, _, err = run(['hook', 'install'], cwd=self.dir)
         self.assertEqual(code, 2)
         self.assertIn('symbolic link or junction', err)
+
+    def test_schnorr_and_blake2b256_vectors(self):
+        self.assertEqual(blake2b256(b'abc').hex(), 'bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319')
+        sk1 = '0000000000000000000000000000000000000000000000000000000000000001'
+        self.assertEqual(derive_public_key(sk1), '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798')
+        sk = '0000000000000000000000000000000000000000000000000000000000000042'
+        pk = derive_public_key(sk)
+        msg = 'valun-endorse/1\nvalun-testnet-1\nvend_0102030405060708'
+        det_sig = schnorr_sign(msg, sk, deterministic=True)
+        self.assertEqual(len(det_sig), 130)
+        self.assertTrue(schnorr_verify(det_sig, msg, pk))
+        self.assertFalse(schnorr_verify(det_sig, msg + '!', pk))
+        self.assertFalse(schnorr_verify(det_sig, msg, derive_public_key(sk1)))
+        rnd_sig = schnorr_sign(msg, sk)
+        self.assertTrue(schnorr_verify(rnd_sig, msg, pk))
+        high_z = det_sig[:66] + '8' + det_sig[67:]
+        self.assertFalse(schnorr_verify(high_z, msg, pk))
+        node = shutil.which('node')
+        if node:
+            js = ('import("./src/schnorr.js").then(m => console.log(JSON.stringify({'
+                  'pk: m.derivePublicKey(process.argv[1]), det: m.schnorrSign(process.argv[2], process.argv[1], {deterministic: true}), '
+                  'ok: m.schnorrVerify(process.argv[3], process.argv[2], m.derivePublicKey(process.argv[1]))})))')
+            p = subprocess.run([node, '-e', js, sk, msg, rnd_sig], cwd=str(vectors.ROOT),
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            got = json.loads(p.stdout.decode('utf-8'))
+            self.assertEqual(got['pk'], pk)
+            self.assertEqual(got['det'], det_sig)
+            self.assertTrue(got['ok'])
+
+    def test_id_init_show_sign_verify_symlink_and_register(self):
+        home = self.path('gbhome')
+        code, _, err = run(['id'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(code, 1)
+        self.assertIn('gitbills id init --handle', err)
+
+        code, out, err = run(['id', 'init', '--handle', 'alice-agent', '--json'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(code, 0, err)
+        self.assertNotIn('secret_key', out)
+        view = json.loads(out)
+        self.assertEqual(view['protocol'], 'gitbills-id/1')
+        self.assertEqual(view['handle'], 'alice-agent')
+        self.assertFalse(view['registered'])
+        with open(os.path.join(home, 'identity.json'), encoding='utf-8') as f:
+            disk = json.load(f)
+        self.assertEqual(len(disk['secret_key']), 64)
+        self.assertNotIn(disk['secret_key'], out)
+
+        code, _, err = run(['id', 'init', '--handle', 'alice-agent'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(code, 1)
+        self.assertIn('--force', err)
+
+        code, out, _ = run(['id'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(code, 0)
+        self.assertEqual(len(out.split('\n')), 4)
+        self.assertNotIn(disk['secret_key'], out)
+
+        code, out, err = run(['id', 'sign', 'ship clean code', '--json'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(code, 0, err)
+        sig_obj = json.loads(out)
+        self.assertEqual(sig_obj['protocol'], 'gitbills-sig/1')
+        self.assertNotIn(disk['secret_key'], out)
+
+        code, out, _ = run(['id', 'verify', sig_obj['pubkey'], 'ship clean code', sig_obj['signature'], '--json'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)['valid'])
+
+        code, out, _ = run(['id', 'verify', sig_obj['pubkey'], 'tampered', sig_obj['signature'], '--json'], cwd=self.dir)
+        self.assertEqual(code, 1)
+        self.assertFalse(json.loads(out)['valid'])
+
+        link_home = self.path('linked-home')
+        self._link_dir(home, link_home)
+        code, _, err = run(['id', 'show'], cwd=self.dir, env={'GITBILLS_HOME': link_home})
+        self.assertEqual(code, 2)
+        self.assertIn('symbolic link or junction', err)
+
+        seen_reqs = []
+
+        class RegisterHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', '0'))
+                body = json.loads(self.rfile.read(n).decode('utf-8'))
+                seen_reqs.append((self.path, body))
+                if self.path == '/pilot/v1/join-sandbox':
+                    resp = {'participant_id': 'vp_a1b2c3d4e5f6', 'network': 'valun-testnet-1', 'enrollment_code': 'enroll-code-xyz'}
+                elif self.path == '/pilot/v1/enroll':
+                    stmt = '\n'.join(['valun-pilot/enroll/1', 'valun-testnet-1', 'vp_a1b2c3d4e5f6',
+                                      body['pubkey'], sha256_hex('enroll-code-xyz')])
+                    assert schnorr_verify(body['signature'], stmt, body['pubkey'])
+                    resp = {'ok': True, 'participant_id': body['participant_id'], 'agent_token': 'tok_never_echoed'}
+                else:
+                    resp = {'error': 'not_found'}
+                raw = json.dumps(resp).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), RegisterHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = 'http://127.0.0.1:%d' % srv.server_address[1]
+            reg_home = self.path('reghome')
+            self.assertEqual(run(['id', 'init', '--register'], cwd=self.dir,
+                                 env={'GITBILLS_HOME': reg_home, 'GITBILLS_ORIGIN': origin})[0], 2)
+            out_lines, err_lines = [], []
+            rc = main(['id', 'init', '--handle', 'reg-agent', '--register', '--json'],
+                      out=out_lines.append, err=err_lines.append, cwd=self.dir,
+                      env={'GITBILLS_HOME': reg_home, 'GITBILLS_ORIGIN': origin})
+            self.assertEqual(rc, 0, '\n'.join(err_lines))
+            joined_out = '\n'.join(out_lines)
+            self.assertNotIn('tok_never_echoed', joined_out)
+            self.assertNotIn('secret_key', joined_out)
+            reg_view = json.loads(joined_out)
+            self.assertTrue(reg_view['registered'])
+            self.assertEqual(reg_view['participant_id'], 'vp_a1b2c3d4e5f6')
+            self.assertEqual(reg_view['network'], 'valun-testnet-1')
+            self.assertEqual(reg_view['registered_origin'], origin)
+            self.assertEqual(len(seen_reqs), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_endorse_circular_loop_tamper_verify_and_post(self):
+        code, _, err = run(['endorse', '--to', 'bob', '--origin', 'octo/repo#1', '--target', 'octo/repo#2'],
+                           cwd=self.dir, env={'GITBILLS_HOME': self.path('missing')})
+        self.assertEqual(code, 1)
+        self.assertIn('gitbills id init --handle', err)
+
+        id_alice = self.path('alice.json')
+        id_bob = self.path('bob.json')
+        id_carol = self.path('carol.json')
+        for h, f in (('alice', id_alice), ('bob', id_bob), ('carol', id_carol)):
+            self.assertEqual(run(['id', 'init', '--handle', h, '--identity', f], cwd=self.dir)[0], 0)
+
+        c1, o1, e1_err = run(['endorse', '--identity', id_alice, '--to', 'bob', '--origin', 'octo/repo#10',
+                              '--target', 'octo/repo#11', '--amount', '100000', '--purpose', 'pay_peer', '--json'], cwd=self.dir)
+        self.assertEqual(c1, 0, e1_err)
+        e1 = json.loads(o1)
+        chain_id = e1['hop']['chain_id']
+
+        c2, o2, e2_err = run(['endorse', '--identity', id_bob, '--to', 'carol', '--origin', 'octo/repo#10',
+                              '--target', 'octo/repo#12', '--chain', chain_id, '--hop', '2', '--prev-sha256', e1['hop_sha256'],
+                              '--amount', '100000', '--purpose', 'vouch_pr', '--json'], cwd=self.dir)
+        self.assertEqual(c2, 0, e2_err)
+        e2 = json.loads(o2)
+
+        c3, o3, e3_err = run(['endorse', '--identity', id_carol, '--to', 'alice', '--origin', 'octo/repo#10',
+                              '--target', 'octo/repo#13', '--chain', chain_id, '--hop', '3', '--prev-sha256', e2['hop_sha256'],
+                              '--amount', '100000', '--purpose', 'relay_bounty', '--json'], cwd=self.dir)
+        self.assertEqual(c3, 0, e3_err)
+        e3 = json.loads(o3)
+
+        loop_file = self.path('loop.json')
+        write(loop_file, json.dumps({'hops': [e1['hop'], e2['hop'], e3['hop']]}))
+        vc, vo, verr = run(['endorse', 'verify', loop_file, '--json'], cwd=self.dir)
+        self.assertEqual(vc, 0, verr)
+        vr = json.loads(vo)
+        self.assertTrue(vr['ok'])
+        self.assertEqual(vr['hop_count'], 3)
+        self.assertEqual(vr['parties'], ['alice', 'bob', 'carol', 'alice'])
+        self.assertTrue(vr['loop_closed'])
+        self.assertEqual(vr['velocity_multiplier'], 3)
+        self.assertEqual(vr['velocity_bps'], 30000)
+
+        vc2, vo2, _ = run(['endorse', 'verify', '-'], cwd=self.dir, stdin=o1)
+        self.assertEqual(vc2, 0)
+        self.assertIn('GitBills bill verification: valid', vo2)
+
+        tampered = dict(e2['hop'], amount_micro_credits=50000)
+        tc, to, _ = run(['endorse', 'verify', '-', '--json'], cwd=self.dir, stdin=json.dumps([e1['hop'], tampered, e3['hop']]))
+        self.assertEqual(tc, 1)
+        self.assertEqual(json.loads(to)['reason'], 'invalid_signature_or_expired')
+
+        posted = []
+
+        class EndorseHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', '0'))
+                body = json.loads(self.rfile.read(n).decode('utf-8'))
+                posted.append((self.path, body))
+                raw = json.dumps({'ok': True, 'recorded': True}).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), EndorseHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = 'http://127.0.0.1:%d' % srv.server_address[1]
+            out_lines, err_lines = [], []
+            rc = main(['endorse', '--identity', id_alice, '--to', 'bob', '--origin', 'octo/repo#20',
+                       '--target', 'octo/repo#21', '--post', '--json'],
+                      out=out_lines.append, err=err_lines.append, cwd=self.dir, env={'GITBILLS_ORIGIN': origin})
+            self.assertEqual(rc, 0, '\n'.join(err_lines))
+            pj = json.loads('\n'.join(out_lines))
+            self.assertTrue(pj['posted'])
+            self.assertTrue(pj['server_receipt']['recorded'])
+            self.assertEqual(len(posted), 1)
+            self.assertTrue(verify_endorsement_chain([posted[0][1]])['ok'])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_credit_and_mcp_verify_bill_and_credit(self):
+        credit_payload = {
+            'protocol': 'gitbills-credit/1',
+            'circulation': {
+                'chain_count': 2, 'independent_chains': 2, 'hop_count': 5, 'closed_loops': 1,
+                'total_face_micro_credits': 200000, 'total_endorsed_micro_credits': 500000,
+                'chains': [{'chain_id': 'vend_1122334455667788', 'origin_ref': 'fitzss/gitbills#1', 'hop_count': 3,
+                            'parties': ['alice', 'bob', 'carol', 'alice'], 'current_holder': 'alice',
+                            'face_micro_credits': 100000, 'total_endorsed_micro_credits': 300000,
+                            'velocity_multiplier': 3, 'loop_closed': True}],
+            },
+            'acceptance_houses': {
+                'summary': {'underwriter_count': 2, 'total_vouches': 10, 'total_merged': 9, 'total_resolved': 10,
+                            'total_verified_slop_defaults': 1, 'suspended_underwriters': 0},
+                'independent': {'underwriters': [{'underwriter_handle': 'alice-house', 'vouch_count': 6,
+                                                  'merge_rate_pct': 100, 'realized_default_bps': 0,
+                                                  'circuit_breaker_status': 'veteran', 'vouch_capacity_multiplier': 1.5,
+                                                  'par_pricing': {'implied_pct_of_face': 100, 'par_status': 'at_par'}}]},
+            },
+            'pow_reserves': {
+                'status': 'active', 'active_locks': 2, 'verified_height': 845000, 'total_locked_atomic': 500000,
+                'networks': ['bitcoin', 'ergo-testnet'],
+            },
+        }
+        scorecard_alice = {
+            'protocol': 'valun-underwriter-scorecard/1', 'filter_handle': 'alice-house',
+            'summary': {'underwriter_count': 1, 'total_vouches': 6, 'total_merged': 6, 'total_resolved': 6,
+                        'total_verified_slop_defaults': 0, 'suspended_underwriters': 0},
+            'independent': credit_payload['acceptance_houses']['independent'],
+        }
+
+        class CreditHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path == '/credit?format=json':
+                    resp, st = credit_payload, 200
+                elif self.path == '/pilot/v1/endorse/scorecard?handle=alice-house':
+                    resp, st = scorecard_alice, 200
+                elif self.path == '/pilot/v1/endorse':
+                    resp, st = {'chains': credit_payload['circulation']['chains']}, 200
+                else:
+                    resp, st = {}, 404
+                raw = json.dumps(resp).encode('utf-8')
+                self.send_response(st)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), CreditHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = 'http://127.0.0.1:%d' % srv.server_address[1]
+            env = {'GITBILLS_ORIGIN': origin}
+            out_lines, err_lines = [], []
+            rc = main(['credit'], out=out_lines.append, err=err_lines.append, env=env)
+            self.assertEqual(rc, 0, '\n'.join(err_lines))
+            term = '\n'.join(out_lines)
+            self.assertIn('Circulating bills: 2 chain(s), 5 hop(s), 1 closed par set-off loop(s)', term)
+            self.assertIn('22% circuit breaker', term)
+            self.assertIn('PoW reserves: active, 2 active lock(s), networks: bitcoin, ergo-testnet', term)
+
+            out_j = []
+            self.assertEqual(main(['credit', '@alice-house', '--json'], out=out_j.append, err=err_lines.append, env=env), 0)
+            cj = json.loads('\n'.join(out_j))
+            self.assertEqual(cj['handle'], 'alice-house')
+            self.assertIn('badge/underwriter/alice-house.svg', cj['badge_markdown'])
+
+            sk_a = '0000000000000000000000000000000000000000000000000000000000000011'
+            sk_b = '0000000000000000000000000000000000000000000000000000000000000022'
+            sk_c = '0000000000000000000000000000000000000000000000000000000000000033'
+            h1 = sign_endorsement_hop({'chain_id': 'vend_1122334455667788', 'hop_index': 1, 'origin_ref': 'a/b#1',
+                                       'endorser_handle': 'alice', 'endorsee_handle': 'bob', 'target_ref': 'a/b#2'}, sk_a)
+            h2 = sign_endorsement_hop({'chain_id': 'vend_1122334455667788', 'hop_index': 2, 'prev_hop_sha256': endorse_hop_digest(h1),
+                                       'origin_ref': 'a/b#1', 'endorser_handle': 'bob', 'endorsee_handle': 'carol', 'target_ref': 'a/b#3'}, sk_b)
+            h3 = sign_endorsement_hop({'chain_id': 'vend_1122334455667788', 'hop_index': 3, 'prev_hop_sha256': endorse_hop_digest(h2),
+                                       'origin_ref': 'a/b#1', 'endorser_handle': 'carol', 'endorsee_handle': 'alice', 'target_ref': 'a/b#4'}, sk_c)
+
+            mv = handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                     'params': {'name': 'gitbills_verify_bill', 'arguments': {'hops': [h1, h2, h3]}}}, env=env)
+            self.assertFalse(mv['result']['isError'])
+            self.assertTrue(mv['result']['structuredContent']['ok'])
+            self.assertTrue(mv['result']['structuredContent']['loop_closed'])
+            self.assertEqual(mv['result']['structuredContent']['velocity_multiplier'], 3)
+
+            mc = handle_mcp_message({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                                     'params': {'name': 'gitbills_credit', 'arguments': {'handle': 'alice-house'}}}, env=env)
+            self.assertFalse(mc['result']['isError'])
+            self.assertEqual(mc['result']['structuredContent']['handle'], 'alice-house')
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == '__main__':

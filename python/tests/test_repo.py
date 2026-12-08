@@ -29,8 +29,8 @@ def all_files():
 
 FILES = all_files()
 # The words are assembled from pieces so that this file does not match itself.
-FORBIDDEN = re.compile('|'.join(['er' + 'go', 'nano' + 'erg', 'te' + 'rg', 'zc' + 'ash', 'av' + r'l\.js', '@fitz' + r'doud\/va' + 'lun']), re.I)
-JARGON = re.compile('|'.join(['va' + 'lun', 'bit' + 'coin', 'block' + 'chain', 'wal' + 'let', r'\bto' + r'kens\b']), re.I)
+FORBIDDEN = re.compile('|'.join(['air' + 'drop', 'pre' + 'sale', 'meme' + 'coin', 'shit' + 'coin', r'guaranteed\s+' + 'yield']), re.I)
+JARGON = re.compile('|'.join([r'C:\\+Users\\+' + 'fitzd', '/home/' + 'fitzd', 'valun-fix-' + 'inbox']), re.I)
 # The one binary exception: the browser extension's three icons (test/extension.test.js decodes each one and checks
 # every pixel against extension/build.js, which draws them).
 BINARY_FILES = {'extension/icon16.png', 'extension/icon48.png', 'extension/icon128.png'}

@@ -6,6 +6,8 @@ import {parsePolicy} from './policy.js';
 import {cleanLogin} from './vouch.js';
 import {preflightCheckout} from './local.js';
 import {proveCheckout} from './prove.js';
+import {verifyEndorsementChain} from './endorse.js';
+import {fetchCredit} from './credit.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
@@ -31,6 +33,14 @@ export const MCP_TOOLS = [
   {cwd: str('Absolute path of a git checkout'), command: {type: 'array', items: {type: 'string', minLength: 1, maxLength: 512}, minItems: 1,
     maxItems: 32}, base: S, test_files: {type: 'array', items: S, maxItems: 64}, timeout: {type: 'integer', minimum: 1, maximum: 600,
     default: 120}, repo: str('OWNER/REPO')}, ['cwd', 'command'], false, false),
+  tool('gitbills_verify_bill', 'Verify a signed GitBill hop or multi-hop endorsement chain offline (valun-endorse/1, secp256k1 Basis '
+    + 'Schnorr signatures, prev_hop_sha256 links, expiry, velocity_multiplier, and circular loop_closed set-off).',
+  {hops: {type: 'array', items: {type: 'object'}, minItems: 1, maxItems: 32,
+    description: 'Signed valun-endorse/1 hop objects in chain order'},
+  now_ms: {type: 'integer', minimum: 0, description: 'Optional reference epoch time in milliseconds'}}, ['hops'], false),
+  tool('gitbills_credit', 'Read live circulating signed GitBills, closed par set-off loops, Acceptance House underwriter scorecard '
+    + '(22% circuit breaker), and Proof-of-Work reserve locks from gitbills.com.',
+  {handle: str('Optional contributor or Acceptance House handle (3 to 24 chars)')}, null, true),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -44,6 +54,21 @@ async function callTool(t, a, env, fetchImpl) {
   const o = remoteOptions(env, fetchImpl);
   const one = (x, y) => { if ((v(x) === null) === (v(y) === null)) fail('invalid_field', `Pass ${x} or ${y}, one of the two.`); };
   if (t.name === 'gitbills_standing') return fetchStanding(cleanLogin(v('login')), o);
+  if (t.name === 'gitbills_verify_bill') {
+    if (!Array.isArray(a.hops) || a.hops.length < 1 || a.hops.length > 32) {
+      fail('invalid_field', 'hops must be an array of 1 to 32 hop objects.');
+    }
+    const nowMs = v('now_ms');
+    if (nowMs !== null && (!Number.isSafeInteger(nowMs) || nowMs < 0)) {
+      fail('invalid_field', 'now_ms must be a non-negative whole number.');
+    }
+    return verifyEndorsementChain(a.hops, nowMs === null ? {} : {nowMs});
+  }
+  if (t.name === 'gitbills_credit') {
+    const h = v('handle');
+    if (h !== null && typeof h !== 'string') fail('invalid_field', 'handle must be a string.');
+    return fetchCredit({handle: h, origin: o.origin, fetchImpl: o.fetchImpl});
+  }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,
       repo: v('repo'), env});

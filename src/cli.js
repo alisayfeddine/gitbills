@@ -12,9 +12,14 @@ import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillH
 import {serveMcp} from './mcp.js';
 import {proveCheckout, formatProofTerminal} from './prove.js';
 import {hookStatus, installHook, uninstallHook, formatHookTerminal} from './hook.js';
+import {initIdentity, showIdentity, loadIdentity, signIdentityMessage, verifyIdentitySignature, formatIdentityTerminal,
+  formatSignatureTerminal, formatVerifySignatureTerminal} from './identity.js';
+import {ENDORSE_PROTOCOL, ZERO_HASH, signEndorsementHop, endorseHopDigest, verifyEndorsementChain, validateEndorseCliFields,
+  postEndorsementHop, formatEndorsementTerminal, formatEndorseVerifyTerminal} from './endorse.js';
+import {fetchCredit, formatCreditTerminal} from './credit.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
-import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
+import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
 const USAGE = `gitbills ${VERSION}: PR security X-Ray, AGENTS.md policy, queue triage and standing for GitHub pull requests.
 
@@ -28,6 +33,9 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills id [show | init | sign <MESSAGE> | verify <PUBKEY> <MESSAGE> <SIGNATURE>] [--handle H] [--register] [--json]
+  gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
+  gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
 
@@ -67,6 +75,22 @@ the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1
   hook: `Usage: gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--cwd DIR] [--json]
 Install, remove or inspect the local GitBills git hook (# gitbills-managed-hook/1, default pre-push).
 Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: invalid flags, not a git repo, or symlinked hooks.`,
+  id: `Usage: gitbills id [show] [--identity FILE] [--json]
+       gitbills id init [--handle HANDLE] [--register] [--force] [--identity FILE] [--json]
+       gitbills id sign <MESSAGE> [--identity FILE] [--json]
+       gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]
+Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed).
+Exit 0: done or valid signature; 1: missing/existing identity, invalid signature or remote failure; 2: bad usage.`,
+  endorse: `Usage: gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT]
+                        [--purpose relay_bounty|vouch_pr|pay_peer|redeem_compute] [--from HANDLE] [--network NET]
+                        [--chain vend_...] [--hop INT] [--prev-sha256 HEX64] [--expires-days INT] [--identity FILE]
+                        [--post] [--json]
+       gitbills endorse verify [FILE|-] [--json]
+Sign or offline-verify valun-endorse/1 Bill-of-Exchange hops and circular par set-off loops.
+Exit 0: signed or valid chain; 1: missing identity, invalid/expired chain or remote failure; 2: bad usage.`,
+  credit: `Usage: gitbills credit [HANDLE] [--json]
+Inspect live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (22% circuit breaker),
+and Proof-of-Work reserve locks on gitbills.com.`,
   mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
@@ -362,6 +386,122 @@ async function cmdHook(args, ctx) {
   return code;
 }
 
+async function cmdId(args, ctx) {
+  const {opts, pos} = parseArgs(args, {values: ['--handle', '--identity'], bools: ['--register', '--force', '--json']});
+  if (opts['--help']) { ctx.out(HELP.id); return 0; }
+  const sub = pos[0] ?? 'show';
+  const identityFile = opts['--identity'] ?? null;
+  if (sub === 'show') {
+    if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force']) {
+      usage('--handle, --register and --force go with gitbills id init');
+    }
+    const view = showIdentity({cwd: ctx.cwd, env: ctx.env, identityFile});
+    ctx.out(opts['--json'] ? asciiJson(view) : formatIdentityTerminal(view));
+    return 0;
+  }
+  if (sub === 'init') {
+    if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+    const view = await initIdentity({handle: opts['--handle'] ?? null, register: Boolean(opts['--register']),
+      force: Boolean(opts['--force']), cwd: ctx.cwd, env: ctx.env, identityFile, origin: remoteOpts(ctx).origin,
+      fetchImpl: ctx.fetchImpl});
+    ctx.out(opts['--json'] ? asciiJson(view) : formatIdentityTerminal(view));
+    return 0;
+  }
+  if (sub === 'sign') {
+    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force']) {
+      usage('--handle, --register and --force go with gitbills id init');
+    }
+    if (pos.length !== 2) usage('usage: gitbills id sign <MESSAGE> [--json]');
+    const sig = signIdentityMessage(pos[1], {cwd: ctx.cwd, env: ctx.env, identityFile});
+    ctx.out(opts['--json'] ? asciiJson(sig) : formatSignatureTerminal(sig));
+    return 0;
+  }
+  if (sub === 'verify') {
+    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force'] || opts['--identity'] !== undefined) {
+      usage('gitbills id verify takes only <PUBKEY> <MESSAGE> <SIGNATURE> [--json]');
+    }
+    if (pos.length !== 4) usage('usage: gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]');
+    const res = verifyIdentitySignature(pos[1], pos[2], pos[3]);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatVerifySignatureTerminal(res));
+    return res.valid ? 0 : 1;
+  }
+  return usage(`unknown id action ${displayText(sub, 60)} (expected show, init, sign or verify)`);
+}
+
+async function cmdEndorse(args, ctx) {
+  if (args[0] === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.endorse); return 0; }
+    if (pos.length > 1) usage('usage: gitbills endorse verify [FILE|-] [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'endorsement JSON');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { fail('invalid_field', 'endorsement input is not valid JSON'); }
+    const res = verifyEndorsementChain(parsed);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatEndorseVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  const {opts, pos} = parseArgs(args, {
+    values: ['--to', '--origin', '--target', '--amount', '--purpose', '--from', '--network', '--chain', '--hop',
+      '--prev-sha256', '--expires-days', '--identity'],
+    bools: ['--post', '--json'],
+  });
+  if (opts['--help']) { ctx.out(HELP.endorse); return 0; }
+  if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+  if (opts['--to'] === undefined || opts['--origin'] === undefined || opts['--target'] === undefined) {
+    usage('endorse requires --to HANDLE, --origin OWNER/REPO#N and --target OWNER/REPO#M');
+  }
+  const amount = opts['--amount'] === undefined ? 100_000
+    : /^[1-9][0-9]{0,12}$/.test(opts['--amount']) ? Number(opts['--amount'])
+    : fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000');
+  const hopIndex = opts['--hop'] === undefined ? 1
+    : /^[1-9][0-9]?$/.test(opts['--hop']) ? Number(opts['--hop'])
+    : fail('invalid_field', '--hop must be a whole number from 1 to 32');
+  const expiresDays = opts['--expires-days'] === undefined ? 30
+    : /^[1-9][0-9]?$/.test(opts['--expires-days']) ? Number(opts['--expires-days'])
+    : fail('invalid_field', '--expires-days must be a whole number from 1 to 90');
+  const prevSha256 = opts['--prev-sha256'] === undefined ? ZERO_HASH : opts['--prev-sha256'].toLowerCase();
+  const purpose = opts['--purpose'] ?? 'pay_peer';
+  const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--identity'] ?? null});
+  const fromHandle = opts['--from'] ?? id.handle;
+  const network = opts['--network'] ?? id.network ?? 'valun-testnet-1';
+  const chainId = opts['--chain'] ?? null;
+  validateEndorseCliFields({to: opts['--to'], originRef: opts['--origin'], targetRef: opts['--target'],
+    fromHandle, network, chainId, hopIndex, prevSha256, amount, purpose, expiresDays});
+  const hop = signEndorsementHop({
+    network,
+    chain_id: chainId ?? undefined,
+    hop_index: hopIndex,
+    prev_hop_sha256: prevSha256,
+    origin_ref: opts['--origin'],
+    endorser_handle: fromHandle,
+    endorsee_handle: opts['--to'],
+    amount_micro_credits: amount,
+    purpose,
+    target_ref: opts['--target'],
+    expires_days: expiresDays,
+  }, id.secret_key);
+  const hopSha256 = endorseHopDigest(hop);
+  let result;
+  if (opts['--post']) {
+    const serverReceipt = await postEndorsementHop(hop, {origin: remoteOpts(ctx).origin, fetchImpl: ctx.fetchImpl});
+    result = {protocol: ENDORSE_PROTOCOL, hop, hop_sha256: hopSha256, posted: true, server_receipt: serverReceipt};
+  } else {
+    result = {protocol: ENDORSE_PROTOCOL, hop, hop_sha256: hopSha256, posted: false};
+  }
+  ctx.out(opts['--json'] ? asciiJson(result) : formatEndorsementTerminal(result));
+  return 0;
+}
+
+async function cmdCredit(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--json']});
+  if (opts['--help']) { ctx.out(HELP.credit); return 0; }
+  if (pos.length > 1) usage('usage: gitbills credit [HANDLE] [--json]');
+  const c = await fetchCredit({handle: pos[0] ?? null, origin: remoteOpts(ctx).origin, fetchImpl: ctx.fetchImpl});
+  ctx.out(opts['--json'] ? asciiJson(c) : formatCreditTerminal(c));
+  return 0;
+}
+
 async function cmdMcp(args, ctx) {
   const {opts, pos} = parseArgs(args, {});
   if (opts['--help']) { ctx.out(HELP.mcp); return 0; }
@@ -370,7 +510,7 @@ async function cmdMcp(args, ctx) {
 }
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
-  prove: cmdProve, hook: cmdHook, mcp: cmdMcp};
+  prove: cmdProve, hook: cmdHook, id: cmdId, endorse: cmdEndorse, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {

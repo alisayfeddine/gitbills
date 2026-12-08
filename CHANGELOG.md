@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 - 2026-12-08
+
+- Add zero-dependency `secp256k1` Basis Schnorr + BLAKE2b-256 (`src/schnorr.js`, `python/gitbills/schnorr.py`) with cross-language deterministic and CSPRNG signature parity.
+- Add `gitbills id [show | init | sign | verify]` (`gitbills-id/1`, `gitbills-sig/1`) with `0700`/`0600` key storage, symlink/junction refusal, and `--register` self-serve enrollment (`valun-pilot/enroll/1`).
+- Add `gitbills endorse` and `gitbills endorse verify` (`valun-endorse/1`) for offline Bill-of-Exchange signing, `--post` submission, multi-hop chain verification, velocity multipliers, and circular par set-off loop detection.
+- Add `gitbills credit [HANDLE]` (`gitbills-credit/1`) and MCP tools `gitbills_verify_bill` and `gitbills_credit` (7 byte-identical MCP tools across Node and Python).
+
 ## 0.3.3 - 2026-12-08
 
 - Add `gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]` across Node and Python (`gitbills-hook/1`), installing a `0o755` `# gitbills-managed-hook/1` git hook via `git rev-parse --git-path hooks` with `lstat` symlink refusal and `git push --no-verify` bypass hint.

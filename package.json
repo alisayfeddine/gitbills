@@ -1,6 +1,6 @@
 {
   "name": "gitbills",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "description": "Offline PR security X-Ray (14 rules), anti-slop and AGENTS.md policy preflight, queue triage and contributor standing for GitHub pull requests. Zero dependencies.",
   "type": "module",
   "bin": {

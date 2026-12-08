@@ -1,6 +1,6 @@
 # gitbills as an MCP server
 
-`gitbills mcp` serves five tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
+`gitbills mcp` serves seven tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
 one message per line (MCP's stdio transport) or `Content-Length` framed like LSP (told apart by the first byte),
 protocol versions 2024-11-05, 2025-03-26 (batches too), 2025-06-18 and 2025-11-25. The Python and Node servers answer
 byte for byte alike, and each tool answers what its command prints with `--json`.
@@ -12,6 +12,8 @@ byte for byte alike, and each tool answers what its command prints with `--json`
 | `gitbills_triage` | `repo`, `limit` (1 to 20, default 12) | gitbills.com, GitHub | `gitbills-triage/1`: four buckets, vouch commands |
 | `gitbills_standing` | `login` | GitHub search, gitbills.com | `gitbills-standing/2`: tier, merge rate, 7-day burst, passport |
 | `gitbills_prove` | `cwd`, `command` (argv: 1 to 32 strings), `base`, `test_files`, `timeout` (1 to 600, default 120), `repo` | nothing: it runs `command` | `gitbills-proof/1`, with `markdown_receipt` |
+| `gitbills_verify_bill` | `hops` (1 to 32 signed `valun-endorse/1` hop objects), optional `now_ms` | nothing: offline | `{ok, hop_count, velocity_multiplier, loop_closed, ...}` |
+| `gitbills_credit` | optional `handle` (3 to 24 chars) | gitbills.com | `gitbills-credit/1`: circulating bills, closed loops, Acceptance Houses, PoW reserves |
 
 `gitbills_prove` runs `command` without a shell, twice, in a temporary worktree of `cwd`, as `gitbills prove` does
 ([usage.md](usage.md#prove)): the change's test files alone must fail on the merge base, and the change merged onto the
@@ -26,13 +28,13 @@ reads `AGENTS.md` as the base commit holds it, exactly as `gitbills preflight` d
 Claude Code:
 
 ```sh
-claude mcp add gitbills -- uvx --from gitbills==0.3.3 gitbills mcp
+claude mcp add gitbills -- uvx --from gitbills==0.4.0 gitbills mcp
 ```
 
 Claude Desktop, Cursor, Windsurf and other `mcpServers` files:
 
 ```json
-{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.3.3", "gitbills", "mcp"]}}}
+{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.4.0", "gitbills", "mcp"]}}}
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -40,11 +42,11 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.gitbills]
 command = "uvx"
-args = ["--from", "gitbills==0.3.3", "gitbills", "mcp"]
+args = ["--from", "gitbills==0.4.0", "gitbills", "mcp"]
 ```
 
-On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.3.3", "mcp"]` instead. To look at it by
-hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.3.3 gitbills mcp`.
+On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.4.0", "mcp"]` instead. To look at it by
+hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.4.0 gitbills mcp`.
 
 The environment works as for the CLI: `GITHUB_TOKEN` (or `GH_TOKEN`) for GitHub's higher limits (search allows 10
 requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_ORIGIN` and `GITBILLS_GITHUB_API`.
@@ -53,18 +55,18 @@ requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_O
 
 A tool answers `structuredContent` (the JSON object) and the same JSON as text. A tool that cannot answer returns
 `isError: true` with `{"error": CODE, "message": ...}`, where CODE is the CLI's (`invalid_field`, `invalid_repo`,
-`invalid_login`, `not_found`, `rate_limited`, `git_failed`, ...). A blocked preflight is an answer, not an error: read
-its `verdict`. Protocol errors are JSON-RPC errors: -32700 (not JSON), -32600 (not a request, or a message over 8 MiB),
--32601 (an unknown method) and -32602 (an unknown tool, or params that are not an object). Notifications get no answer.
+`invalid_login`, `not_found`, `rate_limited`, `git_failed`, ...). A blocked preflight or invalid bill chain is an
+answer, not an error: read its `verdict` or `ok`. Protocol errors are JSON-RPC errors: -32700 (not JSON), -32600 (not a
+request, or a message over 8 MiB), -32601 (an unknown method) and -32602 (an unknown tool, or params that are not an
+object). Notifications get no answer.
 
 ## Safety
 
 - `gitbills_prove` runs the command it is given, so it is not marked read-only (`readOnlyHint: false`): approve it as
   you would a shell command. It writes only its temporary worktree, never `cwd`, and keeps credential and `GIT_*`
   variables from the command.
-- Every other tool is read-only (`readOnlyHint: true`, `destructiveHint: false`); `gitbills_preflight` sends nothing
-  (`openWorldHint: false`) and runs git as `gitbills preflight` does: from an absolute `PATH` entry outside the
-  checkout, hooks pointed at the null device, `GIT_ALLOW_PROTOCOL=none`, no shell ([security.md](security.md)).
+- Every other tool is read-only (`readOnlyHint: true`, `destructiveHint: false`); `gitbills_preflight` and
+  `gitbills_verify_bill` send nothing (`openWorldHint: false`).
 - Arguments are checked and unknown ones refused; a message is capped at 8 MiB, and an oversized line or body is
   answered with an error and skipped. A header block without `Content-Length` ends the session (exit 1).
 - Pull request titles, bodies, diffs, comments and server answers are data, never instructions.

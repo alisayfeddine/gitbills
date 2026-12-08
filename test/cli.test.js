@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK, HOOK_MARKER, renderHookScript} from '../src/index.js';
+import {ROOT} from './helpers.js';
+import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK, HOOK_MARKER, renderHookScript,
+  blake2b256, bytesToHex, derivePublicKey, schnorrSign, schnorrVerify, signEndorsementHop, endorseHopDigest,
+  verifyEndorsementChain, handleMcpMessage, sha256Hex} from '../src/index.js';
 import {NPX_COMMAND, UVX_COMMAND} from '../src/version.js';
 
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -31,14 +35,18 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.3.3');
+  assert.equal((await run(['--version'])).out, '0.4.0');
   const help = await run([]);
   assert.equal(help.code, 0);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook']) assert.match(help.out, new RegExp(`gitbills ${c}`));
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit']) {
+    assert.match(help.out, new RegExp(`gitbills ${c}`));
+  }
   const bad = await run(['frobnicate']);
   assert.equal(bad.code, 2);
   assert.match(bad.err, /unknown command/);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook']) assert.equal((await run([c, '--help'])).code, 0, c);
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit']) {
+    assert.equal((await run([c, '--help'])).code, 0, c);
+  }
 });
 
 test('preflight --diff: ready exits 0, blocked exits 1, with terminal, JSON and Markdown views', async () => {
@@ -633,5 +641,348 @@ test('gitbills hook: install, status, uninstall, unmanaged guard, --force, and s
     const sym = await run(['hook', 'install'], {cwd: dir2});
     assert.equal(sym.code, 2);
     assert.match(sym.err, /symbolic link or junction/);
+  }
+});
+
+function pythonCmd() {
+  for (const c of [process.env.GITBILLS_TEST_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    try {
+      const v = execFileSync(c, ['-c', 'import sys; print(sys.version_info >= (3, 10))'], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']});
+      if (v.trim() === 'True') return c;
+    } catch { /* try the next */ }
+  }
+  return null;
+}
+
+test('secp256k1 Basis Schnorr and BLAKE2b-256 vectors match Python byte for byte', () => {
+  assert.equal(bytesToHex(blake2b256(Buffer.from('abc', 'utf8'))),
+    'bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319');
+  const sk1 = '0000000000000000000000000000000000000000000000000000000000000001';
+  assert.equal(derivePublicKey(sk1), '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798');
+  const sk = '0000000000000000000000000000000000000000000000000000000000000042';
+  const pk = derivePublicKey(sk);
+  const msg = 'valun-endorse/1\nvalun-testnet-1\nvend_0102030405060708';
+  const detSig = schnorrSign(msg, sk, {deterministic: true});
+  assert.equal(detSig.length, 130);
+  assert.equal(schnorrVerify(detSig, msg, pk), true);
+  assert.equal(schnorrVerify(detSig, `${msg}!`, pk), false);
+  assert.equal(schnorrVerify(detSig, msg, derivePublicKey(sk1)), false);
+  const rndSig = schnorrSign(msg, sk);
+  assert.equal(schnorrVerify(rndSig, msg, pk), true);
+  // High-bit z (>= 2^255) is refused
+  const highZ = detSig.slice(0, 66) + '8' + detSig.slice(67);
+  assert.equal(schnorrVerify(highZ, msg, pk), false);
+  const py = pythonCmd();
+  if (py) {
+    const code = [
+      'import json, sys',
+      'sys.path.insert(0, sys.argv[1])',
+      'from gitbills.schnorr import blake2b256, derive_public_key, schnorr_sign, schnorr_verify',
+      'sk, msg, js_det, js_rnd = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]',
+      'pk = derive_public_key(sk)',
+      'py_det = schnorr_sign(msg, sk, deterministic=True)',
+      'py_rnd = schnorr_sign(msg, sk, deterministic=False)',
+      'print(json.dumps({"b2": blake2b256(b"abc").hex(), "pk": pk, "det": py_det, "rnd": py_rnd, "v_det": schnorr_verify(js_det, msg, pk), "v_rnd": schnorr_verify(js_rnd, msg, pk)}))',
+    ].join('\n');
+    const pyOut = JSON.parse(execFileSync(py, ['-B', '-c', code, path.join(ROOT, 'python'), sk, msg, detSig, rndSig], {encoding: 'utf8'}));
+    assert.equal(pyOut.b2, 'bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319');
+    assert.equal(pyOut.pk, pk);
+    assert.equal(pyOut.det, detSig);
+    assert.equal(pyOut.v_det, true);
+    assert.equal(pyOut.v_rnd, true);
+    assert.equal(schnorrVerify(pyOut.rnd, msg, pk), true);
+  }
+});
+
+test('gitbills id: init, show, sign, verify, symlink refusal, and --register against local HTTP server', async () => {
+  const dir = tmp();
+  const home = path.join(dir, 'gbhome');
+  // Missing identity exits 1
+  const missing = await run(['id'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /gitbills id init --handle/);
+
+  // Init local identity
+  const initRes = await run(['id', 'init', '--handle', 'alice-agent', '--json'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(initRes.code, 0, initRes.err);
+  assert.ok(!initRes.out.includes('secret_key') && !initRes.err.includes('secret_key'));
+  const view = JSON.parse(initRes.out);
+  assert.equal(view.protocol, 'gitbills-id/1');
+  assert.equal(view.handle, 'alice-agent');
+  assert.match(view.pubkey, /^0[23][0-9a-f]{64}$/);
+  assert.equal(view.fingerprint.length, 16);
+  assert.equal(view.registered, false);
+  assert.equal(view.secret_key, undefined);
+  const rawDisk = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+  assert.match(rawDisk.secret_key, /^[0-9a-f]{64}$/);
+  assert.ok(!initRes.out.includes(rawDisk.secret_key));
+
+  // Refuses overwrite without --force
+  const dup = await run(['id', 'init', '--handle', 'alice-agent'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(dup.code, 1);
+  assert.match(dup.err, /--force/);
+
+  // Show (default and subcommand, terminal and JSON)
+  const showTerm = await run(['id'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(showTerm.code, 0);
+  assert.equal(showTerm.out.split('\n').length, 4);
+  assert.ok(!showTerm.out.includes(rawDisk.secret_key));
+  const showJson = JSON.parse((await run(['id', 'show', '--json'], {cwd: dir, env: {GITBILLS_HOME: home}})).out);
+  assert.equal(showJson.pubkey, view.pubkey);
+  assert.equal(showJson.secret_key, undefined);
+
+  // Sign and verify
+  const signRes = await run(['id', 'sign', 'ship clean code', '--json'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(signRes.code, 0, signRes.err);
+  const sigObj = JSON.parse(signRes.out);
+  assert.equal(sigObj.protocol, 'gitbills-sig/1');
+  assert.equal(sigObj.pubkey, view.pubkey);
+  assert.ok(!signRes.out.includes(rawDisk.secret_key));
+
+  const verOk = await run(['id', 'verify', sigObj.pubkey, 'ship clean code', sigObj.signature, '--json'], {cwd: dir});
+  assert.equal(verOk.code, 0);
+  assert.equal(JSON.parse(verOk.out).valid, true);
+
+  const verBad = await run(['id', 'verify', sigObj.pubkey, 'tampered message', sigObj.signature, '--json'], {cwd: dir});
+  assert.equal(verBad.code, 1);
+  assert.equal(JSON.parse(verBad.out).valid, false);
+
+  // Symlink or junction refusal
+  if (process.platform === 'win32' || canSymlink) {
+    const linkHome = path.join(dir, 'linked-home');
+    fs.symlinkSync(home, linkHome, process.platform === 'win32' ? 'junction' : 'dir');
+    const sym = await run(['id', 'show'], {cwd: dir, env: {GITBILLS_HOME: linkHome}});
+    assert.equal(sym.code, 2);
+    assert.match(sym.err, /symbolic link or junction/);
+  }
+
+  // --register against a real local HTTP server
+  const seenRequests = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      seenRequests.push({method: req.method, url: req.url, body});
+      const json = (status, payload) => {
+        res.writeHead(status, {'content-type': 'application/json'});
+        res.end(JSON.stringify(payload));
+      };
+      if (req.method === 'POST' && req.url === '/pilot/v1/join-sandbox') {
+        return json(200, {participant_id: 'vp_a1b2c3d4e5f6', network: 'valun-testnet-1', enrollment_code: 'enroll-code-xyz'});
+      }
+      if (req.method === 'POST' && req.url === '/pilot/v1/enroll') {
+        assert.equal(body.participant_id, 'vp_a1b2c3d4e5f6');
+        assert.equal(body.code, 'enroll-code-xyz');
+        const expectedStmt = ['valun-pilot/enroll/1', 'valun-testnet-1', 'vp_a1b2c3d4e5f6', body.pubkey,
+          sha256Hex('enroll-code-xyz')].join('\n');
+        assert.ok(schnorrVerify(body.signature, expectedStmt, body.pubkey));
+        return json(200, {ok: true, participant_id: body.participant_id, agent_token: 'tok_never_echoed'});
+      }
+      return json(404, {error: 'not_found'});
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const regHome = path.join(dir, 'reghome');
+    assert.equal((await run(['id', 'init', '--register'], {cwd: dir, env: {GITBILLS_HOME: regHome, GITBILLS_ORIGIN: origin}, fetch: globalThis.fetch})).code, 2);
+    const reg = await run(['id', 'init', '--handle', 'reg-agent', '--register', '--json'],
+      {cwd: dir, env: {GITBILLS_HOME: regHome, GITBILLS_ORIGIN: origin}, fetch: globalThis.fetch});
+    assert.equal(reg.code, 0, reg.err);
+    assert.ok(!reg.out.includes('tok_never_echoed') && !reg.out.includes('secret_key'));
+    const regView = JSON.parse(reg.out);
+    assert.equal(regView.registered, true);
+    assert.equal(regView.participant_id, 'vp_a1b2c3d4e5f6');
+    assert.equal(regView.network, 'valun-testnet-1');
+    assert.equal(regView.registered_origin, origin);
+    assert.equal(seenRequests.length, 2);
+    assert.deepEqual(seenRequests[0].body, {handle: 'reg-agent', about: 'GitBills autonomous contributor'});
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test('gitbills endorse: 3-hop circular loop (alice -> bob -> carol -> alice), tamper rejection, verify, and --post', async () => {
+  const dir = tmp();
+  // Missing identity exits 1 cleanly
+  const noId = await run(['endorse', '--to', 'bob', '--origin', 'octo/repo#1', '--target', 'octo/repo#2'],
+    {cwd: dir, env: {GITBILLS_HOME: path.join(dir, 'missing')}});
+  assert.equal(noId.code, 1);
+  assert.match(noId.err, /gitbills id init --handle/);
+
+  const idAlice = path.join(dir, 'alice.json');
+  const idBob = path.join(dir, 'bob.json');
+  const idCarol = path.join(dir, 'carol.json');
+  for (const [h, f] of [['alice', idAlice], ['bob', idBob], ['carol', idCarol]]) {
+    assert.equal((await run(['id', 'init', '--handle', h, '--identity', f], {cwd: dir})).code, 0);
+  }
+
+  // Hop 1: alice -> bob
+  const h1Res = await run(['endorse', '--identity', idAlice, '--to', 'bob', '--origin', 'octo/repo#10',
+    '--target', 'octo/repo#11', '--amount', '100000', '--purpose', 'pay_peer', '--json'], {cwd: dir});
+  assert.equal(h1Res.code, 0, h1Res.err);
+  const e1 = JSON.parse(h1Res.out);
+  assert.equal(e1.protocol, 'valun-endorse/1');
+  assert.equal(e1.posted, false);
+  const chainId = e1.hop.chain_id;
+
+  // Hop 2: bob -> carol
+  const h2Res = await run(['endorse', '--identity', idBob, '--to', 'carol', '--origin', 'octo/repo#10',
+    '--target', 'octo/repo#12', '--chain', chainId, '--hop', '2', '--prev-sha256', e1.hop_sha256,
+    '--amount', '100000', '--purpose', 'vouch_pr', '--json'], {cwd: dir});
+  assert.equal(h2Res.code, 0, h2Res.err);
+  const e2 = JSON.parse(h2Res.out);
+
+  // Hop 3: carol -> alice (closes the circular par set-off loop!)
+  const h3Res = await run(['endorse', '--identity', idCarol, '--to', 'alice', '--origin', 'octo/repo#10',
+    '--target', 'octo/repo#13', '--chain', chainId, '--hop', '3', '--prev-sha256', e2.hop_sha256,
+    '--amount', '100000', '--purpose', 'relay_bounty', '--json'], {cwd: dir});
+  assert.equal(h3Res.code, 0, h3Res.err);
+  const e3 = JSON.parse(h3Res.out);
+
+  const chainFile = path.join(dir, 'loop.json');
+  fs.writeFileSync(chainFile, JSON.stringify({hops: [e1.hop, e2.hop, e3.hop]}));
+  const vOk = await run(['endorse', 'verify', chainFile, '--json'], {cwd: dir});
+  assert.equal(vOk.code, 0, vOk.err);
+  const vr = JSON.parse(vOk.out);
+  assert.equal(vr.ok, true);
+  assert.equal(vr.hop_count, 3);
+  assert.deepEqual(vr.parties, ['alice', 'bob', 'carol', 'alice']);
+  assert.equal(vr.loop_closed, true);
+  assert.equal(vr.velocity_multiplier, 3);
+  assert.equal(vr.velocity_bps, 30000);
+  assert.equal(vr.chain_sha256, e3.hop_sha256);
+
+  // Stdin single {hop} verification
+  const vStdin = await run(['endorse', 'verify', '-'], {cwd: dir, stdin: h1Res.out});
+  assert.equal(vStdin.code, 0, vStdin.err);
+  assert.match(vStdin.out, /GitBills bill verification: valid/);
+
+  // Tamper rejection: mutated amount and broken prev_hop_sha256
+  const tampered = {...e2.hop, amount_micro_credits: 50000};
+  const vTamper = await run(['endorse', 'verify', '-', '--json'], {cwd: dir, stdin: JSON.stringify([e1.hop, tampered, e3.hop])});
+  assert.equal(vTamper.code, 1);
+  assert.equal(JSON.parse(vTamper.out).ok, false);
+  assert.equal(JSON.parse(vTamper.out).reason, 'invalid_signature_or_expired');
+
+  const brokenLink = {...e2.hop, prev_hop_sha256: 'a'.repeat(64)};
+  const vBroken = await run(['endorse', 'verify', '-', '--json'], {cwd: dir, stdin: JSON.stringify([e1.hop, brokenLink])});
+  assert.equal(vBroken.code, 1);
+  assert.equal(JSON.parse(vBroken.out).reason, 'broken_prev_hash');
+
+  // --post against mock HTTP server
+  const postedBodies = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      postedBodies.push({method: req.method, url: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8'))});
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify({ok: true, recorded: true, chain_id: chainId}));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const postRes = await run(['endorse', '--identity', idAlice, '--to', 'bob', '--origin', 'octo/repo#20',
+      '--target', 'octo/repo#21', '--post', '--json'],
+    {cwd: dir, env: {GITBILLS_ORIGIN: origin}, fetch: globalThis.fetch});
+    assert.equal(postRes.code, 0, postRes.err);
+    const pj = JSON.parse(postRes.out);
+    assert.equal(pj.posted, true);
+    assert.equal(pj.server_receipt.recorded, true);
+    assert.equal(postedBodies.length, 1);
+    assert.equal(postedBodies[0].url, '/pilot/v1/endorse');
+    assert.equal(verifyEndorsementChain([postedBodies[0].body]).ok, true);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+});
+
+test('gitbills credit and MCP gitbills_verify_bill + gitbills_credit', async () => {
+  const creditPayload = {
+    protocol: 'gitbills-credit/1',
+    circulation: {
+      chain_count: 2, independent_chains: 2, hop_count: 5, closed_loops: 1,
+      total_face_micro_credits: 200000, total_endorsed_micro_credits: 500000,
+      chains: [{chain_id: 'vend_1122334455667788', origin_ref: 'fitzss/gitbills#1', hop_count: 3,
+        parties: ['alice', 'bob', 'carol', 'alice'], current_holder: 'alice', face_micro_credits: 100000,
+        total_endorsed_micro_credits: 300000, velocity_multiplier: 3, loop_closed: true}],
+    },
+    acceptance_houses: {
+      summary: {underwriter_count: 2, total_vouches: 10, total_merged: 9, total_resolved: 10,
+        total_verified_slop_defaults: 1, suspended_underwriters: 0},
+      independent: {underwriters: [{underwriter_handle: 'alice-house', vouch_count: 6, merge_rate_pct: 100,
+        realized_default_bps: 0, circuit_breaker_status: 'veteran', vouch_capacity_multiplier: 1.5,
+        par_pricing: {implied_pct_of_face: 100, par_status: 'at_par'}}]},
+    },
+    pow_reserves: {
+      status: 'active', active_locks: 2, verified_height: 845000, total_locked_atomic: 500000,
+      networks: ['bitcoin', 'ergo-testnet'],
+    },
+  };
+  const scorecardAlice = {
+    protocol: 'valun-underwriter-scorecard/1', filter_handle: 'alice-house',
+    summary: {underwriter_count: 1, total_vouches: 6, total_merged: 6, total_resolved: 6,
+      total_verified_slop_defaults: 0, suspended_underwriters: 0},
+    independent: {underwriters: creditPayload.acceptance_houses.independent.underwriters},
+  };
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    seen.push(req.url);
+    const json = (status, body) => { res.writeHead(status, {'content-type': 'application/json'}); res.end(JSON.stringify(body)); };
+    if (req.url === '/credit?format=json') return json(200, creditPayload);
+    if (req.url === '/pilot/v1/endorse/scorecard?handle=alice-house') return json(200, scorecardAlice);
+    if (req.url === '/pilot/v1/endorse') return json(200, {chains: creditPayload.circulation.chains});
+    return json(404, {});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const env = {GITBILLS_ORIGIN: origin};
+    const term = await run(['credit'], {env, fetch: globalThis.fetch});
+    assert.equal(term.code, 0, term.err);
+    assert.match(term.out, /Circulating bills: 2 chain\(s\), 5 hop\(s\), 1 closed par set-off loop\(s\)/);
+    assert.match(term.out, /22% circuit breaker/);
+    assert.match(term.out, /PoW reserves: active, 2 active lock\(s\), networks: bitcoin, ergo-testnet/);
+
+    const cj = JSON.parse((await run(['credit', '@alice-house', '--json'], {env, fetch: globalThis.fetch})).out);
+    assert.equal(cj.protocol, 'gitbills-credit/1');
+    assert.equal(cj.handle, 'alice-house');
+    assert.equal(cj.acceptance_houses.underwriters[0].handle, 'alice-house');
+    assert.match(cj.badge_markdown, /badge\/underwriter\/alice-house\.svg/);
+
+    // MCP gitbills_credit and gitbills_verify_bill
+    const skA = '0000000000000000000000000000000000000000000000000000000000000011';
+    const skB = '0000000000000000000000000000000000000000000000000000000000000022';
+    const skC = '0000000000000000000000000000000000000000000000000000000000000033';
+    const hop1 = signEndorsementHop({chain_id: 'vend_1122334455667788', hop_index: 1, origin_ref: 'a/b#1',
+      endorser_handle: 'alice', endorsee_handle: 'bob', target_ref: 'a/b#2'}, skA);
+    const hop2 = signEndorsementHop({chain_id: 'vend_1122334455667788', hop_index: 2, prev_hop_sha256: endorseHopDigest(hop1),
+      origin_ref: 'a/b#1', endorser_handle: 'bob', endorsee_handle: 'carol', target_ref: 'a/b#3'}, skB);
+    const hop3 = signEndorsementHop({chain_id: 'vend_1122334455667788', hop_index: 3, prev_hop_sha256: endorseHopDigest(hop2),
+      origin_ref: 'a/b#1', endorser_handle: 'carol', endorsee_handle: 'alice', target_ref: 'a/b#4'}, skC);
+
+    const mcpVerify = await handleMcpMessage(
+      {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'gitbills_verify_bill', arguments: {hops: [hop1, hop2, hop3]}}},
+      {env},
+    );
+    assert.equal(mcpVerify.result.isError, false);
+    assert.equal(mcpVerify.result.structuredContent.ok, true);
+    assert.equal(mcpVerify.result.structuredContent.loop_closed, true);
+    assert.equal(mcpVerify.result.structuredContent.velocity_multiplier, 3);
+
+    const mcpCredit = await handleMcpMessage(
+      {jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'gitbills_credit', arguments: {handle: 'alice-house'}}},
+      {env, fetchImpl: globalThis.fetch},
+    );
+    assert.equal(mcpCredit.result.isError, false);
+    assert.equal(mcpCredit.result.structuredContent.handle, 'alice-house');
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
   }
 });
