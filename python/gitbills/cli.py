@@ -10,6 +10,10 @@ import re
 import subprocess
 import sys
 
+from .bill import (BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_PROTOCOL, clean_bill_repo, fetch_bills,
+                   format_bill_claim_terminal, format_bill_post_terminal, format_bill_verify_terminal,
+                   format_bills_list_terminal, parse_bill_pr_option, post_bill, post_bill_claim, sign_bill_claim,
+                   sign_bill_post, verify_bill_payload)
 from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
@@ -47,6 +51,7 @@ Usage:
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
+  gitbills bill [post | claim <BILL_ID> | list | verify [FILE|-]] [--repo OWNER/REPO] [--post] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -106,6 +111,15 @@ Exit 0: signed or valid chain; 1: missing identity, invalid/expired chain or rem
     'credit': """Usage: gitbills credit [HANDLE] [--json]
 Inspect live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (22% circuit breaker),
 and Proof-of-Work reserve locks on gitbills.com.""",
+    'bill': """Usage: gitbills bill [list] [--repo OWNER/REPO] [--status open|claimed_merged] [--json]
+       gitbills bill post --repo OWNER/REPO --issue N [--amount INT] [--backing credit|portable_cover|pow_htlc]
+                          [--payment-hash HEX64] [--title TEXT] [--expires-days INT] [--bill-id gbb_...]
+                          [--network NET] [--identity FILE] [--post] [--json]
+       gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA> [--repo OWNER/REPO]
+                           [--network NET] [--identity FILE] [--post] [--json]
+       gitbills bill verify [FILE|-] [--json]
+Sign, claim, list or offline-verify atomic issue-to-merge GitBills (gitbills-bill/1, gitbills-bill-claim/1).
+Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -664,6 +678,144 @@ def _cmd_credit(args, ctx):
     return 0
 
 
+def _cmd_bill(args, ctx):
+    head = args[0] if args else None
+    if head == 'post':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--repo', '--issue', '--amount', '--backing', '--payment-hash', '--title', '--expires-days',
+             '--bill-id', '--network', '--identity'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        if '--repo' not in opts or '--issue' not in opts:
+            _usage('bill post requires --repo OWNER/REPO and --issue N')
+        repo = clean_bill_repo(opts['--repo'])
+        if re.match(r'^[1-9][0-9]{0,7}\Z', opts['--issue'], re.ASCII) and int(opts['--issue']) <= 10_000_000:
+            issue_number = int(opts['--issue'])
+        else:
+            fail('invalid_field', '--issue must be a whole number from 1 to 10000000')
+        if '--amount' not in opts:
+            amount_units = 100_000
+        elif re.match(r'^[1-9][0-9]{0,12}\Z', opts['--amount'], re.ASCII) and int(opts['--amount']) <= 1_000_000_000_000:
+            amount_units = int(opts['--amount'])
+        else:
+            fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000')
+        backing_tier = opts.get('--backing', 'credit')
+        if backing_tier not in BILL_BACKING_TIERS:
+            fail('invalid_field', '--backing must be one of %s' % ', '.join(BILL_BACKING_TIERS))
+        payment_hash = None
+        if '--payment-hash' in opts:
+            trimmed_hash = opts['--payment-hash'].strip()
+            if not re.match(r'^[0-9a-fA-F]{64}\Z', trimmed_hash, re.ASCII):
+                fail('invalid_field', '--payment-hash must be 64 hex characters')
+            payment_hash = trimmed_hash.lower()
+        if backing_tier == 'pow_htlc' and (payment_hash is None or payment_hash == ZERO_HASH):
+            fail('invalid_field', '--backing pow_htlc requires a non-zero 64-hex --payment-hash')
+        if '--expires-days' not in opts:
+            expires_days = 30
+        elif re.match(r'^[1-9][0-9]?\Z', opts['--expires-days'], re.ASCII) and int(opts['--expires-days']) <= 90:
+            expires_days = int(opts['--expires-days'])
+        else:
+            fail('invalid_field', '--expires-days must be a whole number from 1 to 90')
+        bill_id = opts.get('--bill-id')
+        if bill_id is not None and not BILL_ID_RE.match(bill_id):
+            fail('invalid_field', '--bill-id must match gbb_<16 lowercase hex>')
+        if '--title' in opts and not re.match(r'^[\x20-\x7e]{1,140}\Z', opts['--title'].strip(), re.ASCII):
+            fail('invalid_field', '--title must be 1 to 140 single-line printable ASCII characters')
+        if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
+            fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
+        ident = load_identity(ctx['cwd'], ctx['env'], opts.get('--identity'))['record']
+        network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+        bill = sign_bill_post({
+            'network': network,
+            'bill_id': bill_id,
+            'issuer_handle': ident['handle'],
+            'repo': repo,
+            'issue_number': issue_number,
+            'amount_units': amount_units,
+            'backing_tier': backing_tier,
+            'payment_hash': payment_hash,
+            'title': opts.get('--title'),
+            'expires_days': expires_days,
+        }, ident['secret_key'])
+        if opts.get('--post'):
+            server_receipt = post_bill(bill, _remote_opts(ctx)['origin'], ctx['opener'])
+            result = {'protocol': BILL_PROTOCOL, 'bill': bill, 'posted': True, 'server_receipt': server_receipt}
+        else:
+            result = {'protocol': BILL_PROTOCOL, 'bill': bill, 'posted': False}
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_bill_post_terminal(result))
+        return 0
+    if head == 'claim':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--pr', '--commit', '--repo', '--network', '--identity'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if len(pos) != 1:
+            _usage('usage: gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA>')
+        if '--pr' not in opts or '--commit' not in opts:
+            _usage('bill claim requires --pr <OWNER/REPO#N | PR_URL | N> and --commit <40_HEX_SHA>')
+        bill_id = pos[0]
+        if not BILL_ID_RE.match(bill_id):
+            fail('invalid_field', 'BILL_ID must match gbb_<16 lowercase hex>')
+        pr_info = parse_bill_pr_option(opts['--pr'], opts.get('--repo'))
+        merge_commit_sha = clean_sha(opts['--commit'])
+        if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
+            fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
+        ident = load_identity(ctx['cwd'], ctx['env'], opts.get('--identity'))['record']
+        network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+        claim = sign_bill_claim({
+            'network': network,
+            'bill_id': bill_id,
+            'claimant_handle': ident['handle'],
+            'repo': pr_info['repo'],
+            'pr_number': pr_info['pr_number'],
+            'merge_commit_sha': merge_commit_sha,
+        }, ident['secret_key'])
+        if opts.get('--post'):
+            server_receipt = post_bill_claim(claim, _remote_opts(ctx)['origin'], ctx['opener'])
+            result = {'protocol': BILL_CLAIM_PROTOCOL, 'claim': claim, 'posted': True, 'server_receipt': server_receipt}
+        else:
+            result = {'protocol': BILL_CLAIM_PROTOCOL, 'claim': claim, 'posted': False}
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_bill_claim_terminal(result))
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills bill verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'bill JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'bill input is not valid JSON')
+        res = verify_bill_payload(parsed)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_bill_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head is None or head == 'list' or head.startswith('-'):
+        list_args = args[1:] if head == 'list' else args
+        opts, pos = _parse_args(list_args, ['--repo', '--status'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        view = fetch_bills(opts.get('--repo'), opts.get('--status'), _remote_opts(ctx)['origin'], ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_bills_list_terminal(view))
+        return 0
+    _usage('unknown bill action %s (expected post, claim, list or verify)' % display_text(head, 60))
+
+
 def _cmd_mcp(args, ctx):
     opts, pos = _parse_args(args)
     if opts.get('--help'):
@@ -676,7 +828,7 @@ def _cmd_mcp(args, ctx):
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'hook': _cmd_hook,
-             'id': _cmd_id, 'endorse': _cmd_endorse, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
+             'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 - 2026-12-08
+
+- Add `gitbills bill [post | claim | list | verify]` (`gitbills-bill/1`, `gitbills-bill-post/1`, `gitbills-bill-claim/1`) across Node (`src/bill.js`) and Python (`python/gitbills/bill.py`) for atomic issue-to-merge signed GitBills (`credit`, `portable_cover`, `pow_htlc` backing tiers), commit-pinned 40-hex PR merge claims, live discovery (`/pilot/v1/gitbills/bills`), and offline `secp256k1` Basis Schnorr verification of bills, claims, and `{bill, claim}` receipt bundles.
+- Add MCP tool #8 `gitbills_bills` (`{repo?, status?}`) with byte-identical Node and Python parity so autonomous coding agents can query open and merge-settled GitBills on GitHub issues directly from MCP clients.
+
 ## 0.4.1 - 2026-12-08
 
 - Add `gitbills id bind-github` and `gitbills id verify-github` (`gitbills-github-bind/1`) across Node and Python for dual-control cryptographic binding between a local `secp256k1` Basis Schnorr identity and a public GitHub login via a public GitHub Gist (`--gist <ID_OR_URL>` or `--create-gist` via `gh` with no shell) and `--post` cold-start credit tier lookup (`/pilot/v1/gitbills/bind-github`).

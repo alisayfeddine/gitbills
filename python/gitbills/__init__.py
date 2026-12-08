@@ -27,6 +27,21 @@ from .endorse import (ENDORSE_ID_RE, ENDORSE_PROTOCOL, ENDORSE_PURPOSES, ZERO_HA
                       verify_endorsement_chain, verify_endorsement_hop)
 from .credit import (CREDIT_PROTOCOL, SCORECARD_GROUPS, clean_credit_handle, fetch_credit, format_credit_terminal,
                      normalize_credit)
+from .bill import (BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_POST_STATEMENT_PROTOCOL, BILL_PROTOCOL,
+                   BILL_STATUSES, bill_claim_statement, bill_post_statement, clean_bill_repo, clean_bill_status,
+                   create_bill_id, fetch_bills, format_bill_claim_terminal, format_bill_post_terminal,
+                   format_bill_verify_terminal, format_bills_list_terminal, is_valid_bill_repo, normalize_bills,
+                   parse_bill_pr_option, post_bill, post_bill_claim, sign_bill_claim, sign_bill_post,
+                   verify_bill_claim, verify_bill_payload, verify_bill_post)
+
+billPostStatement = bill_post_statement
+billClaimStatement = bill_claim_statement
+signBillPost = sign_bill_post
+signBillClaim = sign_bill_claim
+verifyBillPost = verify_bill_post
+verifyBillClaim = verify_bill_claim
+verifyBillPayload = verify_bill_payload
+fetchBills = fetch_bills
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
@@ -58,6 +73,14 @@ __all__ = [
     'format_endorse_verify_terminal', 'format_endorsement_terminal', 'post_endorsement_hop', 'sign_endorsement_hop',
     'verify_endorsement_chain', 'verify_endorsement_hop', 'CREDIT_PROTOCOL', 'SCORECARD_GROUPS',
     'clean_credit_handle', 'fetch_credit', 'format_credit_terminal', 'normalize_credit',
+    'BILL_BACKING_TIERS', 'BILL_CLAIM_PROTOCOL', 'BILL_ID_RE', 'BILL_POST_STATEMENT_PROTOCOL', 'BILL_PROTOCOL',
+    'BILL_STATUSES', 'bill_claim_statement', 'billClaimStatement', 'bill_post_statement', 'billPostStatement',
+    'clean_bill_repo', 'clean_bill_status', 'create_bill_id', 'fetch_bills', 'fetchBills',
+    'format_bill_claim_terminal', 'format_bill_post_terminal', 'format_bill_verify_terminal',
+    'format_bills_list_terminal', 'is_valid_bill_repo', 'normalize_bills', 'parse_bill_pr_option',
+    'post_bill', 'post_bill_claim', 'sign_bill_claim', 'signBillClaim', 'sign_bill_post', 'signBillPost',
+    'verify_bill_claim', 'verifyBillClaim', 'verify_bill_payload', 'verifyBillPayload', 'verify_bill_post',
+    'verifyBillPost',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
     'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',

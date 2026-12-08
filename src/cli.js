@@ -18,6 +18,9 @@ import {initIdentity, showIdentity, loadIdentity, signIdentityMessage, verifyIde
 import {ENDORSE_PROTOCOL, ZERO_HASH, signEndorsementHop, endorseHopDigest, verifyEndorsementChain, validateEndorseCliFields,
   postEndorsementHop, formatEndorsementTerminal, formatEndorseVerifyTerminal} from './endorse.js';
 import {fetchCredit, formatCreditTerminal} from './credit.js';
+import {BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_PROTOCOL, cleanBillRepo, fetchBills,
+  formatBillClaimTerminal, formatBillPostTerminal, formatBillVerifyTerminal, formatBillsListTerminal,
+  parseBillPrOption, postBill, postBillClaim, signBillClaim, signBillPost, verifyBillPayload} from './bill.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -36,6 +39,7 @@ Usage:
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
+  gitbills bill [post | claim <BILL_ID> | list | verify [FILE|-]] [--repo OWNER/REPO] [--post] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -95,6 +99,15 @@ Exit 0: signed or valid chain; 1: missing identity, invalid/expired chain or rem
   credit: `Usage: gitbills credit [HANDLE] [--json]
 Inspect live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (22% circuit breaker),
 and Proof-of-Work reserve locks on gitbills.com.`,
+  bill: `Usage: gitbills bill [list] [--repo OWNER/REPO] [--status open|claimed_merged] [--json]
+       gitbills bill post --repo OWNER/REPO --issue N [--amount INT] [--backing credit|portable_cover|pow_htlc]
+                          [--payment-hash HEX64] [--title TEXT] [--expires-days INT] [--bill-id gbb_...]
+                          [--network NET] [--identity FILE] [--post] [--json]
+       gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA> [--repo OWNER/REPO]
+                           [--network NET] [--identity FILE] [--post] [--json]
+       gitbills bill verify [FILE|-] [--json]
+Sign, claim, list or offline-verify atomic issue-to-merge GitBills (gitbills-bill/1, gitbills-bill-claim/1).
+Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.`,
   mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
@@ -545,6 +558,147 @@ async function cmdCredit(args, ctx) {
   return 0;
 }
 
+async function cmdBill(args, ctx) {
+  const head = args[0];
+  if (head === 'post') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--repo', '--issue', '--amount', '--backing', '--payment-hash', '--title', '--expires-days',
+        '--bill-id', '--network', '--identity'],
+      bools: ['--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.bill); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    if (opts['--repo'] === undefined || opts['--issue'] === undefined) {
+      usage('bill post requires --repo OWNER/REPO and --issue N');
+    }
+    const repo = cleanBillRepo(opts['--repo']);
+    const issueNumber = /^[1-9][0-9]{0,7}$/.test(opts['--issue']) && Number(opts['--issue']) <= 10_000_000
+      ? Number(opts['--issue'])
+      : fail('invalid_field', '--issue must be a whole number from 1 to 10000000');
+    const amountUnits = opts['--amount'] === undefined ? 100_000
+      : /^[1-9][0-9]{0,12}$/.test(opts['--amount']) && Number(opts['--amount']) <= 1_000_000_000_000
+        ? Number(opts['--amount'])
+        : fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000');
+    const backingTier = opts['--backing'] ?? 'credit';
+    if (!BILL_BACKING_TIERS.includes(backingTier)) {
+      fail('invalid_field', `--backing must be one of ${BILL_BACKING_TIERS.join(', ')}`);
+    }
+    let paymentHash = null;
+    if (opts['--payment-hash'] !== undefined) {
+      const trimmedHash = opts['--payment-hash'].trim();
+      if (!/^[0-9a-fA-F]{64}$/.test(trimmedHash)) {
+        fail('invalid_field', '--payment-hash must be 64 hex characters');
+      }
+      paymentHash = trimmedHash.toLowerCase();
+    }
+    if (backingTier === 'pow_htlc' && (paymentHash === null || paymentHash === ZERO_HASH)) {
+      fail('invalid_field', '--backing pow_htlc requires a non-zero 64-hex --payment-hash');
+    }
+    const expiresDays = opts['--expires-days'] === undefined ? 30
+      : /^[1-9][0-9]?$/.test(opts['--expires-days']) && Number(opts['--expires-days']) <= 90
+        ? Number(opts['--expires-days'])
+        : fail('invalid_field', '--expires-days must be a whole number from 1 to 90');
+    const billId = opts['--bill-id'] ?? null;
+    if (billId !== null && !BILL_ID_RE.test(billId)) {
+      fail('invalid_field', '--bill-id must match gbb_<16 lowercase hex>');
+    }
+    if (opts['--title'] !== undefined && !/^[\x20-\x7e]{1,140}$/.test(opts['--title'].trim())) {
+      fail('invalid_field', '--title must be 1 to 140 single-line printable ASCII characters');
+    }
+    if (opts['--network'] !== undefined && !/^[A-Za-z0-9._-]{2,48}$/.test(opts['--network'])) {
+      fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -');
+    }
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--identity'] ?? null});
+    const network = opts['--network'] ?? id.network ?? 'valun-testnet-1';
+    const bill = signBillPost({
+      network,
+      bill_id: billId ?? undefined,
+      issuer_handle: id.handle,
+      repo,
+      issue_number: issueNumber,
+      amount_units: amountUnits,
+      backing_tier: backingTier,
+      payment_hash: paymentHash ?? undefined,
+      title: opts['--title'],
+      expires_days: expiresDays,
+    }, id.secret_key);
+    let result;
+    if (opts['--post']) {
+      const serverReceipt = await postBill(bill, {origin: remoteOpts(ctx).origin, fetchImpl: ctx.fetchImpl});
+      result = {protocol: BILL_PROTOCOL, bill, posted: true, server_receipt: serverReceipt};
+    } else {
+      result = {protocol: BILL_PROTOCOL, bill, posted: false};
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatBillPostTerminal(result));
+    return 0;
+  }
+  if (head === 'claim') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--pr', '--commit', '--repo', '--network', '--identity'],
+      bools: ['--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.bill); return 0; }
+    if (pos.length !== 1) {
+      usage('usage: gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA>');
+    }
+    if (opts['--pr'] === undefined || opts['--commit'] === undefined) {
+      usage('bill claim requires --pr <OWNER/REPO#N | PR_URL | N> and --commit <40_HEX_SHA>');
+    }
+    const billId = pos[0];
+    if (!BILL_ID_RE.test(billId)) fail('invalid_field', 'BILL_ID must match gbb_<16 lowercase hex>');
+    const {repo, pr_number: prNumber} = parseBillPrOption(opts['--pr'], opts['--repo'] ?? null);
+    const mergeCommitSha = cleanSha(opts['--commit']);
+    if (opts['--network'] !== undefined && !/^[A-Za-z0-9._-]{2,48}$/.test(opts['--network'])) {
+      fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -');
+    }
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--identity'] ?? null});
+    const network = opts['--network'] ?? id.network ?? 'valun-testnet-1';
+    const claim = signBillClaim({
+      network,
+      bill_id: billId,
+      claimant_handle: id.handle,
+      repo,
+      pr_number: prNumber,
+      merge_commit_sha: mergeCommitSha,
+    }, id.secret_key);
+    let result;
+    if (opts['--post']) {
+      const serverReceipt = await postBillClaim(claim, {origin: remoteOpts(ctx).origin, fetchImpl: ctx.fetchImpl});
+      result = {protocol: BILL_CLAIM_PROTOCOL, claim, posted: true, server_receipt: serverReceipt};
+    } else {
+      result = {protocol: BILL_CLAIM_PROTOCOL, claim, posted: false};
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatBillClaimTerminal(result));
+    return 0;
+  }
+  if (head === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.bill); return 0; }
+    if (pos.length > 1) usage('usage: gitbills bill verify [FILE|-] [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'bill JSON');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { fail('invalid_field', 'bill input is not valid JSON'); }
+    const res = verifyBillPayload(parsed);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatBillVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  if (head === undefined || head === 'list' || head.startsWith('-')) {
+    const listArgs = head === 'list' ? args.slice(1) : args;
+    const {opts, pos} = parseArgs(listArgs, {values: ['--repo', '--status'], bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.bill); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const view = await fetchBills({
+      repo: opts['--repo'] ?? null,
+      status: opts['--status'] ?? null,
+      origin: remoteOpts(ctx).origin,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatBillsListTerminal(view));
+    return 0;
+  }
+  return usage(`unknown bill action ${displayText(head, 60)} (expected post, claim, list or verify)`);
+}
+
 async function cmdMcp(args, ctx) {
   const {opts, pos} = parseArgs(args, {});
   if (opts['--help']) { ctx.out(HELP.mcp); return 0; }
@@ -553,7 +707,7 @@ async function cmdMcp(args, ctx) {
 }
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
-  prove: cmdProve, hook: cmdHook, id: cmdId, endorse: cmdEndorse, credit: cmdCredit, mcp: cmdMcp};
+  prove: cmdProve, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {

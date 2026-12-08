@@ -86,7 +86,7 @@ class McpTests(unittest.TestCase):
         self.assertEqual(r[1], {'jsonrpc': '2.0', 'id': 'a', 'result': {}})
         self.assertEqual([t['name'] for t in r[2]['result']['tools']],
                          ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing', 'gitbills_prove',
-                          'gitbills_verify_bill', 'gitbills_credit'])
+                          'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills'])
         for t in r[2]['result']['tools']:
             self.assertEqual((t['inputSchema']['type'], t['inputSchema']['additionalProperties']), ('object', False))
             self.assertEqual(t['annotations'], {'readOnlyHint': t['name'] != 'gitbills_prove', 'destructiveHint': False,
@@ -194,23 +194,33 @@ class McpTests(unittest.TestCase):
                 n = 1 if 'is%3Amerged' in url else 9 if 'is%3Aunmerged' in url else 20
                 return FakeResponse(200, {'total_count': n, 'incomplete_results': 'created' in url,
                                           'items': [{'repository_url': 'https://api.github.com/repos/a/b'}] if 'is%3Amerged' in url else []})
+            if '/pilot/v1/gitbills/bills' in url:
+                return FakeResponse(200, {'protocol': 'gitbills-bill/1', 'bills': [
+                    {'bill_id': 'gbb_0102030405060708', 'repo': 'octo/repo', 'issue_number': 5,
+                     'amount_units': 100000, 'backing_tier': 'credit', 'status': 'open', 'issuer_handle': 'alice'},
+                ]})
             return FakeResponse(404, {})
         code, out = serve('\n'.join([call(1, 'gitbills_triage', {'repo': 'Octo/Repo', 'limit': 3}), call(2, 'gitbills_policy', {'repo': 'octo/repo'}),
-                                     call(3, 'gitbills_standing', {'login': '@octo-cat'})]) + '\n', opener=FakeOpener(route))
-        triage, policy, standing = [x['result']['structuredContent'] for x in lines(out)]
+                                     call(3, 'gitbills_standing', {'login': '@octo-cat'}),
+                                     call(4, 'gitbills_bills', {'repo': 'Octo/Repo', 'status': 'open'}),
+                                     call(5, 'gitbills_bills', {'status': 'bogus'})]) + '\n', opener=FakeOpener(route))
+        parsed_lines = lines(out)
+        triage, policy, standing, bills_ok = [x['result']['structuredContent'] for x in parsed_lines[:4]]
         self.assertEqual(triage['buckets']['needs_vouch'][0]['vouch_command'], '/gitbills vouch ' + sha)
         self.assertEqual((policy['found'], policy['source'], policy['server']), (True, 'https://github.com/octo/repo/blob/HEAD/AGENTS.md', None))
         self.assertEqual(standing, {'protocol': 'gitbills-standing/2', 'login': 'octo-cat', 'profile_url': 'https://gitbills.com/contributors/octo-cat',
                                     'tier': 'high_volume_low_merge', 'external_merged': 1, 'external_closed_unmerged': 9,
                                     'external_merge_rate': 0.1, 'recent_7d_prs': 20, 'burst_warning': True,
                                     'top_repos': [{'repo': 'a/b', 'merged': 1}], 'incomplete_results': True, 'passport': None})
+        self.assertEqual(bills_ok['summary'], {'total_count': 1, 'open_count': 1, 'claimed_merged_count': 0, 'total_amount_units': 100000})
+        self.assertEqual((parsed_lines[4]['result']['isError'], parsed_lines[4]['result']['structuredContent']['error']), (True, 'invalid_field'))
 
     def test_handle_message_directly(self):
         self.assertIsNone(handle_mcp_message({'jsonrpc': '2.0', 'method': 'tools/call'}))
         self.assertIsNone(handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'result': {}}))
         self.assertEqual(handle_mcp_message(None), {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}})
         self.assertEqual(handle_mcp_message({'jsonrpc': '1.0', 'id': 1, 'method': 'ping'})['error']['code'], -32600)
-        self.assertEqual(len(MCP_TOOLS), 7)
+        self.assertEqual(len(MCP_TOOLS), 8)
 
     @unittest.skipUnless(shutil.which('git'), 'git is not installed')
     def test_preflight_a_git_checkout_against_its_base(self):

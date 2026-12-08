@@ -56,6 +56,11 @@ export const SIGNATURE_PROTOCOL: 'gitbills-sig/1';
 export const GITHUB_BIND_PROTOCOL: 'gitbills-github-bind/1';
 export const ENDORSE_PROTOCOL: 'valun-endorse/1';
 export const CREDIT_PROTOCOL: 'gitbills-credit/1';
+export const BILL_PROTOCOL: 'gitbills-bill/1';
+export const BILL_POST_STATEMENT_PROTOCOL: 'gitbills-bill-post/1';
+export const BILL_CLAIM_PROTOCOL: 'gitbills-bill-claim/1';
+export const BILL_BACKING_TIERS: readonly ['credit', 'portable_cover', 'pow_htlc'];
+export const BILL_STATUSES: readonly ['open', 'claimed_merged'];
 export const ENDORSE_PURPOSES: readonly ['relay_bounty', 'vouch_pr', 'pay_peer', 'redeem_compute'];
 export function blake2b256(...parts: Uint8Array[]): Uint8Array;
 export function generateSecretKey(randomBytes?: (n: number) => Uint8Array): string;
@@ -94,5 +99,25 @@ export function verifyEndorsementHop(hop: Record<string, unknown>, options?: {pu
 export function endorseHopDigest(hop: Record<string, unknown>): string;
 export function verifyEndorsementChain(hops: unknown, options?: {nowMs?: number}): Record<string, unknown>;
 export function fetchCredit(options?: {handle?: string | null; origin?: string}): Promise<Record<string, unknown>>;
+export interface BillPost {protocol: 'gitbills-bill/1'; network: string; bill_id: string; issuer_handle: string;
+  issuer_pubkey: string; repo: string; issue_number: number; amount_units: number;
+  backing_tier: 'credit' | 'portable_cover' | 'pow_htlc'; payment_hash: string; title: string;
+  created_at: string; expires_at: string; signature: string}
+export interface BillClaim {protocol: 'gitbills-bill-claim/1'; network: string; bill_id: string; claimant_handle: string;
+  claimant_pubkey: string; repo: string; pr_number: number; merge_commit_sha: string; claimed_at: string; signature: string}
+export function createBillId(): string;
+export function billPostStatement(bill: Record<string, unknown>): string;
+export function signBillPost(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): BillPost;
+export function verifyBillPost(bill: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function billClaimStatement(claim: Record<string, unknown>): string;
+export function signBillClaim(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): BillClaim;
+export function verifyBillClaim(claim: unknown): Record<string, unknown>;
+export function verifyBillPayload(payload: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function postBill(bill: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function postBillClaim(claim: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchBills(options?: {repo?: string | null; status?: 'open' | 'claimed_merged' | null; origin?: string}):
+  Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

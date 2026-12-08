@@ -8,6 +8,7 @@ import {preflightCheckout} from './local.js';
 import {proveCheckout} from './prove.js';
 import {verifyEndorsementChain} from './endorse.js';
 import {fetchCredit} from './credit.js';
+import {fetchBills} from './bill.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
@@ -41,6 +42,9 @@ export const MCP_TOOLS = [
   tool('gitbills_credit', 'Read live circulating signed GitBills, closed par set-off loops, Acceptance House underwriter scorecard '
     + '(22% circuit breaker), and Proof-of-Work reserve locks from gitbills.com.',
   {handle: str('Optional contributor or Acceptance House handle (3 to 24 chars)')}, null, true),
+  tool('gitbills_bills', 'Query live open and merge-settled signed GitBills (gitbills-bill/1) on GitHub issues from gitbills.com.',
+    {repo: str('Optional OWNER/REPO filter'),
+      status: {type: 'string', enum: ['open', 'claimed_merged'], description: 'Optional bill status filter'}}, null, true),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -68,6 +72,13 @@ async function callTool(t, a, env, fetchImpl) {
     const h = v('handle');
     if (h !== null && typeof h !== 'string') fail('invalid_field', 'handle must be a string.');
     return fetchCredit({handle: h, origin: o.origin, fetchImpl: o.fetchImpl});
+  }
+  if (t.name === 'gitbills_bills') {
+    const repo = v('repo');
+    if (repo !== null && typeof repo !== 'string') fail('invalid_field', 'repo must be a string.');
+    const status = v('status');
+    if (status !== null && typeof status !== 'string') fail('invalid_field', 'status must be open or claimed_merged.');
+    return fetchBills({repo, status, origin: o.origin, fetchImpl: o.fetchImpl});
   }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,

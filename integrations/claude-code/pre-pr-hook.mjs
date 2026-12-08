@@ -10,7 +10,7 @@ import {readFileSync, realpathSync} from 'node:fs';
 import {dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-const PIN = 'npx --yes github:fitzss/gitbills#v0.4.1';
+const PIN = 'npx --yes github:fitzss/gitbills#v0.5.0';
 const word = t => t.replace(/^[$({'"`]+|[)}'"`,;]+$/g, '');
 const leaf = t => word(t).split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 
@@ -81,7 +81,7 @@ if (!viaMcp && !(tool === 'Bash' && opensPullRequest(command))) process.exit(0);
 
 const cwd = typeof input.cwd === 'string' && input.cwd ? input.cwd : process.cwd();
 const sdk = await loadSdk([process.env.CLAUDE_PROJECT_DIR, cwd, process.cwd()].filter(Boolean));
-if (!sdk) cannotCheck(`gitbills was not found outside this project: npm install --global --ignore-scripts github:fitzss/gitbills#v0.4.1, or set GITBILLS_SDK`);
+if (!sdk) cannotCheck(`gitbills was not found outside this project: npm install --global --ignore-scripts github:fitzss/gitbills#v0.5.0, or set GITBILLS_SDK`);
 // The base the command names, on upstream first (after gh repo fork --clone, origin is the fork), else the default base.
 const words = command.split(/\s+/).map(word);
 let named = viaMcp && typeof input.tool_input?.base === 'string' ? input.tool_input.base : null;

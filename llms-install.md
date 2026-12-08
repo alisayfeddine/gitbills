@@ -1,8 +1,8 @@
 # Installing the GitBills MCP server (for Cline and other agents)
 
-GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves seven tools: six
+GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves eight tools: seven
 read-only ones (`gitbills_preflight` and `gitbills_verify_bill` offline; `gitbills_policy`, `gitbills_triage`,
-`gitbills_standing` and `gitbills_credit` online), and `gitbills_prove`, which runs the test command you pass
+`gitbills_standing`, `gitbills_credit` and `gitbills_bills` online), and `gitbills_prove`, which runs the test command you pass
 (argv, no shell) in a temporary worktree: approve it like a shell command.
 
 ## Requirements
@@ -23,7 +23,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.4.1", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.5.0", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -38,7 +38,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.4.1", "mcp"],
+      "args": ["--yes", "gitbills@0.5.0", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -46,7 +46,7 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.4.1", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.5.0", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 
@@ -58,5 +58,5 @@ touch the network.
 
 ## Check it
 
-List the tools of the `gitbills` server: there are seven. Then call `gitbills_policy` with `repo` set to
+List the tools of the `gitbills` server: there are eight. Then call `gitbills_policy` with `repo` set to
 `fitzss/gitbills`: it answers that repository's AGENTS.md rules for agent pull requests.

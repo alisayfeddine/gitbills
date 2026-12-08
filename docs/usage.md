@@ -3,9 +3,9 @@
 ## Install
 
 Every command names one release. Python takes it from PyPI, where this project publishes `gitbills`:
-`uvx --from gitbills==0.4.1 gitbills` runs it once and `pipx install gitbills==0.4.1` keeps it installed. The npm name
-is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.4.1`
-runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.4.1` keeps it. Never install
+`uvx --from gitbills==0.5.0 gitbills` runs it once and `pipx install gitbills==0.5.0` keeps it installed. The npm name
+is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.5.0`
+runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.5.0` keeps it. Never install
 `gitbills` from npm by name.
 
 ## preflight
@@ -79,7 +79,7 @@ Scout avals, circuit breaker) sits beside it as `passport`, or `null` while gitb
 `gitbills-standing/2` view; `--markdown` prints two lines for a pull request description that link the Contributor
 Passport at `https://gitbills.com/contributors/LOGIN`; `preflight --markdown --author LOGIN` adds them to the receipt.
 
-## id, endorse and credit
+## id, bill, endorse and credit
 
 `gitbills id init [--handle HANDLE] [--register] [--force] [--json]` generates a local `secp256k1` Basis Schnorr keypair
 at `${GITBILLS_HOME || ~/.gitbills}/identity.json` (`0700` directory, `0600` file, symlinks and junctions refused,
@@ -98,21 +98,27 @@ chains offline (`secp256k1` Schnorr signatures, `prev_hop_sha256` links, expiry,
 `gitbills credit [HANDLE] [--json]` reads live circulating signed GitBills, closed par set-off loops, Acceptance House
 underwriting (`22%` circuit breaker) and Proof-of-Work reserve locks from gitbills.com.
 
+`gitbills bill post --repo OWNER/REPO --issue N [--amount INT] [--backing credit|portable_cover|pow_htlc] [--payment-hash HEX64] [--title TEXT] [--post]`
+signs an atomic issue-to-merge `gitbills-bill/1` (`gitbills-bill-post/1`) bill (`--post` submits to `/pilot/v1/gitbills/bills`);
+`gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA> [--post]` signs a commit-pinned
+`gitbills-bill-claim/1` merge claim (`/pilot/v1/gitbills/bills/claim`); `gitbills bill [list] [--repo OWNER/REPO] [--status open|claimed_merged]`
+lists active and merge-settled bills; and `gitbills bill verify [FILE|-]` verifies bills, claims and `{bill, claim}` bundles offline.
+
 ## For agents, editors and containers
 
 - [SKILL.md](../SKILL.md): `hermes skills install fitzss/gitbills`.
-- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing, prove, verify_bill and credit as tools.
+- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing, prove, verify_bill, credit and bills as tools.
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
 - A [VS Code, Cursor and Windsurf extension](../integrations/vscode/README.md) shows the branch's verdict in the
   status bar and copies the receipt.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.4.1"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.5.0"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.4.1`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.4.1`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.5.0`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.5.0`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both, and `proveCheckout({cwd, base, command})` /
 `prove_checkout(cwd, base, command)` return the same `gitbills-proof/1` proof. How git, files and the network are handled:

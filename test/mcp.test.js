@@ -7,7 +7,8 @@ import path from 'node:path';
 import {Readable} from 'node:stream';
 import {execFileSync, spawn} from 'node:child_process';
 import {ROOT} from './helpers.js';
-import {serveMcp, handleMcpMessage, MCP_TOOLS, MCP_VERSIONS, asciiJson, VERSION, signEndorsementHop, endorseHopDigest} from '../src/index.js';
+import {serveMcp, handleMcpMessage, MCP_TOOLS, MCP_VERSIONS, asciiJson, VERSION, signEndorsementHop, endorseHopDigest,
+  signBillPost, signBillClaim} from '../src/index.js';
 
 const MAX = 8_388_608;
 const DIFF = ['diff --git a/src/x.js b/src/x.js', 'new file mode 100644', '--- /dev/null', '+++ b/src/x.js', '@@ -0,0 +1,1 @@',
@@ -56,7 +57,7 @@ test('newline JSON-RPC: initialize, notifications, ping, tools/list and protocol
     serverInfo: {name: 'gitbills', title: 'GitBills', version: VERSION}, instructions: r[0].result.instructions}});
   assert.deepEqual(r[1], {jsonrpc: '2.0', id: 'a', result: {}});
   assert.deepEqual(r[2].result.tools.map(t => t.name), ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing',
-    'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit']);
+    'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills']);
   for (const t of r[2].result.tools) {
     assert.equal(t.inputSchema.type, 'object');
     assert.equal(t.inputSchema.additionalProperties, false);
@@ -187,7 +188,7 @@ test('handleMcpMessage leaves notifications and client responses unanswered, and
   assert.equal(await handleMcpMessage({jsonrpc: '2.0', id: 1, error: {code: 1}}), null);
   assert.deepEqual(await handleMcpMessage(null), {jsonrpc: '2.0', id: null, error: {code: -32600, message: 'Invalid Request'}});
   assert.deepEqual(await handleMcpMessage({jsonrpc: '1.0', id: 1, method: 'ping'}), {jsonrpc: '2.0', id: 1, error: {code: -32600, message: 'Invalid Request'}});
-  assert.equal(MCP_TOOLS.length, 7);
+  assert.equal(MCP_TOOLS.length, 8);
 });
 
 test('gitbills_preflight with cwd checks a git checkout offline, against its base, as preflight does', {skip: !hasGit && 'git is not installed'}, async () => {
@@ -277,6 +278,21 @@ test('the Node and Python servers answer the same session byte for byte, network
           par_pricing: {implied_pct_of_face: 100, par_status: 'at_par'}}]}},
       pow_reserves: {status: 'active', active_locks: 1, verified_height: 840000, total_locked_atomic: 250000, networks: ['bitcoin']}});
     }
+    if (u.pathname === '/pilot/v1/gitbills/bills') {
+      const skBill = '0000000000000000000000000000000000000000000000000000000000000011';
+      const skClm = '0000000000000000000000000000000000000000000000000000000000000022';
+      const openBill = signBillPost({network: 'valun-testnet-1', bill_id: 'gbb_0102030405060708', issuer_handle: 'alice',
+        repo: 'octo/repo', issue_number: 5, amount_units: 100000, backing_tier: 'credit', title: 'Fix octo/repo#5',
+        created_at: '2026-12-08T00:00:00.000Z', expires_at: '2027-01-07T00:00:00.000Z'}, skBill, {deterministic: true});
+      const settledBill = signBillPost({network: 'valun-testnet-1', bill_id: 'gbb_1122334455667788', issuer_handle: 'alice',
+        repo: 'octo/repo', issue_number: 6, amount_units: 200000, backing_tier: 'portable_cover', title: 'Fix octo/repo#6',
+        created_at: '2026-12-08T00:00:00.000Z', expires_at: '2027-01-07T00:00:00.000Z'}, skBill, {deterministic: true});
+      const settledClaim = signBillClaim({network: 'valun-testnet-1', bill_id: 'gbb_1122334455667788', claimant_handle: 'bob',
+        repo: 'octo/repo', pr_number: 7, merge_commit_sha: sha, claimed_at: '2026-12-09T00:00:00.000Z'}, skClm, {deterministic: true});
+      const all = [{...openBill, status: 'open', claim: null}, {...settledBill, status: 'claimed_merged', claim: settledClaim}];
+      const st = u.searchParams.get('status');
+      return json(200, {protocol: 'gitbills-bill/1', bills: st ? all.filter(x => x.status === st) : all});
+    }
     return json(404, {});
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -302,7 +318,10 @@ test('the Node and Python servers answer the same session byte for byte, network
       '{"jsonrpc":"2.0","id":1.0,"method":"ping"}', '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"gitbills_triage","arguments":{"repo":"a/b","limit":2.5}}}',
       '[]', 'NaN', `[${rpc(10, 'ping')},{"jsonrpc":"2.0","method":"x"}]`, call(11, 'gitbills_preflight', {diff: DIFF, x: 1}),
       call(12, 'gitbills_verify_bill', {hops: [hop1, hop2], now_ms: fixedNow}),
-      call(13, 'gitbills_credit', {})].join('\n') + '\n';
+      call(13, 'gitbills_credit', {}),
+      call(14, 'gitbills_bills', {repo: 'Octo/Repo', status: 'open'}),
+      call(15, 'gitbills_bills', {}),
+      call(16, 'gitbills_bills', {status: 'bogus'})].join('\n') + '\n';
     const py = ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',
       path.join(ROOT, 'python'), 'mcp'];
     const [n, p] = await Promise.all([runServer(process.execPath, [path.join(ROOT, 'bin/gitbills.js'), 'mcp'], session, env),
@@ -312,7 +331,7 @@ test('the Node and Python servers answer the same session byte for byte, network
     const timeless = s => s.replace(/(\\?"elapsed_ms\\?":)[0-9.e+-]+/g, '$1X');
     assert.equal(timeless(p.out), timeless(n.out));
     const answers = lines(n.out);
-    assert.equal(answers.length, 16);
+    assert.equal(answers.length, 19);
     assert.equal(answers[6].result.structuredContent.top_repos[0].repo, 'x/y');
     assert.equal(answers[6].result.structuredContent.passport.merged_prs, 1);
     assert.equal(answers[14].result.structuredContent.ok, true);
@@ -320,6 +339,12 @@ test('the Node and Python servers answer the same session byte for byte, network
     assert.equal(answers[14].result.structuredContent.velocity_multiplier, 2);
     assert.equal(answers[15].result.structuredContent.circulation.closed_loops, 1);
     assert.equal(answers[15].result.structuredContent.pow_reserves.active_locks, 1);
+    assert.equal(answers[16].result.structuredContent.summary.open_count, 1);
+    assert.equal(answers[16].result.structuredContent.bills[0].signature_valid, true);
+    assert.equal(answers[17].result.structuredContent.summary.total_count, 2);
+    assert.equal(answers[17].result.structuredContent.bills[1].claim.signature_valid, true);
+    assert.equal(answers[18].result.isError, true);
+    assert.equal(answers[18].result.structuredContent.error, 'invalid_field');
   } finally {
     server.closeAllConnections?.();
     server.close();

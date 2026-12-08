@@ -9,10 +9,13 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
-from gitbills import (GITHUB_BIND_PROTOCOL, HOOK_MARKER, POLICY_BLOCK, blake2b256, derive_public_key,
-                      endorse_hop_digest, github_bind_statement, githubBindStatement, handle_mcp_message,
-                      render_hook_script, schnorr_sign, schnorr_verify, sign_endorsement_hop, sign_github_binding,
-                      signGithubBinding, verify_endorsement_chain, verify_github_binding, verifyGithubBinding)
+from gitbills import (BILL_CLAIM_PROTOCOL, BILL_PROTOCOL, GITHUB_BIND_PROTOCOL, HOOK_MARKER, POLICY_BLOCK,
+                      bill_claim_statement, bill_post_statement, billClaimStatement, billPostStatement, blake2b256,
+                      derive_public_key, endorse_hop_digest, github_bind_statement, githubBindStatement,
+                      handle_mcp_message, render_hook_script, schnorr_sign, schnorr_verify, sign_bill_claim,
+                      sign_bill_post, sign_endorsement_hop, sign_github_binding, signBillClaim, signBillPost,
+                      signGithubBinding, verify_bill_claim, verify_bill_payload, verify_bill_post,
+                      verify_endorsement_chain, verify_github_binding, verifyBillPayload, verifyGithubBinding)
 from gitbills.cli import main
 from gitbills.local import find_executable
 from gitbills.text import sha256_hex
@@ -90,10 +93,10 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.4.1')
+        self.assertEqual(run(['--version'])[1], '0.5.0')
         code, out, _ = run([])
         self.assertEqual(code, 0)
-        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit'):
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'bill', 'credit'):
             self.assertIn('gitbills ' + c, out)
             self.assertEqual(run([c, '--help'])[0], 0)
         self.assertEqual(run(['frobnicate'])[0], 2)
@@ -993,6 +996,265 @@ class CliTests(unittest.TestCase):
             self.assertEqual(got['stmt'], github_bind_statement(det_proof))
             self.assertEqual(got['det'], det_proof)
             self.assertTrue(got['v_rnd']['ok'])
+
+    def test_bill_post_claim_list_verify_and_node_parity(self):
+        self.assertIs(billPostStatement, bill_post_statement)
+        self.assertIs(billClaimStatement, bill_claim_statement)
+        self.assertIs(signBillPost, sign_bill_post)
+        self.assertIs(signBillClaim, sign_bill_claim)
+        self.assertIs(verifyBillPayload, verify_bill_payload)
+
+        id_issuer = self.path('issuer.json')
+        id_claimant = self.path('claimant.json')
+        pay_hash = '1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef'
+
+        self.assertEqual(run(['bill', 'post', '--repo', 'octo/repo', '--issue', '7'],
+                             cwd=self.dir, env={'GITBILLS_HOME': self.path('missing')})[0], 1)
+        self.assertEqual(run(['id', 'init', '--handle', 'issuer-agent', '--identity', id_issuer], cwd=self.dir)[0], 0)
+        self.assertEqual(run(['id', 'init', '--handle', 'claimant-agent', '--identity', id_claimant], cwd=self.dir)[0], 0)
+        with open(id_issuer, encoding='utf-8') as f:
+            issuer_disk = json.load(f)
+
+        for bad in (
+            ['post'],
+            ['post', '--repo', 'octo/repo'],
+            ['post', '--repo', 'bad repo', '--issue', '1'],
+            ['post', '--repo', '../repo', '--issue', '1'],
+            ['post', '--repo', 'octo/..', '--issue', '1'],
+            ['post', '--repo', 'octo/repo', '--issue', '0'],
+            ['post', '--repo', 'octo/repo', '--issue', '10000001'],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--amount', '0'],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--backing', 'gold'],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--backing', 'pow_htlc'],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--backing', 'pow_htlc', '--payment-hash', '0' * 64],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--expires-days', '91'],
+            ['post', '--repo', 'octo/repo', '--issue', '1', '--bill-id', 'bad_id'],
+            ['claim', 'gbb_0102030405060708', '--pr', '12', '--commit', SHA],
+            ['claim', 'gbb_0102030405060708', '--pr', 'octo/repo#12', '--repo', 'other/repo', '--commit', SHA],
+            ['claim', 'gbb_0102030405060708', '--pr', 'octo/repo#12', '--commit', SHA[:8]],
+            ['claim', 'bad_id', '--pr', 'octo/repo#12', '--commit', SHA],
+            ['bogus'],
+        ):
+            self.assertEqual(run(['bill'] + bad, cwd=self.dir)[0], 2, bad)
+
+        # 1. Offline bill post
+        rc_p, out_p, err_p = run([
+            'bill', 'post', '--identity', id_issuer, '--repo', 'FitzSS/GitBills', '--issue', '42',
+            '--amount', '250000', '--backing', 'pow_htlc', '--payment-hash', pay_hash.upper(),
+            '--title', '  Fix atomic HTLC bill timeout  ', '--bill-id', 'gbb_0102030405060708', '--json',
+        ], cwd=self.dir)
+        self.assertEqual(rc_p, 0, err_p)
+        self.assertNotIn(issuer_disk['secret_key'], out_p)
+        post_out = json.loads(out_p)
+        self.assertEqual(post_out['protocol'], BILL_PROTOCOL)
+        self.assertFalse(post_out['posted'])
+        bill = post_out['bill']
+        self.assertEqual(bill['repo'], 'FitzSS/GitBills')
+        self.assertEqual(bill['payment_hash'], pay_hash)
+        expected_post_stmt = '\n'.join([
+            'gitbills-bill-post/1',
+            bill['network'],
+            bill['bill_id'],
+            'issuer-agent',
+            issuer_disk['pubkey'],
+            'fitzss/gitbills',
+            '42',
+            '250000',
+            'pow_htlc',
+            pay_hash,
+            'Fix atomic HTLC bill timeout',
+            bill['created_at'],
+            bill['expires_at'],
+        ])
+        self.assertEqual(bill_post_statement(bill), expected_post_stmt)
+        self.assertTrue(schnorr_verify(bill['signature'], expected_post_stmt, bill['issuer_pubkey']))
+
+        # 2. Offline bill claim (PR URL + bare N with --repo)
+        rc_c, out_c, err_c = run([
+            'bill', 'claim', bill['bill_id'], '--identity', id_claimant,
+            '--pr', 'https://github.com/fitzss/gitbills/pull/43', '--commit', SHA.upper(), '--json',
+        ], cwd=self.dir)
+        self.assertEqual(rc_c, 0, err_c)
+        claim_out = json.loads(out_c)
+        self.assertEqual(claim_out['protocol'], BILL_CLAIM_PROTOCOL)
+        self.assertFalse(claim_out['posted'])
+        claim = claim_out['claim']
+        self.assertEqual(claim['repo'], 'fitzss/gitbills')
+        self.assertEqual(claim['pr_number'], 43)
+        self.assertEqual(claim['merge_commit_sha'], SHA)
+        expected_claim_stmt = '\n'.join([
+            'gitbills-bill-claim/1',
+            claim['network'],
+            claim['bill_id'],
+            'claimant-agent',
+            claim['claimant_pubkey'],
+            'fitzss/gitbills',
+            '43',
+            SHA,
+            claim['claimed_at'],
+        ])
+        self.assertEqual(bill_claim_statement(claim), expected_claim_stmt)
+        self.assertTrue(schnorr_verify(claim['signature'], expected_claim_stmt, claim['claimant_pubkey']))
+
+        rc_cb, out_cb, _ = run([
+            'bill', 'claim', bill['bill_id'], '--identity', id_claimant,
+            '--pr', '43', '--repo', 'fitzss/gitbills', '--commit', SHA,
+        ], cwd=self.dir)
+        self.assertEqual(rc_cb, 0)
+        self.assertIn('gbb_0102030405060708 -> fitzss/gitbills#43 (offline)', out_cb)
+
+        # 3. Offline verify (wrapped bill, wrapped claim, {bill, claim} bundle, tamper & cross-field rejection)
+        self.assertEqual(run(['bill', 'verify', '-', '--json'], cwd=self.dir, stdin=out_p)[0], 0)
+        self.assertEqual(run(['bill', 'verify', '-', '--json'], cwd=self.dir, stdin=out_c)[0], 0)
+        bundle_file = self.path('bundle.json')
+        write(bundle_file, json.dumps({'bill': bill, 'claim': claim}))
+        vc, vo, verr = run(['bill', 'verify', bundle_file, '--json'], cwd=self.dir)
+        self.assertEqual(vc, 0, verr)
+        vb = json.loads(vo)
+        self.assertTrue(vb['ok'])
+        self.assertEqual(vb['kind'], 'bundle')
+        self.assertEqual(vb['repo'], 'fitzss/gitbills')
+
+        other_id_claim = json.loads(run([
+            'bill', 'claim', 'gbb_9999999999999999', '--identity', id_claimant,
+            '--pr', 'fitzss/gitbills#43', '--commit', SHA, '--json',
+        ], cwd=self.dir)[1])['claim']
+        other_repo_claim = json.loads(run([
+            'bill', 'claim', bill['bill_id'], '--identity', id_claimant,
+            '--pr', 'octo/other#43', '--commit', SHA, '--json',
+        ], cwd=self.dir)[1])['claim']
+        other_net_claim = json.loads(run([
+            'bill', 'claim', bill['bill_id'], '--identity', id_claimant,
+            '--pr', 'fitzss/gitbills#43', '--commit', SHA, '--network', 'other-net-1', '--json',
+        ], cwd=self.dir)[1])['claim']
+
+        for bad_payload, expected_reason in (
+            (dict(bill, amount_units=999999), 'invalid_signature'),
+            (dict(claim, pr_number=99), 'invalid_signature'),
+            ({'bill': dict(bill, amount_units=1), 'claim': claim}, 'invalid_bill_signature'),
+            ({'bill': bill, 'claim': dict(claim, pr_number=99)}, 'invalid_claim_signature'),
+            ({'bill': bill, 'claim': other_id_claim}, 'bill_id_mismatch'),
+            ({'bill': bill, 'claim': other_repo_claim}, 'repo_mismatch'),
+            ({'bill': bill, 'claim': other_net_claim}, 'network_mismatch'),
+        ):
+            bc, bo, _ = run(['bill', 'verify', '-', '--json'], cwd=self.dir, stdin=json.dumps(bad_payload))
+            self.assertEqual(bc, 1, expected_reason)
+            self.assertEqual(json.loads(bo)['reason'], expected_reason)
+
+        # 4. Online --post + list + MCP gitbills_bills
+        stored_bills = []
+
+        class BillHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _send(self, status_code, payload):
+                raw = json.dumps(payload).encode('utf-8')
+                self.send_response(status_code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', '0'))
+                body = json.loads(self.rfile.read(n).decode('utf-8'))
+                if self.path == '/pilot/v1/gitbills/bills':
+                    assert verify_bill_post(body)['ok']
+                    stored_bills.append(dict(body, status='open', claim=None))
+                    self._send(201, {'ok': True, 'bill_id': body['bill_id'], 'status': 'open'})
+                elif self.path == '/pilot/v1/gitbills/bills/claim':
+                    assert verify_bill_claim(body)['ok']
+                    for row in stored_bills:
+                        if row['bill_id'] == body['bill_id']:
+                            row['status'] = 'claimed_merged'
+                            row['claim'] = body
+                    self._send(200, {'ok': True, 'bill_id': body['bill_id'], 'status': 'claimed_merged'})
+                else:
+                    self._send(404, {'error': 'not_found'})
+
+            def do_GET(self):
+                from urllib.parse import parse_qs, urlsplit
+                sp = urlsplit(self.path)
+                if sp.path == '/pilot/v1/gitbills/bills':
+                    qs = parse_qs(sp.query)
+                    rows = list(stored_bills)
+                    if 'repo' in qs:
+                        rows = [r for r in rows if r['repo'].lower() == qs['repo'][0].lower()]
+                    if 'status' in qs:
+                        rows = [r for r in rows if r['status'] == qs['status'][0]]
+                    self._send(200, {'protocol': 'gitbills-bill/1', 'bills': rows})
+                else:
+                    self._send(404, {'error': 'not_found'})
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), BillHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = 'http://127.0.0.1:%d' % srv.server_address[1]
+            env = {'GITBILLS_ORIGIN': origin}
+            o1, e1 = [], []
+            self.assertEqual(main(['bill', 'post', '--identity', id_issuer, '--repo', 'octo/repo', '--issue', '11',
+                                   '--amount', '150000', '--bill-id', 'gbb_1111222233334444', '--post', '--json'],
+                                  out=o1.append, err=e1.append, cwd=self.dir, env=env), 0, '\n'.join(e1))
+            self.assertTrue(json.loads('\n'.join(o1))['posted'])
+
+            o2, e2 = [], []
+            self.assertEqual(main(['bill', 'claim', 'gbb_1111222233334444', '--identity', id_claimant,
+                                   '--pr', 'octo/repo#15', '--commit', SHA, '--post', '--json'],
+                                  out=o2.append, err=e2.append, cwd=self.dir, env=env), 0, '\n'.join(e2))
+            self.assertTrue(json.loads('\n'.join(o2))['posted'])
+
+            ol, el = [], []
+            self.assertEqual(main(['bill', 'list', '--repo', 'octo/repo', '--status', 'claimed_merged', '--json'],
+                                  out=ol.append, err=el.append, cwd=self.dir, env=env), 0, '\n'.join(el))
+            listed = json.loads('\n'.join(ol))
+            self.assertEqual(listed['summary']['claimed_merged_count'], 1)
+            self.assertTrue(listed['bills'][0]['signature_valid'])
+            self.assertTrue(listed['bills'][0]['claim']['signature_valid'])
+
+            mcp_res = handle_mcp_message(
+                {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                 'params': {'name': 'gitbills_bills', 'arguments': {'repo': 'octo/repo', 'status': 'claimed_merged'}}},
+                env=env,
+            )
+            self.assertFalse(mcp_res['result']['isError'])
+            self.assertEqual(mcp_res['result']['structuredContent']['summary']['claimed_merged_count'], 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 5. Cross-language vector parity with Node
+        sk_i = '0000000000000000000000000000000000000000000000000000000000000055'
+        sk_c = '0000000000000000000000000000000000000000000000000000000000000066'
+        det_b = sign_bill_post({
+            'network': 'valun-testnet-1', 'bill_id': 'gbb_abcdef0123456789', 'issuer_handle': 'alice-issuer',
+            'repo': 'FitzSS/GitBills', 'issue_number': 88, 'amount_units': 125000, 'backing_tier': 'portable_cover',
+            'title': 'Fix issue 88 cleanly', 'created_at': '2026-12-08T20:00:00.000Z', 'expires_at': '2027-01-07T20:00:00.000Z',
+        }, sk_i, deterministic=True)
+        det_c = sign_bill_claim({
+            'network': 'valun-testnet-1', 'bill_id': 'gbb_abcdef0123456789', 'claimant_handle': 'bob-claimant',
+            'repo': 'fitzss/gitbills', 'pr_number': 89, 'merge_commit_sha': SHA, 'claimed_at': '2026-12-09T10:00:00.000Z',
+        }, sk_c, deterministic=True)
+        node = shutil.which('node')
+        if node:
+            js = ('import("./src/index.js").then(m => console.log(JSON.stringify({'
+                  'b_stmt: m.billPostStatement(JSON.parse(process.argv[4])), '
+                  'c_stmt: m.billClaimStatement(JSON.parse(process.argv[5])), '
+                  'js_b: m.signBillPost({network: "valun-testnet-1", bill_id: "gbb_abcdef0123456789", issuer_handle: "alice-issuer", '
+                  'repo: "FitzSS/GitBills", issue_number: 88, amount_units: 125000, backing_tier: "portable_cover", '
+                  'title: "Fix issue 88 cleanly", created_at: "2026-12-08T20:00:00.000Z", expires_at: "2027-01-07T20:00:00.000Z"}, process.argv[1], {deterministic: true}), '
+                  'js_c: m.signBillClaim({network: "valun-testnet-1", bill_id: "gbb_abcdef0123456789", claimant_handle: "bob-claimant", '
+                  'repo: "fitzss/gitbills", pr_number: 89, merge_commit_sha: process.argv[3], claimed_at: "2026-12-09T10:00:00.000Z"}, process.argv[2], {deterministic: true}), '
+                  'v_bundle: m.verifyBillPayload({bill: JSON.parse(process.argv[4]), claim: JSON.parse(process.argv[5])})})))')
+            p = subprocess.run([node, '-e', js, sk_i, sk_c, SHA, json.dumps(det_b), json.dumps(det_c)],
+                               cwd=str(vectors.ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            got = json.loads(p.stdout.decode('utf-8'))
+            self.assertEqual(got['b_stmt'], bill_post_statement(det_b))
+            self.assertEqual(got['c_stmt'], bill_claim_statement(det_c))
+            self.assertEqual(got['js_b'], det_b)
+            self.assertEqual(got['js_c'], det_c)
+            self.assertEqual(got['v_bundle'], verify_bill_payload({'bill': det_b, 'claim': det_c}))
+            self.assertTrue(got['v_bundle']['ok'])
 
 
 if __name__ == '__main__':

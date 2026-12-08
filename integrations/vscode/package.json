@@ -2,7 +2,7 @@
   "name": "gitbills-vscode",
   "displayName": "GitBills PR Preflight & Standing",
   "description": "Your branch's GitBills preflight in the status bar (14 security rules, slop checks, AGENTS.md policy; offline), the PR receipt one command away. No telemetry.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "fitzss",
   "license": "MIT",
   "type": "commonjs",
@@ -72,7 +72,7 @@
           "default": [
             "uvx",
             "--from",
-            "gitbills==0.4.1",
+            "gitbills==0.5.0",
             "gitbills"
           ],
           "scope": "machine",
