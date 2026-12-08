@@ -6,11 +6,11 @@
 Checks your diff in `<1ms` (14 security rules, slop tripwires, `AGENTS.md` policy) and proves your regression test **fails on base and passes on HEAD** in a clean temporary git worktree. Zero dependencies, offline, Python 3.10+ or Node 18+, MIT.
 
 ```sh
-uvx --from gitbills==0.3.1 gitbills preflight                         # <1ms offline security + slop + AGENTS.md check
-uvx --from gitbills==0.3.1 gitbills prove -- pytest tests/test_fix.py # clean worktree: must fail on base, pass on HEAD
-claude mcp add gitbills -- uvx --from gitbills==0.3.1 gitbills mcp    # stdio MCP for Claude Code, Cursor, Cline, Windsurf
+uvx --from gitbills==0.3.2 gitbills preflight                         # <1ms offline security + slop + AGENTS.md check
+uvx --from gitbills==0.3.2 gitbills prove -- pytest tests/test_fix.py # clean worktree: must fail on base, pass on HEAD
+claude mcp add gitbills -- uvx --from gitbills==0.3.2 gitbills mcp    # stdio MCP for Claude Code, Cursor, Cline, Windsurf
 gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
-npx --yes github:fitzss/gitbills#v0.3.1 preflight                     # Node 18+ zero-install alternative
+npx --yes github:fitzss/gitbills#v0.3.2 preflight                     # Node 18+ zero-install alternative
 ```
 
 Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md)). Exit `0`: open the PR. Exit `1`: fix what it lists. Exit `2`: pass `--base`.
@@ -23,10 +23,10 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
 - `gitbills triage OWNER/REPO`, `gitbills receipt OWNER/REPO#N`: read gitbills.com.
 - `gitbills standing LOGIN [--markdown]`: pull requests merged and closed outside their own repositories, tier, bursts.
 - `gitbills vouch OWNER/REPO#N SHA [--scout] [--post]`: a vouch for one exact 40-hex commit (`--post` uses `gh`).
-- `gitbills mcp`: the same as MCP tools, `claude mcp add gitbills -- uvx --from gitbills==0.3.1 gitbills mcp` ([docs/mcp.md](docs/mcp.md)).
+- `gitbills mcp`: the same as MCP tools, `claude mcp add gitbills -- uvx --from gitbills==0.3.2 gitbills mcp` ([docs/mcp.md](docs/mcp.md)).
 
 **Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
-[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.3.1`): `gitbills-preflight`
+[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.3.2`): `gitbills-preflight`
 and `gitbills-policy`. VS Code, Cursor and Windsurf: the branch's verdict in the status bar
 ([integrations/vscode/](integrations/vscode/)). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -48,7 +48,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@v0.3.1   # pin the release's commit SHA; never add a checkout of the pull request here
+      - uses: fitzss/gitbills@v0.3.2   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
 No checkout and no pull request code run (or use `pull_request` with `permissions: {contents: read}` and `comment: 'false'` for a zero-write `$GITHUB_STEP_SUMMARY` Maintainer Cockpit): [docs/github-action.md](docs/github-action.md).
@@ -59,7 +59,7 @@ No checkout and no pull request code run (or use `pull_request` with `permission
 
 ```md
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.3.1 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.3.2 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 25
 - Max lines changed: 800
 - Tests: required for code changes

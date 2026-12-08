@@ -171,6 +171,11 @@ class RemoteTests(unittest.TestCase):
                                'security': {'risk_grade': 'A' + nl}, 'og_png_url': 'https://gitbills.com/x.png' + nl},
                               'o/r', 1, 'https://gitbills.com')
         self.assertEqual((r['verdict'], r['head_sha'], r['author'], r['risk_grade'], r['badge_png_url']), ('unknown', None, None, '?', None))
+        og_img = normalize_receipt({'verdict': 'ready_for_review', 'og_image_url': 'https://gitbills.com/og/pr/o/r/1.png'},
+                                   'o/r', 1, 'https://gitbills.com')
+        self.assertEqual(og_img['badge_png_url'], 'https://gitbills.com/og/pr/o/r/1.png')
+        self.assertIsNone(normalize_receipt({'verdict': 'ready_for_review', 'og_image_url': 'https://evil.example/og.png'},
+                                            'o/r', 1, 'https://gitbills.com')['badge_png_url'])
         self.assertIsNone(normalize_server_policy({'protocol': 'gitbills-agents-policy/1' + nl, 'policy': {'rules': {}}}, 'u'))
         p = normalize_server_policy({'protocol': 'gitbills-agents-policy/1',
                                      'policy': {'rules': {'agents': 'welcome' + nl}, 'source': 'default' + nl}}, 'u')

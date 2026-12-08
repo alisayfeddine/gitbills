@@ -103,19 +103,35 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
   const {test_files, impl_files} = classifyProofFiles([...deleted.keys()], named);
 
   const mdFiles = a => a.slice(0, 8).map(p => mdCode(plain(p), 120)).join(', ') + (a.length > 8 ? `, \`+${a.length - 8} more\`` : '');
+  const maxTicks = s => (s.match(/`+/g) ?? []).reduce((m, x) => Math.max(m, x.length), 0);
+  const codeSpan = s => {
+    const t = '`'.repeat(maxTicks(s) + 1);
+    const pad = s.startsWith('`') || s.endsWith('`') ? ' ' : '';
+    return `${t}${pad}${s}${pad}${t}`;
+  };
+  const sec = ms => { const t = Math.floor(((ms ?? 0) + 50) / 100); return `${Math.floor(t / 10)}.${t % 10}s`; };
+  const tail = s => (s?.excerpt ? s.excerpt.split('\n').filter(Boolean).slice(-3) : []);
   const proof = (verdict, pr = null, fb = null, pa = null) => {
     const st = s => (!s ? 'not run' : s.timed_out ? 'timeout' : `exit ${s.exit_code}`);
     const pf = pr && {verdict: pr.verdict, risk_grade: pr.risk_grade, signal_count: pr.signal_count, slop_score: pr.slop_score};
     const headLine = `**GitBills Execution Proof (\`${PROOF_PROTOCOL}\`):** \`${verdict.toUpperCase()}\` at commit \`${head.slice(0, 12)}\` `
       + `on base \`${baseSha.slice(0, 12)}\` | Fail-before \`${st(fb)}\` -> Pass-after \`${st(pa)}\` | Security `
       + (pf ? `\`${pf.risk_grade}\` (${pf.signal_count} signal${pf.signal_count === 1 ? '' : 's'})` : '`not run`');
+    const repro = `${UVX_COMMAND} prove --base ${baseRef} ${shellCommand !== null ? `--test ${JSON.stringify(shown)}` : `-- ${shown}`}`;
+    const fbTail = tail(fb), paTail = tail(pa);
+    const excerptLines = [
+      ...(fbTail.length ? [`# fail-before (${st(fb)}, ${sec(fb.duration_ms)})`, ...fbTail] : []),
+      ...(paTail.length ? [`# pass-after (${st(pa)}, ${sec(pa.duration_ms)})`, ...paTail] : []),
+    ];
+    const fence = '`'.repeat(Math.max(3, maxTicks(excerptLines.join('\n')) + 1));
     const details = verdict !== 'proven' ? '' : [
       `<details><summary>Execution details &amp; reproduction (${PROOF_PROTOCOL})</summary>`,
       '',
       `- Test files (\`${test_files.length}\`): ${mdFiles(test_files)}`,
       `- Implementation files (\`${impl_files.length}\`): ${mdFiles(impl_files)}`,
-      `- Reproduce: \`${UVX_COMMAND} prove --base ${baseRef}\``,
-      ...(slug ? [`- Queue &amp; receipt: https://gitbills.com/${slug}`] : []),
+      `- Reproduce: ${codeSpan(repro)}`,
+      ...(slug ? [`- Queue & receipt: https://gitbills.com/${slug}`] : []),
+      ...(excerptLines.length ? ['', `${fence}text`, ...excerptLines, fence] : []),
       '',
       '</details>',
     ].join('\n');

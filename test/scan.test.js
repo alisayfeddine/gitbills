@@ -131,3 +131,36 @@ test('a changed line that looks like a header is still read by the hunk count', 
   assert.equal(parsed.files.length, 1);
   assert.ok(scanDiff(parsed).signals.some(s => s.rule === 'curl_pipe_shell'));
 });
+
+test('skeleton preserves quoted string literals ("...", \'...\', `...`) while collapsing unquoted variable renames', () => {
+  const modDiff = (file, minus, plus) => [
+    `diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, '@@ -1 +1 @@', `-${minus}`, `+${plus}`, '',
+  ].join('\n');
+  const jsxFix = evaluatePreflight({
+    diff: modDiff('src/Toggle.tsx', '<div className="hidden shrink-0">', '<div className="flex shrink-0">'),
+    title: 'fix(desktop): show plan/act mode toggle',
+  });
+  assert.equal(jsxFix.verdict, 'ready');
+  assert.deepEqual(jsxFix.slop_reasons, []);
+
+  for (const [file, minus, plus] of [
+    ['src/a.js', "const mode = 'can\\'t hide';", "const mode = 'can\\'t show';"],
+    ['src/a.js', 'const sql = "SELECT \\"hidden\\" FROM t";', 'const sql = "SELECT \\"flex\\" FROM t";'],
+    ['src/a.js', 'const cls = `hidden ${extra}`;', 'const cls = `flex ${extra}`;'],
+  ]) {
+    const r = evaluatePreflight({diff: modDiff(file, minus, plus), title: 'fix: update literal'});
+    assert.equal(r.verdict, 'ready', `${minus} -> ${plus}`);
+    assert.deepEqual(r.slop_reasons, []);
+  }
+
+  for (const [file, minus, plus] of [
+    ['src/a.js', 'const oldName = x;', 'const newName = x;'],
+    ['src/a.js', 'const oldName = "same \\"quoted\\" text";', 'const newName = "same \\"quoted\\" text";'],
+    ['src/a.js', 'const msg = `hello ${oldName}`;', 'const msg = `hello ${newName}`;'],
+    ['src/lib.rs', "pub fn parse<'a>(old_input: &'a str) -> &'a str { old_input }", "pub fn parse<'a>(new_input: &'a str) -> &'a str { new_input }"],
+  ]) {
+    const r = evaluatePreflight({diff: modDiff(file, minus, plus), title: 'fix: crash on empty input'});
+    assert.equal(r.verdict, 'blocked_slop', `${minus} -> ${plus}`);
+    assert.deepEqual(r.slop_reasons, ['cosmetic_or_comment_only_bugfix_claim']);
+  }
+});

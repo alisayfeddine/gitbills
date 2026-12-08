@@ -74,26 +74,43 @@ test('a genuine fix: fails on the merge base, passes merged onto the moved base;
   assert.ok(path.basename(ran).startsWith('gitbills-prove-') && !ran.startsWith(dir), ran);
   assert.ok(!fs.existsSync(ran), 'the temporary worktree is gone');
   assert.deepEqual(r.preflight, {verdict: 'ready', risk_grade: 'A', signal_count: 0, slop_score: 0});
+  const secOf = ms => { const t = Math.floor((ms + 50) / 100); return `${Math.floor(t / 10)}.${t % 10}s`; };
   assert.equal(r.markdown_receipt, [
     `**GitBills Execution Proof (\`gitbills-proof/1\`):** \`PROVEN\` at commit \`${head.slice(0, 12)}\` on base \`${r.base_sha.slice(0, 12)}\` | Fail-before \`exit 1\` -> Pass-after \`exit 0\` | Security \`A\` (0 signals)`,
     '<details><summary>Execution details &amp; reproduction (gitbills-proof/1)</summary>',
     '',
     '- Test files (`1`): `test/calc.test.cjs`',
     '- Implementation files (`1`): `src/calc.cjs`',
-    `- Reproduce: \`${UVX_COMMAND} prove --base main\``,
+    `- Reproduce: \`${UVX_COMMAND} prove --base main -- ${r.test_command}\``,
+    '',
+    '```text',
+    `# fail-before (exit 1, ${secOf(r.fail_before.duration_ms)})`,
+    ...r.fail_before.excerpt.split('\n').slice(-3),
+    `# pass-after (exit 0, ${secOf(r.pass_after.duration_ms)})`,
+    ...r.pass_after.excerpt.split('\n').slice(-3),
+    '```',
     '',
     '</details>',
   ].join('\n'));
   const withRepo = await prove(dir, {repo: 'Octo/Repo'});
   assert.equal(withRepo.repo, 'octo/repo');
-  assert.ok(withRepo.markdown_receipt.includes('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>'));
+  assert.ok(withRepo.markdown_receipt.includes('- Queue & receipt: https://gitbills.com/octo/repo\n\n```text\n'));
+  assert.ok(!withRepo.markdown_receipt.includes('- Queue &amp; receipt:'));
   assert.ok(withRepo.markdown_receipt.split('\n')[0].includes('gitbills-proof/1') && withRepo.markdown_receipt.split('\n')[0].includes('`PROVEN`'));
+  const noisy = await proveCheckout({cwd: scratch({'src/calc.cjs': FIXED,
+    'test/calc.test.cjs': 'for (let i = 1; i <= 5; i++) console.log("line " + i + " ```");\n' + CHECK}).dir,
+    base: 'main', command: [NODE, 'test/calc.test.cjs'], env});
+  assert.equal(noisy.verdict, 'proven');
+  assert.ok(!noisy.markdown_receipt.includes('line 2 ```'), 'only the last 3 non-empty lines of each excerpt are included');
+  assert.ok(noisy.markdown_receipt.includes('````text\n# fail-before'), 'fenced block widens when excerpt contains triple backticks');
   const hostile = await proveCheckout({cwd: scratch({'src/`[x](evil.invalid)`.cjs': FIXED,
     'test/`evil`.test.cjs': 'const {add} = require("../src/`[x](evil.invalid)`.cjs");\nprocess.exit(add(2, 3) === 5 ? 0 : 1);\n'}).dir,
     base: 'main', command: [NODE, 'test/`evil`.test.cjs'], env});
   assert.equal(hostile.verdict, 'proven');
   assert.match(hostile.markdown_receipt, /- Test files \(`1`\): `test\/'evil'\.test\.cjs`/);
   assert.match(hostile.markdown_receipt, /- Implementation files \(`1`\): `src\/'\[x\]\(evil\.invalid\)'\.cjs`/);
+  assert.ok(hostile.markdown_receipt.includes(`- Reproduce: \`\`${UVX_COMMAND} prove --base main -- ${hostile.test_command}\`\`\n`));
+  assert.ok(hostile.markdown_receipt.includes('# fail-before (exit 1,'));
   assert.equal(worktrees(git), 1);
   assert.deepEqual([git('rev-parse', 'HEAD'), git('status', '--porcelain')], [head, status]);
   assert.equal(fs.readFileSync(path.join(dir, 'scratch.txt'), 'utf8'), 'uncommitted work\n');
@@ -216,11 +233,14 @@ test('gitbills prove: argv after --, --test through the shell, repeatable --test
     'test/calc.test.cjs']);
   assert.equal(json.code, 0, json.err);
   assert.deepEqual(JSON.parse(json.out).test_files, ['checks/verify.cjs', 'test/calc.test.cjs']);
-  const md = await run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', `"${NODE}" test/calc.test.cjs`]);
+  const shellCmd = `"${NODE}" test/calc.test.cjs`;
+  const md = await run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', shellCmd]);
   assert.equal(md.code, 0, md.err);
   assert.match(md.out, /^\*\*GitBills Execution Proof \(`gitbills-proof\/1`\):\*\* `PROVEN`/);
   assert.match(md.out, /<details><summary>Execution details &amp; reproduction \(gitbills-proof\/1\)<\/summary>/);
-  assert.match(md.out, /- Queue &amp; receipt: https:\/\/gitbills\.com\/octo\/repo\n\n<\/details>$/);
+  assert.ok(md.out.includes(`- Reproduce: \`${UVX_COMMAND} prove --base main --test ${JSON.stringify(shellCmd)}\``));
+  assert.ok(md.out.includes('- Queue & receipt: https://gitbills.com/octo/repo\n\n```text\n'));
+  assert.match(md.out, /# fail-before \(exit 1, [0-9]+\.[0-9]s\)\nadd\(2, 3\) is -1\n# pass-after \(exit 0, [0-9]+\.[0-9]s\)\nadd\(2, 3\) is 5\n```\n\n<\/details>$/);
   const term = await run(['prove', '--base', 'main', '--timeout', '30', '--', NODE, 'test/calc.test.cjs']);
   assert.equal(term.code, 0, term.err);
   assert.match(term.out, /^GitBills Execution Proof \(gitbills-proof\/1\): PROVEN at commit [0-9a-f]{12} on base [0-9a-f]{12} \| Fail-before exit 1/);
@@ -274,7 +294,7 @@ test('gitbills_prove over MCP: argv only, an absolute cwd, the same answer from 
   const n = await serve(NODE, [path.join(ROOT, 'bin/gitbills.js'), 'mcp'], session);
   const p = await serve(py, ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',
     path.join(ROOT, 'python'), 'mcp'], session);
-  const timeless = s => s.replace(/(\\?"duration_ms\\?":)[0-9]+/g, '$1X');
+  const timeless = s => s.replace(/(\\?"duration_ms\\?":)[0-9]+/g, '$1X').replace(/([0-9]+\.[0-9])s\)/g, 'X.Xs)');
   assert.equal(timeless(p), timeless(n));
   assert.match(n, /\\"verdict\\":\\"proven\\"/);
 });
@@ -290,7 +310,7 @@ test('the Node and Python CLIs print the same proof, verdict for verdict', {skip
       const n = await cli(NODE, [path.join(ROOT, 'bin/gitbills.js'), ...argv], dir);
       const p = await cli(pythonCmd(), ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',
         path.join(ROOT, 'python'), ...argv], dir);
-      const timeless = s => s.replace(/("duration_ms": )[0-9]+/g, '$1X');
+      const timeless = s => s.replace(/("duration_ms": )[0-9]+/g, '$1X').replace(/([0-9]+\.[0-9])s\)/g, 'X.Xs)');
       assert.deepEqual([p.code, timeless(p.out)], [n.code, timeless(n.out)], `${dir} ${view}`);
     }
   }

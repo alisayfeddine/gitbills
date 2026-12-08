@@ -302,6 +302,22 @@
     {"name": "policy: agents vouch_required asks for a vouch online and blocks nothing offline", "files": [
       {"path": "src/a.js", "added": ["export const a = 1;"]}, {"path": "test/a.test.js", "added": ["assert.equal(a, 1);"]}],
       "title": "feat: add a", "policy": "## Pull requests from agents\nagents: vouch_required\n",
-      "expect": {"verdict": "ready", "lacks": ["policy"]}}
+      "expect": {"verdict": "ready", "lacks": ["policy"]}},
+    {"name": "string literal className fix is substantive, not cosmetic", "files": [
+      {"path": "src/Composer.tsx", "new": false, "context": ["export function Composer() {"],
+        "removed": ["  return <div className=\"hidden shrink-0\" />;"], "added": ["  return <div className=\"flex shrink-0\" />;"]}],
+      "title": "fix(desktop): show plan/act mode toggle",
+      "expect": {"verdict": "ready", "lacks": ["slop"]}},
+    {"name": "escaped single-quote and backtick string fixes are substantive", "files": [
+      {"path": "src/ui.ts", "new": false, "context": ["export function label(cls: string) {"],
+        "removed": ["  return ['can\\'t hide', `hidden ${cls}`];"], "added": ["  return ['can\\'t show', `flex ${cls}`];"]}],
+      "title": "fix: show label when active",
+      "expect": {"verdict": "ready", "lacks": ["slop"]}},
+    {"name": "local variable rename claiming a fix without tests is still cosmetic slop", "files": [
+      {"path": "src/calc.ts", "new": false, "context": ["export function run(x: number) {"],
+        "removed": ["  const oldName = x;", "  return `value: ${oldName}`;"],
+        "added": ["  const newName = x;", "  return `value: ${newName}`;"]}],
+      "title": "fix: handle negative input",
+      "expect": {"verdict": "blocked_slop", "has": ["slop:cosmetic_or_comment_only_bugfix_claim:high"]}}
   ]
 }

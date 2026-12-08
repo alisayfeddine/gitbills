@@ -110,6 +110,34 @@ class ScanTests(unittest.TestCase):
             evaluate_preflight(file_diff('a.txt', ['x']), title='t' * 1001)
         self.assertEqual(evaluate_preflight(None, allow_empty=True)['verdict'], 'empty_diff')
 
+    def test_skeleton_preserves_string_literals_and_flags_variable_renames(self):
+        def mod_diff(path, minus, plus):
+            return '\n'.join(['diff --git a/%s b/%s' % (path, path), '--- a/%s' % path, '+++ b/%s' % path,
+                              '@@ -1 +1 @@', '-' + minus, '+' + plus, ''])
+
+        jsx_fix = evaluate_preflight(mod_diff('src/Toggle.tsx', '<div className="hidden shrink-0">', '<div className="flex shrink-0">'),
+                                     title='fix(desktop): show plan/act mode toggle')
+        self.assertEqual(jsx_fix['verdict'], 'ready')
+        self.assertEqual(jsx_fix['slop_reasons'], [])
+
+        for path, minus, plus in (
+            ('src/a.js', "const mode = 'can\\'t hide';", "const mode = 'can\\'t show';"),
+            ('src/a.js', 'const sql = "SELECT \\"hidden\\" FROM t";', 'const sql = "SELECT \\"flex\\" FROM t";'),
+            ('src/a.js', 'const cls = `hidden ${extra}`;', 'const cls = `flex ${extra}`;'),
+        ):
+            r = evaluate_preflight(mod_diff(path, minus, plus), title='fix: update literal')
+            self.assertEqual((r['verdict'], r['slop_reasons']), ('ready', []), (minus, plus))
+
+        for path, minus, plus in (
+            ('src/a.js', 'const oldName = x;', 'const newName = x;'),
+            ('src/a.js', 'const oldName = "same \\"quoted\\" text";', 'const newName = "same \\"quoted\\" text";'),
+            ('src/a.js', 'const msg = `hello ${oldName}`;', 'const msg = `hello ${newName}`;'),
+            ('src/lib.rs', "pub fn parse<'a>(old_input: &'a str) -> &'a str { old_input }",
+             "pub fn parse<'a>(new_input: &'a str) -> &'a str { new_input }"),
+        ):
+            r = evaluate_preflight(mod_diff(path, minus, plus), title='fix: crash on empty input')
+            self.assertEqual((r['verdict'], r['slop_reasons']), ('blocked_slop', ['cosmetic_or_comment_only_bugfix_claim']), (minus, plus))
+
 
 class PolicyTests(unittest.TestCase):
     def test_block_reads_back(self):

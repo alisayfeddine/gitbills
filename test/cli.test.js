@@ -30,7 +30,7 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.3.1');
+  assert.equal((await run(['--version'])).out, '0.3.2');
   const help = await run([]);
   assert.equal(help.code, 0);
   for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove']) assert.match(help.out, new RegExp(`gitbills ${c}`));
@@ -461,8 +461,8 @@ test('receipt and standing render checked fields only', async () => {
   assert.match(t.out, new RegExp(`gitbills vouch octo/repo#12 ${SHA} --post`));
   assert.ok(!t.out.includes('/other vouch') && !t.out.includes('evil.example'));
   const md = await run(['receipt', 'octo/repo#12', '--markdown'], {fetch});
-  assert.equal(md.out, [`**GitBills receipt:** [octo/repo#12](https://gitbills.com/octo/repo/pull/12) \`awaiting_maintainer_vouch\` at commit \`${SHA.slice(0, 12)}\`, security grade \`A\`, slop 0/100`,
-    '[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)'].join('\n'));
+  assert.equal(md.out, `**GitBills PR Receipt (\`awaiting_maintainer_vouch\`):** commit \`${SHA.slice(0, 12)}\` | Security \`A\` (0 signals) | Tripwire \`0/100\` | Standing \`First-time contributor\` | [octo/repo#12](https://gitbills.com/octo/repo/pull/12)`);
+  assert.ok(!md.out.includes('\n') && !md.out.includes('!['), 'one crisp line with no giant 1200x630 billboard image');
   assert.equal((await run(['receipt', 'octo/repo#13'], {fetch})).code, 1);
   const s = await run(['standing', '@octo-cat'], {fetch, env: {GITHUB_TOKEN: 't0k'}});
   assert.equal(s.code, 0, s.err);

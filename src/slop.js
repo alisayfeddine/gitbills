@@ -161,22 +161,67 @@ function stripComments(lines, py) {
   return out;
 }
 
-// Identifiers become $id unless keywords, calls, properties or CONSTANTS: renames are cosmetic, API swaps are not.
+const STR_PRE_RE = /^(?:[A-Za-z]|[rRbBfF]{2})$/, ID_CH_RE = /[A-Za-z0-9_]/, UPPER_RE = /^[A-Z][A-Z0-9_]+$/;
+function closeQuote(ln, i, q, dead) {
+  if (dead.has(q)) return -1;
+  for (let j = i + 1; j < ln.length; j++) {
+    if (ln[j] === '\\') j++;
+    else if (ln[j] === q) return j;
+  }
+  dead.add(q);
+  return -1;
+}
+function opensSingle(ln, i) {
+  if (i > 0 && ID_CH_RE.test(ln[i - 1])) {
+    let p = i - 1;
+    while (p > 0 && ID_CH_RE.test(ln[p - 1])) p--;
+    if (!STR_PRE_RE.test(ln.slice(p, i))) return false;
+  }
+  if (i > 0 && (ln[i - 1] === '&' || ln[i - 1] === '<') && /[A-Za-z_]/.test(ln[i + 1] ?? '')) {
+    let k = i + 2;
+    while (k < ln.length && ID_CH_RE.test(ln[k])) k++;
+    if (ln[k] !== "'") return false;
+  }
+  return true;
+}
+function skelCode(ln, start, end) {
+  if (start >= end) return '';
+  const seg = ln.slice(start, end), re = /[A-Za-z_][A-Za-z0-9_]*/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(seg)) !== null) {
+    const tok = m[0], s = m.index, e = s + tok.length, gs = start + s;
+    out += seg.slice(last, s);
+    let k = start + e;
+    while (k < ln.length && (ln[k] === ' ' || ln[k] === '\t')) k++;
+    const keep = KEYWORDS.has(tok) || (gs > 0 && ln[gs - 1] === '.') || ln[k] === '(' || (tok.length >= 2 && UPPER_RE.test(tok));
+    out += keep ? tok : '$id';
+    last = e;
+  }
+  return (out + seg.slice(last)).replace(/[ \t]+/g, ' ');
+}
+// Identifiers become $id unless keywords, calls, properties, CONSTANTS or quoted string literals.
 function skeleton(lines) {
   return lines.map(ln => {
-    let out = '', last = 0;
-    const re = /[A-Za-z_][A-Za-z0-9_]*/g;
-    let m;
-    while ((m = re.exec(ln)) !== null) {
-      const tok = m[0], start = m.index, end = start + tok.length;
-      out += ln.slice(last, start);
-      let k = end;
-      while (k < ln.length && (ln[k] === ' ' || ln[k] === '\t')) k++;
-      const keep = KEYWORDS.has(tok) || (start > 0 && ln[start - 1] === '.') || ln[k] === '(' || (tok.length >= 2 && /^[A-Z][A-Z0-9_]+$/.test(tok));
-      out += keep ? tok : '$id';
-      last = end;
+    const dead = new Set(), stack = [], lastBt = ln.includes('`') ? ln.lastIndexOf('`') : -1;
+    let out = '', mark = 0, i = 0;
+    while (i < ln.length) {
+      const top = stack.at(-1), ch = ln[i];
+      if (top === 'tpl') {
+        if (ch === '\\') i += 2;
+        else if (ch === '`') { stack.pop(); out += ln.slice(mark, ++i); mark = i; }
+        else if (ch === '$' && ln[i + 1] === '{') { out += ln.slice(mark, i + 2); stack.push(1); mark = i += 2; }
+        else i++;
+      } else {
+        const end = (ch === '"' || (ch === "'" && opensSingle(ln, i))) ? closeQuote(ln, i, ch, dead) : -1;
+        if (end > i) { out += skelCode(ln, mark, i) + ln.slice(i, end + 1); mark = i = end + 1; }
+        else if (ch === '`' && i < lastBt) { out += skelCode(ln, mark, i); stack.push('tpl'); mark = i++; }
+        else if (typeof top === 'number' && ch === '{') { stack[stack.length - 1]++; i++; }
+        else if (typeof top === 'number' && ch === '}' && --stack[stack.length - 1] === 0) {
+          stack.pop(); out += skelCode(ln, mark, i); mark = i++;
+        } else i++;
+      }
     }
-    return (out + ln.slice(last)).replace(/[ \t]+/g, ' ');
+    return out + (stack.at(-1) === 'tpl' ? ln.slice(mark) : skelCode(ln, mark, ln.length));
   }).join('\n');
 }
 

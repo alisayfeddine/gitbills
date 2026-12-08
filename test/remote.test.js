@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import {requestJson, normalizeTriage, normalizeReceipt, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin, standingTier, VERSION}
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import {ROOT} from './helpers.js';
+import {requestJson, normalizeTriage, normalizeReceipt, formatReceiptMarkdown, normalizeStanding, breakerHealth, cleanApiBase, cleanOrigin, standingTier, VERSION}
   from '../src/index.js';
 
 function serve(handler) {
@@ -57,6 +60,34 @@ test('receipts rebuild every URL from the repository and number', () => {
   assert.equal(r.badge_png_url, 'https://gitbills.com/og/x.png');
   assert.equal(r.risk_grade, '?');
   assert.equal(r.vouch_command, null);
+  const ogImg = normalizeReceipt({verdict: 'ready_for_review', og_image_url: 'https://gitbills.com/og/pr/octo/repo/5.png'},
+    'octo/repo', 5, 'https://gitbills.com');
+  assert.equal(ogImg.badge_png_url, 'https://gitbills.com/og/pr/octo/repo/5.png');
+  const evilImg = normalizeReceipt({verdict: 'ready_for_review', og_image_url: 'https://evil.example/og.png'},
+    'octo/repo', 5, 'https://gitbills.com');
+  assert.equal(evilImg.badge_png_url, null);
+  const sample = {
+    verdict: 'ready_for_review',
+    head_sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+    security: {risk_grade: 'A', signal_count: 1},
+    layer1: {score: 4},
+    standing: {label: '1,063 external merges (92%)'},
+    og_image_url: 'https://gitbills.com/og/pr/octo/repo/5.png',
+  };
+  const norm = normalizeReceipt(sample, 'octo/repo', 5, 'https://gitbills.com');
+  const md = formatReceiptMarkdown(norm);
+  assert.equal(md, '**GitBills PR Receipt (`ready_for_review`):** commit `a1b2c3d4e5f6` | Security `A` (1 signal) | Tripwire `4/100` | Standing `1,063 external merges (92%)` | [octo/repo#5](https://gitbills.com/octo/repo/pull/5)');
+  let pyOut = null;
+  for (const c of [process.env.GITBILLS_TEST_PYTHON, 'python3', 'python'].filter(Boolean)) {
+    try {
+      pyOut = execFileSync(c, ['-B', '-c',
+        'import json,sys; sys.path.insert(0, sys.argv[1]); from gitbills.remote import normalize_receipt, format_receipt_markdown; '
+        + 'r = normalize_receipt(json.loads(sys.argv[2]), "octo/repo", 5, "https://gitbills.com"); print(format_receipt_markdown(r), end="")',
+        path.join(ROOT, 'python'), JSON.stringify(sample)], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']});
+      break;
+    } catch { /* try next python */ }
+  }
+  if (pyOut !== null) assert.equal(pyOut, md);
 });
 
 test('the Scout circuit breaker is gitbills.com\'s: tripped above 22% rejected as slop once 3 avals are judged', () => {

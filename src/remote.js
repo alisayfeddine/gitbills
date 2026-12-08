@@ -336,7 +336,9 @@ export function normalizeReceipt(json, repo, number, origin) {
     vouch_command: open && head && verdict === 'awaiting_maintainer_vouch' ? vouchCommand(head) : null,
     commit_url: head ? commitUrl(repo, number, head) : null,
     badge_svg_url: `${origin}/og/pr/${repo}/${number}.svg`,
-    badge_png_url: sameOrigin(j.og_png_url, origin) ? j.og_png_url : sameOrigin(j.badge_png_url, origin) ? j.badge_png_url : null,
+    badge_png_url: sameOrigin(j.og_png_url, origin) ? j.og_png_url
+      : sameOrigin(j.badge_png_url, origin) ? j.badge_png_url
+      : sameOrigin(j.og_image_url, origin) ? j.og_image_url : null,
   };
 }
 
@@ -365,9 +367,14 @@ export function formatReceiptTerminal(r) {
   return lines.join('\n');
 }
 export function formatReceiptMarkdown(r) {
-  const at = r.head_sha ? ` at commit \`${r.head_sha.slice(0, 12)}\`` : '';
-  return [`**GitBills receipt:** [${r.repo}#${r.pr_number}](${r.receipt_url}) \`${r.verdict}\`${at}, security grade \`${r.risk_grade}\`, slop ${r.slop_score ?? '?'}/100`,
-    ...badgeMarkdown(r)].join('\n');
+  const parts = [
+    ...(r.head_sha ? [`commit \`${r.head_sha.slice(0, 12)}\``] : []),
+    `Security \`${r.risk_grade}\` (${r.signal_count} signal${r.signal_count === 1 ? '' : 's'})`,
+    ...(r.slop_score === null ? [] : [`Tripwire \`${r.slop_score}/100\``]),
+    ...(r.standing ? [`Standing ${mdCode(r.standing, 60)}`] : []),
+    `[${r.repo}#${r.pr_number}](${r.receipt_url})`,
+  ];
+  return `**GitBills PR Receipt (\`${r.verdict}\`):** ${parts.join(' | ')}`;
 }
 
 // standing LOGIN: GitHub's counts, and gitbills.com's gitbills-standing/1 passport (counts of commit-pinned records).

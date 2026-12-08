@@ -84,7 +84,7 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.3.1')
+        self.assertEqual(run(['--version'])[1], '0.3.2')
         code, out, _ = run([])
         self.assertEqual(code, 0)
         for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove'):
@@ -343,6 +343,11 @@ class CliTests(unittest.TestCase):
         self.assertIn('/gitbills vouch ' + SHA, out)
         self.assertIn('[![GitBills receipt](https://gitbills.com/og/pr/octo/repo/12.svg)](https://gitbills.com/octo/repo/pull/12)', out)
         self.assertIn('https://github.com/octo/repo/pull/12/commits/' + SHA, out)
+        code, md_out, _ = run(['receipt', 'octo/repo#12', '--markdown'], opener=opener)
+        self.assertEqual(code, 0)
+        self.assertEqual(md_out, '**GitBills PR Receipt (`awaiting_maintainer_vouch`):** commit `%s` | Security `A` (0 signals) | '
+                                 'Tripwire `0/100` | [octo/repo#12](https://gitbills.com/octo/repo/pull/12)' % SHA[:12])
+        self.assertNotIn('![', md_out)
         code, out, err = run(['standing', 'octo-cat'], opener=standing_opener(route), env={'GITHUB_TOKEN': 't0k'})
         self.assertEqual(code, 0, err)
         self.assertEqual(out.split('\n')[:3], [

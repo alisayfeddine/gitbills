@@ -497,7 +497,9 @@ def normalize_receipt(j, repo, number, origin) -> dict:
     grade = sec.get('risk_grade')
     score = l1.get('score')
     label = standing.get('label') if isinstance(standing.get('label'), str) else j['standing'] if isinstance(j.get('standing'), str) else ''
-    png = j.get('og_png_url') if _same_origin(j.get('og_png_url'), origin) else j.get('badge_png_url') if _same_origin(j.get('badge_png_url'), origin) else None
+    png = (j.get('og_png_url') if _same_origin(j.get('og_png_url'), origin)
+           else j.get('badge_png_url') if _same_origin(j.get('badge_png_url'), origin)
+           else j.get('og_image_url') if _same_origin(j.get('og_image_url'), origin) else None)
     return {
         'protocol': 'gitbills-receipt/1',
         'repo': repo,
@@ -558,11 +560,16 @@ def format_receipt_terminal(r) -> str:
 
 
 def format_receipt_markdown(r) -> str:
-    at = ' at commit `%s`' % r['head_sha'][:12] if r['head_sha'] else ''
-    slop = '?' if r['slop_score'] is None else r['slop_score']
-    first = '**GitBills receipt:** [%s#%d](%s) `%s`%s, security grade `%s`, slop %s/100' % (
-        r['repo'], r['pr_number'], r['receipt_url'], r['verdict'], at, r['risk_grade'], slop)
-    return '\n'.join([first] + _badges(r))
+    parts = []
+    if r['head_sha']:
+        parts.append('commit `%s`' % r['head_sha'][:12])
+    parts.append('Security `%s` (%d signal%s)' % (r['risk_grade'], r['signal_count'], '' if r['signal_count'] == 1 else 's'))
+    if r['slop_score'] is not None:
+        parts.append('Tripwire `%d/100`' % r['slop_score'])
+    if r['standing']:
+        parts.append('Standing %s' % md_code(r['standing'], 60))
+    parts.append('[%s#%d](%s)' % (r['repo'], r['pr_number'], r['receipt_url']))
+    return '**GitBills PR Receipt (`%s`):** %s' % (r['verdict'], ' | '.join(parts))
 
 
 STANDING_PROTOCOL = 'gitbills-standing/1'

@@ -23,6 +23,7 @@ non-ASCII as [U+XXXX].
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -250,6 +251,21 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
     def md_files(a):
         return ', '.join(md_code(_plain(p), 120) for p in a[:8]) + (', `+%d more`' % (len(a) - 8) if len(a) > 8 else '')
 
+    def max_ticks(s):
+        return max((len(m.group(0)) for m in re.finditer(r'`+', s)), default=0)
+
+    def code_span(s):
+        t = '`' * (max_ticks(s) + 1)
+        pad = ' ' if s.startswith('`') or s.endswith('`') else ''
+        return '%s%s%s%s%s' % (t, pad, s, pad, t)
+
+    def sec(ms):
+        t = ((0 if ms is None else ms) + 50) // 100
+        return '%d.%ds' % (t // 10, t % 10)
+
+    def tail(s):
+        return [x for x in s['excerpt'].split('\n') if x][-3:] if s and s.get('excerpt') else []
+
     def proof(verdict, pr=None, fb=None, pa=None):
         def st(s):
             return 'not run' if not s else 'timeout' if s['timed_out'] else 'exit %d' % s['exit_code']
@@ -260,13 +276,21 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
                      'Pass-after `%s` | Security %s' % (PROOF_PROTOCOL, verdict.upper(), head[:12], base_sha[:12], st(fb),
                                                         st(pa), security))
         if verdict == 'proven':
+            repro = '%s prove --base %s %s' % (
+                UVX_COMMAND, base_ref,
+                ('--test %s' % json.dumps(shown)) if shell_command is not None else ('-- %s' % shown))
+            fb_tail, pa_tail = tail(fb), tail(pa)
+            excerpt_lines = ([('# fail-before (%s, %s)' % (st(fb), sec(fb['duration_ms']))), *fb_tail] if fb_tail else []) + (
+                [('# pass-after (%s, %s)' % (st(pa), sec(pa['duration_ms']))), *pa_tail] if pa_tail else [])
+            fence = '`' * max(3, max_ticks('\n'.join(excerpt_lines)) + 1)
             details = [
                 '<details><summary>Execution details &amp; reproduction (%s)</summary>' % PROOF_PROTOCOL,
                 '',
                 '- Test files (`%d`): %s' % (len(tests), md_files(tests)),
                 '- Implementation files (`%d`): %s' % (len(impl), md_files(impl)),
-                '- Reproduce: `%s prove --base %s`' % (UVX_COMMAND, base_ref),
-                *(['- Queue &amp; receipt: https://gitbills.com/%s' % slug] if slug else []),
+                '- Reproduce: %s' % code_span(repro),
+                *(['- Queue & receipt: https://gitbills.com/%s' % slug] if slug else []),
+                *(['', fence + 'text', *excerpt_lines, fence] if excerpt_lines else []),
                 '',
                 '</details>',
             ]

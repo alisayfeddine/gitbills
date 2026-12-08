@@ -105,6 +105,10 @@ class ProveTest(unittest.TestCase):
         self.assertTrue(os.path.basename(ran).startswith('gitbills-prove-') and not ran.startswith(d), ran)
         self.assertFalse(os.path.exists(ran))
         self.assertEqual(r['preflight'], {'verdict': 'ready', 'risk_grade': 'A', 'signal_count': 0, 'slop_score': 0})
+        def sec_of(ms):
+            t = (ms + 50) // 100
+            return '%d.%ds' % (t // 10, t % 10)
+
         self.assertEqual(r['markdown_receipt'], '\n'.join([
             '**GitBills Execution Proof (`gitbills-proof/1`):** `PROVEN` at commit `%s` on base `%s` | '
             'Fail-before `exit 1` -> Pass-after `exit 0` | Security `A` (0 signals)' % (head[:12], r['base_sha'][:12]),
@@ -112,13 +116,21 @@ class ProveTest(unittest.TestCase):
             '',
             '- Test files (`1`): `tests/check_calc.py`',
             '- Implementation files (`1`): `src/calc.py`',
-            '- Reproduce: `%s prove --base main`' % UVX_COMMAND,
+            '- Reproduce: `%s prove --base main -- %s`' % (UVX_COMMAND, r['test_command']),
+            '',
+            '```text',
+            '# fail-before (exit 1, %s)' % sec_of(r['fail_before']['duration_ms']),
+            *r['fail_before']['excerpt'].split('\n')[-3:],
+            '# pass-after (exit 0, %s)' % sec_of(r['pass_after']['duration_ms']),
+            *r['pass_after']['excerpt'].split('\n')[-3:],
+            '```',
             '',
             '</details>',
         ]))
         with_repo = self.prove(d, repo='Octo/Repo')
         self.assertEqual(with_repo['repo'], 'octo/repo')
-        self.assertIn('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>', with_repo['markdown_receipt'])
+        self.assertIn('- Queue & receipt: https://gitbills.com/octo/repo\n\n```text\n', with_repo['markdown_receipt'])
+        self.assertNotIn('- Queue &amp; receipt:', with_repo['markdown_receipt'])
         hd, _ = self.scratch({'src/`[x](evil.invalid)`.py': FIXED,
                               'tests/test_`evil`.py': ('import importlib.util, sys\n'
                                                        'spec = importlib.util.spec_from_file_location("c", "src/`[x](evil.invalid)`.py")\n'
@@ -128,6 +140,9 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(hostile['verdict'], 'proven')
         self.assertIn("- Test files (`1`): `tests/test_'evil'.py`", hostile['markdown_receipt'])
         self.assertIn("- Implementation files (`1`): `src/'[x](evil.invalid)'.py`", hostile['markdown_receipt'])
+        self.assertIn('- Reproduce: ``%s prove --base main -- %s``\n' % (UVX_COMMAND, hostile['test_command']),
+                      hostile['markdown_receipt'])
+        self.assertIn('# fail-before (exit 1,', hostile['markdown_receipt'])
         self.assertEqual(self.worktrees(git), 1)
         self.assertEqual((git('rev-parse', 'HEAD'), git('status', '--porcelain')), (head, status))
 
@@ -236,11 +251,14 @@ class ProveTest(unittest.TestCase):
         code, out, err = run(['prove', '--base', 'main', '--json', '--test-file', 'checks/verify.py', '--test-file=tests/check_calc.py', '--', *COMMAND])
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)['test_files'], ['checks/verify.py', 'tests/check_calc.py'])
-        code, out, err = run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', '"%s" -B tests/check_calc.py' % PY])
+        shell_cmd = '"%s" -B tests/check_calc.py' % PY
+        code, out, err = run(['prove', '--base=main', '--repo', 'octo/repo', '--markdown', '--test', shell_cmd])
         self.assertEqual(code, 0, err)
         self.assertTrue(out.startswith('**GitBills Execution Proof (`gitbills-proof/1`):** `PROVEN`'))
         self.assertIn('<details><summary>Execution details &amp; reproduction (gitbills-proof/1)</summary>', out)
-        self.assertTrue(out.endswith('- Queue &amp; receipt: https://gitbills.com/octo/repo\n\n</details>'), out)
+        self.assertIn('- Reproduce: `%s prove --base main --test %s`' % (UVX_COMMAND, json.dumps(shell_cmd)), out)
+        self.assertIn('- Queue & receipt: https://gitbills.com/octo/repo\n\n```text\n', out)
+        self.assertTrue(out.endswith('add(2, 3) is 5\n```\n\n</details>'), out)
         code, out, err = run(['prove', '--base', 'main', '--timeout', '30', '--', *COMMAND])
         self.assertEqual(code, 0, err)
         self.assertNotIn('<details>', out)
