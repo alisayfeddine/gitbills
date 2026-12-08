@@ -15,6 +15,7 @@ from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_exec
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
 from .mcp import serve_mcp
 from .prove import format_proof_terminal, prove_checkout
+from .hook import format_hook_terminal, hook_status, install_hook, uninstall_hook
 from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
 from .remote import (fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, format_receipt_markdown,
                      format_receipt_terminal, format_server_policy, format_standing_markdown, format_standing_terminal,
@@ -35,6 +36,7 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
 
 preflight and prove run offline and send nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
@@ -70,6 +72,9 @@ Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7
     'prove': """Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
 In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
 the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
+    'hook': """Usage: gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--cwd DIR] [--json]
+Install, remove or inspect the local GitBills git hook (# gitbills-managed-hook/1, default pre-push).
+Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: invalid flags, not a git repo, or symlinked hooks.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -419,6 +424,38 @@ def _cmd_prove(args, ctx):
     return r['exit_code']
 
 
+def _cmd_hook(args, ctx):
+    opts, pos = _parse_args(args, ['--hook', '--cwd'], ['--force', '--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['hook'])
+        return 0
+    if len(pos) > 1:
+        _usage('unexpected argument %s' % display_text(pos[1], 60))
+    action = pos[0] if pos else 'status'
+    if action not in ('install', 'uninstall', 'status'):
+        _usage('unknown hook action %s (expected install, uninstall or status)' % display_text(action, 60))
+    if opts.get('--force') and action != 'install':
+        _usage('--force goes with install')
+    work = os.path.abspath(os.path.join(ctx['cwd'], opts.get('--cwd', '.')))
+    if not os.path.isdir(work):
+        _usage('--cwd is not a folder')
+    hook = opts.get('--hook', 'pre-push')
+    if action == 'install':
+        r = install_hook(work, hook, bool(opts.get('--force')), ctx['env'])
+    elif action == 'uninstall':
+        r = uninstall_hook(work, hook, ctx['env'])
+    else:
+        r = hook_status(work, hook, ctx['env'])
+    code = 1 if action != 'status' and r['status'] == 'unmanaged_hook' else 0
+    if opts.get('--json'):
+        ctx['out'](ascii_json(r))
+    elif code == 1:
+        ctx['err'](format_hook_terminal(r, action))
+    else:
+        ctx['out'](format_hook_terminal(r, action))
+    return code
+
+
 def _cmd_mcp(args, ctx):
     opts, pos = _parse_args(args)
     if opts.get('--help'):
@@ -430,7 +467,7 @@ def _cmd_mcp(args, ctx):
 
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
-             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'mcp': _cmd_mcp}
+             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'hook': _cmd_hook, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

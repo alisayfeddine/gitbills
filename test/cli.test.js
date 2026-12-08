@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK} from '../src/index.js';
+import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK, HOOK_MARKER, renderHookScript} from '../src/index.js';
 
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gitbills-'));
@@ -30,14 +30,14 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.3.2');
+  assert.equal((await run(['--version'])).out, '0.3.3');
   const help = await run([]);
   assert.equal(help.code, 0);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove']) assert.match(help.out, new RegExp(`gitbills ${c}`));
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook']) assert.match(help.out, new RegExp(`gitbills ${c}`));
   const bad = await run(['frobnicate']);
   assert.equal(bad.code, 2);
   assert.match(bad.err, /unknown command/);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove']) assert.equal((await run([c, '--help'])).code, 0, c);
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook']) assert.equal((await run([c, '--help'])).code, 0, c);
 });
 
 test('preflight --diff: ready exits 0, blocked exits 1, with terminal, JSON and Markdown views', async () => {
@@ -562,4 +562,75 @@ test('GITBILLS_ORIGIN redirects the online commands only to a clean origin', asy
   await run(['receipt', 'octo/repo#1'], {fetch, env: {GITBILLS_ORIGIN: 'http://127.0.0.1:9999'}});
   await run(['receipt', 'octo/repo#1'], {fetch, env: {GITBILLS_ORIGIN: 'http://evil.example'}});
   assert.deepEqual(seen, ['http://127.0.0.1:9999/octo/repo/pull/1?format=json', 'https://gitbills.com/octo/repo/pull/1?format=json']);
+});
+
+test('gitbills hook: install, status, uninstall, unmanaged guard, --force, and symlink refusal', {skip: !hasGit && 'git is not installed'}, async () => {
+  const {dir} = gitRepo();
+  const hookFile = path.join(dir, '.git', 'hooks', 'pre-push');
+  fs.rmSync(hookFile, {force: true});
+  const s0 = await run(['hook', 'status', '--json'], {cwd: dir});
+  assert.equal(s0.code, 0, s0.err);
+  assert.deepEqual(JSON.parse(s0.out), {protocol: 'gitbills-hook/1', hook: 'pre-push', path: hookFile, status: 'not_installed'});
+  assert.equal((await run(['hook', '--json'], {cwd: dir})).out, s0.out);
+  const u0 = await run(['hook', 'uninstall', '--json'], {cwd: dir});
+  assert.equal(u0.code, 0);
+  assert.equal(JSON.parse(u0.out).status, 'not_installed');
+
+  const ins = await run(['hook', 'install', '--json'], {cwd: dir});
+  assert.equal(ins.code, 0, ins.err);
+  assert.deepEqual(JSON.parse(ins.out), {protocol: 'gitbills-hook/1', hook: 'pre-push', path: hookFile, status: 'installed'});
+  const body = fs.readFileSync(hookFile, 'utf8');
+  assert.equal(body, renderHookScript('pre-push'));
+  assert.ok(body.includes(HOOK_MARKER));
+  assert.ok(body.includes('uvx gitbills preflight'));
+  assert.ok(body.includes('npx --yes gitbills preflight'));
+  assert.ok(body.includes('git push --no-verify'));
+  if (process.platform !== 'win32') assert.equal(fs.statSync(hookFile).mode & 0o777, 0o755);
+
+  const s1 = await run(['hook', 'status', '--json'], {cwd: dir});
+  assert.equal(JSON.parse(s1.out).status, 'installed');
+  const rem = await run(['hook', 'uninstall', '--json'], {cwd: dir});
+  assert.equal(rem.code, 0);
+  assert.equal(JSON.parse(rem.out).status, 'removed');
+  assert.ok(!fs.existsSync(hookFile));
+
+  // Unmanaged hook: install without --force and uninstall both exit 1 without touching the file.
+  fs.writeFileSync(hookFile, '#!/bin/sh\necho custom\n');
+  assert.equal(JSON.parse((await run(['hook', 'status', '--json'], {cwd: dir})).out).status, 'unmanaged_hook');
+  const blockedInstall = await run(['hook', 'install', '--json'], {cwd: dir});
+  assert.equal(blockedInstall.code, 1);
+  assert.equal(JSON.parse(blockedInstall.out).status, 'unmanaged_hook');
+  const blockedUninstall = await run(['hook', 'uninstall'], {cwd: dir});
+  assert.equal(blockedUninstall.code, 1);
+  assert.match(blockedUninstall.err, /unmanaged pre-push hook/);
+  assert.equal(fs.readFileSync(hookFile, 'utf8'), '#!/bin/sh\necho custom\n');
+
+  const forced = await run(['hook', 'install', '--force', '--json'], {cwd: dir});
+  assert.equal(forced.code, 0);
+  assert.equal(JSON.parse(forced.out).status, 'installed');
+  assert.ok(fs.readFileSync(hookFile, 'utf8').includes(HOOK_MARKER));
+
+  // pre-commit hook option
+  const pc = await run(['hook', 'install', '--hook', 'pre-commit', '--json'], {cwd: dir});
+  assert.equal(pc.code, 0);
+  assert.equal(JSON.parse(pc.out).hook, 'pre-commit');
+  assert.ok(fs.existsSync(path.join(dir, '.git', 'hooks', 'pre-commit')));
+
+  // Invalid flags and non-repo exit 2
+  for (const bad of [['bogus'], ['status', '--force'], ['uninstall', '--force'], ['install', '--hook', 'post-merge'], ['status', 'extra']]) {
+    assert.equal((await run(['hook', ...bad], {cwd: dir})).code, 2, bad.join(' '));
+  }
+  assert.equal((await run(['hook', 'status'], {cwd: tmp()})).code, 2);
+
+  // Symlinked or junction .git/hooks refused via lstat (exit 2)
+  if (process.platform === 'win32' || canSymlink) {
+    const {dir: dir2} = gitRepo();
+    const hooksDir = path.join(dir2, '.git', 'hooks');
+    const outside = tmp();
+    fs.rmSync(hooksDir, {recursive: true, force: true});
+    fs.symlinkSync(outside, hooksDir, process.platform === 'win32' ? 'junction' : 'dir');
+    const sym = await run(['hook', 'install'], {cwd: dir2});
+    assert.equal(sym.code, 2);
+    assert.match(sym.err, /symbolic link or junction/);
+  }
 });

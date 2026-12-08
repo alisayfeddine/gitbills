@@ -11,6 +11,7 @@ import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillH
   fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal, formatStandingMarkdown} from './remote.js';
 import {serveMcp} from './mcp.js';
 import {proveCheckout, formatProofTerminal} from './prove.js';
+import {hookStatus, installHook, uninstallHook, formatHookTerminal} from './hook.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, GitBillsError} from './text.js';
@@ -27,6 +28,7 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
 
 preflight and prove run offline and send nothing. policy OWNER/REPO, triage, receipt and standing read gitbills.com
@@ -62,6 +64,9 @@ Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7
   prove: `Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
 In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
 the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.`,
+  hook: `Usage: gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--cwd DIR] [--json]
+Install, remove or inspect the local GitBills git hook (# gitbills-managed-hook/1, default pre-push).
+Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: invalid flags, not a git repo, or symlinked hooks.`,
   mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
@@ -335,6 +340,28 @@ async function cmdProve(args, ctx) {
   return r.exit_code;
 }
 
+async function cmdHook(args, ctx) {
+  const {opts, pos} = parseArgs(args, {values: ['--hook', '--cwd'], bools: ['--force', '--json']});
+  if (opts['--help']) { ctx.out(HELP.hook); return 0; }
+  if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+  const action = pos[0] ?? 'status';
+  if (!['install', 'uninstall', 'status'].includes(action)) {
+    usage(`unknown hook action ${displayText(action, 60)} (expected install, uninstall or status)`);
+  }
+  if (opts['--force'] && action !== 'install') usage('--force goes with install');
+  const workDir = path.resolve(ctx.cwd, opts['--cwd'] ?? '.');
+  if (!isDir(workDir)) usage('--cwd is not a folder');
+  const hook = opts['--hook'] ?? 'pre-push';
+  const r = action === 'install' ? installHook({cwd: workDir, hook, force: Boolean(opts['--force']), env: ctx.env})
+    : action === 'uninstall' ? uninstallHook({cwd: workDir, hook, env: ctx.env})
+      : hookStatus({cwd: workDir, hook, env: ctx.env});
+  const code = action !== 'status' && r.status === 'unmanaged_hook' ? 1 : 0;
+  if (opts['--json']) ctx.out(asciiJson(r));
+  else if (code === 1) ctx.err(formatHookTerminal(r, action));
+  else ctx.out(formatHookTerminal(r, action));
+  return code;
+}
+
 async function cmdMcp(args, ctx) {
   const {opts, pos} = parseArgs(args, {});
   if (opts['--help']) { ctx.out(HELP.mcp); return 0; }
@@ -343,7 +370,7 @@ async function cmdMcp(args, ctx) {
 }
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
-  prove: cmdProve, mcp: cmdMcp};
+  prove: cmdProve, hook: cmdHook, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {

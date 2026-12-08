@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
-from gitbills import POLICY_BLOCK
+from gitbills import HOOK_MARKER, POLICY_BLOCK, render_hook_script
 from gitbills.cli import main
 from gitbills.local import find_executable
 
@@ -84,10 +84,10 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.3.2')
+        self.assertEqual(run(['--version'])[1], '0.3.3')
         code, out, _ = run([])
         self.assertEqual(code, 0)
-        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove'):
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook'):
             self.assertIn('gitbills ' + c, out)
             self.assertEqual(run([c, '--help'])[0], 0)
         self.assertEqual(run(['frobnicate'])[0], 2)
@@ -418,6 +418,65 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('GitHub search answered without a total_count', err)
         self.assertEqual(run(['receipt', 'octo/repo#1'], opener=page)[0], 1)
+
+    @unittest.skipUnless(shutil.which('git'), 'git is not installed')
+    def test_hook_install_status_uninstall_and_symlink_refusal(self):
+        self._repo()
+        hook_file = self.path('.git', 'hooks', 'pre-push')
+        if os.path.exists(hook_file):
+            os.unlink(hook_file)
+        code, out, err = run(['hook', 'status', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {'protocol': 'gitbills-hook/1', 'hook': 'pre-push', 'path': hook_file, 'status': 'not_installed'})
+        self.assertEqual(run(['hook', '--json'], cwd=self.dir)[1], out)
+        self.assertEqual(json.loads(run(['hook', 'uninstall', '--json'], cwd=self.dir)[1])['status'], 'not_installed')
+
+        code, out, err = run(['hook', 'install', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {'protocol': 'gitbills-hook/1', 'hook': 'pre-push', 'path': hook_file, 'status': 'installed'})
+        with open(hook_file, encoding='utf-8', newline='') as f:
+            body = f.read()
+        self.assertEqual(body, render_hook_script('pre-push'))
+        self.assertIn(HOOK_MARKER, body)
+        self.assertIn('uvx gitbills preflight', body)
+        self.assertIn('npx --yes gitbills preflight', body)
+        self.assertIn('git push --no-verify', body)
+
+        self.assertEqual(json.loads(run(['hook', 'status', '--json'], cwd=self.dir)[1])['status'], 'installed')
+        code, out, _ = run(['hook', 'uninstall', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['status'], 'removed')
+        self.assertFalse(os.path.exists(hook_file))
+
+        write(hook_file, '#!/bin/sh\necho custom\n')
+        self.assertEqual(json.loads(run(['hook', 'status', '--json'], cwd=self.dir)[1])['status'], 'unmanaged_hook')
+        code, out, _ = run(['hook', 'install', '--json'], cwd=self.dir)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)['status'], 'unmanaged_hook')
+        code, _, err = run(['hook', 'uninstall'], cwd=self.dir)
+        self.assertEqual(code, 1)
+        self.assertIn('unmanaged pre-push hook', err)
+
+        code, out, _ = run(['hook', 'install', '--force', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['status'], 'installed')
+
+        code, out, _ = run(['hook', 'install', '--hook', 'pre-commit', '--json'], cwd=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['hook'], 'pre-commit')
+
+        for bad in (['bogus'], ['status', '--force'], ['uninstall', '--force'], ['install', '--hook', 'post-merge'], ['status', 'extra']):
+            self.assertEqual(run(['hook'] + bad, cwd=self.dir)[0], 2, bad)
+        other = tempfile.mkdtemp(prefix='gitbills-norepo-')
+        self.addCleanup(shutil.rmtree, other, True)
+        self.assertEqual(run(['hook', 'status'], cwd=other)[0], 2)
+
+        hooks_dir = self.path('.git', 'hooks')
+        shutil.rmtree(hooks_dir)
+        self._link_dir(other, hooks_dir)
+        code, _, err = run(['hook', 'install'], cwd=self.dir)
+        self.assertEqual(code, 2)
+        self.assertIn('symbolic link or junction', err)
 
 
 if __name__ == '__main__':

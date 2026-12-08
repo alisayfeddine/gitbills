@@ -7,7 +7,7 @@ import {execFileSync} from 'node:child_process';
 import {ROOT} from './helpers.js';
 import {evaluatePreflight, VERSION, RULES, NPX_COMMAND, UVX_COMMAND, MCP_TOOLS, asciiJson} from '../src/index.js';
 
-const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build', 'out']);
 function allFiles(dir = ROOT, out = []) {
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
     if (entry.isDirectory()) { if (!SKIP_DIRS.has(entry.name) && !entry.name.endsWith('.egg-info')) allFiles(path.join(dir, entry.name), out); }
@@ -104,7 +104,7 @@ test('the release builds without an OIDC token and publishes only the tested fil
   assert.match(verify, /--require-hashes/);
   assert.match(verify, /build --no-isolation/);
   assert.match(verify, /npm pack --ignore-scripts/);
-  assert.match(verify, /test "\$size" -lt 68000/);
+  assert.match(verify, /test "\$size" -lt 76000/);
   for (const [name, body, gate] of [['pypi', pypi, 'GITBILLS_PUBLISH_PYPI'], ['npm', npm, 'GITBILLS_PUBLISH_NPM']]) {
     assert.match(body, new RegExp(`if: vars\\.${gate} == 'true'`), name);
     assert.match(body, /id-token: write/, name);
@@ -204,7 +204,7 @@ test('workflows pin every action to a full commit SHA', () => {
   }
 });
 
-test('the npm package stays small: gzip of the packed files is under 68 KB', () => {
+test('the npm package stays small: gzip of the packed files is under 76 KB', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const packed = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const entry of pkg.files) {
@@ -235,7 +235,7 @@ test('the npm package stays small: gzip of the packed files is under 68 KB', () 
   }
   parts.push(Buffer.alloc(1024));
   const gz = zlib.gzipSync(Buffer.concat(parts), {level: 9}).length;
-  assert.ok(gz < 68_000, `about ${gz} bytes gzipped`);
+  assert.ok(gz < 76_000, `about ${gz} bytes gzipped`);
 });
 
 test('dogfood: every file in this repository passes its own 14 rules (nothing critical or high)', () => {

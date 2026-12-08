@@ -10,7 +10,7 @@ from gitbills import NPX_COMMAND, VERSION, normalize_receipt, normalize_standing
 from gitbills.remote import breaker_health, normalize_server_policy, request_json
 from gitbills.text import GitBillsError
 
-SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build'}
+SKIP_DIRS = {'.git', 'node_modules', '__pycache__', '.pytest_cache', 'dist', 'build', 'out'}
 
 
 def all_files():

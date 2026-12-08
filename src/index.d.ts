@@ -21,6 +21,11 @@ export const NPX_COMMAND: string;
 export const UVX_COMMAND: string;
 export const RULE_IDS: readonly string[];
 export const POLICY_BLOCK: string;
+export const HOOK_PROTOCOL: 'gitbills-hook/1';
+export const HOOK_MARKER: '# gitbills-managed-hook/1';
+export const HOOK_TYPES: readonly ['pre-push', 'pre-commit'];
+export interface HookReport {protocol: 'gitbills-hook/1'; hook: 'pre-push' | 'pre-commit'; path: string;
+  status: 'installed' | 'not_installed' | 'unmanaged_hook' | 'removed'}
 
 export function evaluatePreflight(options: PreflightOptions): PreflightReport;
 export function preflightCheckout(options?: {cwd?: string; base?: string | string[] | null; title?: string; body?: string;
@@ -40,5 +45,11 @@ export function fetchRemotePolicy(repo: string, options?: {origin?: string; gith
   Promise<{repo: string; source: string; text: string | null; server: Record<string, unknown> | null}>;
 export function proveCheckout(options: {cwd?: string; command?: string[]; shellCommand?: string; base?: string; testFiles?: string[];
   timeout?: number; repo?: string; env?: Record<string, string | undefined>}): Promise<Record<string, unknown>>;
+export function renderHookScript(hook?: 'pre-push' | 'pre-commit'): string;
+export function hookStatus(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; env?: Record<string, string | undefined>}): HookReport;
+export function installHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; force?: boolean;
+  env?: Record<string, string | undefined>}): HookReport;
+export function uninstallHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; env?: Record<string, string | undefined>}): HookReport;
+export function formatHookTerminal(report: HookReport, action?: 'status' | 'install' | 'uninstall'): string;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

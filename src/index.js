@@ -11,4 +11,5 @@ export * from './local.js';
 export * from './text.js';
 export * from './mcp.js';
 export * from './prove.js';
+export * from './hook.js';
 export {main} from './cli.js';
