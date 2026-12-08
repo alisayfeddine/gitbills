@@ -8,7 +8,8 @@ import {execFileSync} from 'node:child_process';
 import {ROOT} from './helpers.js';
 import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK, HOOK_MARKER, renderHookScript,
   blake2b256, bytesToHex, derivePublicKey, schnorrSign, schnorrVerify, signEndorsementHop, endorseHopDigest,
-  verifyEndorsementChain, handleMcpMessage, sha256Hex} from '../src/index.js';
+  verifyEndorsementChain, githubBindStatement, signGithubBinding, verifyGithubBinding, GITHUB_BIND_PROTOCOL,
+  handleMcpMessage, sha256Hex} from '../src/index.js';
 import {NPX_COMMAND, UVX_COMMAND} from '../src/version.js';
 
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -35,7 +36,7 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.4.0');
+  assert.equal((await run(['--version'])).out, '0.4.1');
   const help = await run([]);
   assert.equal(help.code, 0);
   for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit']) {
@@ -984,5 +985,228 @@ test('gitbills credit and MCP gitbills_verify_bill + gitbills_credit', async () 
   } finally {
     server.closeAllConnections?.();
     server.close();
+  }
+});
+
+test('gitbills id bind-github and verify-github: offline, --gist, --create-gist, --post, tamper rejection, and Python parity', async () => {
+  const dir = tmp();
+  const home = path.join(dir, 'gbhome');
+  const gistId = '0123456789abcdef0123456789abcdef';
+  const gistUrl = `https://gist.github.com/octo-cat/${gistId}`;
+
+  // Missing identity exits 1; missing --login or --post without gist exits 2
+  assert.equal((await run(['id', 'bind-github', '--login', 'Octo-Cat'], {cwd: dir, env: {GITBILLS_HOME: home}})).code, 1);
+  assert.equal((await run(['id', 'init', '--handle', 'alice-agent'], {cwd: dir, env: {GITBILLS_HOME: home}})).code, 0);
+  const beforeDisk = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+
+  assert.equal((await run(['id', 'bind-github'], {cwd: dir, env: {GITBILLS_HOME: home}})).code, 2);
+  const postNoGist = await run(['id', 'bind-github', '--login', 'Octo-Cat', '--post'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(postNoGist.code, 2);
+  assert.match(postNoGist.err, /--post requires --gist.*or --create-gist/);
+  assert.equal((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', gistId, '--create-gist'],
+    {cwd: dir, env: {GITBILLS_HOME: home}})).code, 2);
+  for (const badLogin of ['-bad', 'bad-', 'bad--login', 'bad_login', 'a'.repeat(40)]) {
+    assert.equal((await run(['id', 'bind-github', '--login', badLogin], {cwd: dir, env: {GITBILLS_HOME: home}})).code, 2, badLogin);
+  }
+  for (const badGist of ['short1234', 'g'.repeat(32), 'https://evil.example/octo/0123456789abcdef0123456789abcdef']) {
+    assert.equal((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', badGist],
+      {cwd: dir, env: {GITBILLS_HOME: home}})).code, 2, badGist);
+  }
+
+  // 1. 100% offline bind-github (JSON + terminal instructions)
+  const offJson = await run(['id', 'bind-github', '--login', '@Octo-Cat', '--json'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(offJson.code, 0, offJson.err);
+  assert.ok(!offJson.out.includes(beforeDisk.secret_key));
+  const proof = JSON.parse(offJson.out);
+  assert.equal(proof.protocol, GITHUB_BIND_PROTOCOL);
+  assert.equal(proof.github_login, 'octo-cat');
+  assert.equal(proof.handle, 'alice-agent');
+  assert.equal(proof.pubkey, beforeDisk.pubkey);
+  assert.equal(proof.posted, false);
+  assert.equal(proof.gist_id, undefined);
+  const expectedStmt = `gitbills-github-bind/1\nocto-cat\nalice-agent\n${beforeDisk.pubkey}\n${proof.bound_at}`;
+  assert.equal(githubBindStatement(proof), expectedStmt);
+  assert.equal(githubBindStatement('Octo-Cat', 'alice-agent', beforeDisk.pubkey, proof.bound_at), expectedStmt);
+  assert.equal(schnorrVerify(proof.signature, expectedStmt, proof.pubkey), true);
+
+  const offTerm = await run(['id', 'bind-github', '--login', 'Octo-Cat'], {cwd: dir, env: {GITBILLS_HOME: home}});
+  assert.equal(offTerm.code, 0);
+  assert.match(offTerm.out, /gitbills-id-proof\.json/);
+  assert.match(offTerm.out, /--gist .* --post/);
+  assert.ok(!offTerm.out.includes(beforeDisk.secret_key));
+
+  // 2. Offline --gist parsing (owner URL, bare URL, bare hex ID)
+  const withOwnerUrl = JSON.parse((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', gistUrl, '--json'],
+    {cwd: dir, env: {GITBILLS_HOME: home}})).out);
+  assert.equal(withOwnerUrl.gist_id, gistId);
+  assert.equal(withOwnerUrl.gist_url, gistUrl);
+  assert.equal(withOwnerUrl.posted, false);
+  const withBareUrl = JSON.parse((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', `https://gist.github.com/${gistId}`, '--json'],
+    {cwd: dir, env: {GITBILLS_HOME: home}})).out);
+  assert.equal(withBareUrl.gist_id, gistId);
+  const withBareId = JSON.parse((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', gistId.toUpperCase(), '--json'],
+    {cwd: dir, env: {GITBILLS_HOME: home}})).out);
+  assert.equal(withBareId.gist_id, gistId);
+
+  // 3. verify-github (file, stdin, mixed-case login in wire proof, and tamper rejections)
+  const proofFile = path.join(dir, 'proof.json');
+  fs.writeFileSync(proofFile, offJson.out);
+  const verFile = await run(['id', 'verify-github', proofFile, '--json'], {cwd: dir});
+  assert.equal(verFile.code, 0, verFile.err);
+  assert.deepEqual(JSON.parse(verFile.out), {
+    protocol: 'gitbills-github-bind/1',
+    ok: true,
+    github_login: 'octo-cat',
+    handle: 'alice-agent',
+    pubkey: beforeDisk.pubkey,
+    bound_at: proof.bound_at,
+  });
+  const verMixed = await run(['id', 'verify-github', '-', '--json'], {
+    cwd: dir,
+    stdin: JSON.stringify({...proof, github_login: 'Octo-Cat'}),
+  });
+  assert.equal(verMixed.code, 0);
+  assert.equal(JSON.parse(verMixed.out).github_login, 'octo-cat');
+
+  const verTerm = await run(['id', 'verify-github', '-'], {cwd: dir, stdin: offJson.out});
+  assert.equal(verTerm.code, 0);
+  assert.match(verTerm.out, /GitBills GitHub binding verification: valid/);
+
+  for (const [mut, expectedReason] of [
+    [{...proof, github_login: 'mallory'}, 'invalid_signature'],
+    [{...proof, handle: 'bob-agent'}, 'invalid_signature'],
+    [{...proof, bound_at: '2026-12-08T00:00:00.000Z'}, 'invalid_signature'],
+    [{...proof, protocol: 'wrong/1'}, 'invalid_protocol'],
+    [{...proof, github_login: 'bad--login'}, 'invalid_github_login'],
+    [{...proof, gist_id: 'not_hex'}, 'invalid_gist_id'],
+  ]) {
+    const badRes = await run(['id', 'verify-github', '-', '--json'], {cwd: dir, stdin: JSON.stringify(mut)});
+    assert.equal(badRes.code, 1);
+    const parsedBad = JSON.parse(badRes.out);
+    assert.equal(parsedBad.protocol, 'gitbills-github-bind/1');
+    assert.equal(parsedBad.ok, false);
+    assert.equal(parsedBad.reason, expectedReason);
+  }
+
+  // 4. --create-gist with mock gh (no shell, proof on stdin) + --post against local HTTP server
+  const bin = tmp();
+  const ghName = process.platform === 'win32' ? 'gh.exe' : 'gh';
+  fs.writeFileSync(path.join(bin, ghName), '#!/bin/sh\nexit 1\n', {mode: 0o755});
+  const ghCalls = [];
+  const ghRunner = (file, args, opts) => {
+    ghCalls.push({file, args, input: opts.input ?? null});
+    return {ok: true, stdout: `${gistUrl}\n`};
+  };
+
+  const createdOnly = await run(['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist', '--json'],
+    {cwd: dir, env: {PATH: bin, GITBILLS_HOME: home}, runImpl: ghRunner});
+  assert.equal(createdOnly.code, 0, createdOnly.err);
+  assert.equal(ghCalls.length, 1);
+  assert.deepEqual(ghCalls[0].args, [
+    'gist', 'create', '--public',
+    '--filename', 'gitbills-id-proof.json',
+    '--desc', 'GitBills secp256k1 identity binding proof (gitbills-github-bind/1)',
+    '-',
+  ]);
+  const stdinProof = JSON.parse(ghCalls[0].input);
+  assert.equal(verifyGithubBinding(stdinProof).ok, true);
+  const createdJson = JSON.parse(createdOnly.out);
+  assert.equal(createdJson.gist_id, gistId);
+  assert.equal(createdJson.gist_url, gistUrl);
+  assert.equal(createdJson.posted, false);
+
+  // Missing gh on --create-gist exits 1
+  assert.equal((await run(['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist'],
+    {cwd: dir, env: {PATH: tmp(), GITBILLS_HOME: home}})).code, 1);
+
+  // --post against mock HTTP server verifying exact wire contract & 0600 identity.json persistence
+  const postedPayloads = [];
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      postedPayloads.push({method: req.method, url: req.url, body});
+      assert.equal(req.method, 'POST');
+      assert.equal(req.url, '/pilot/v1/gitbills/bind-github');
+      assert.deepEqual(Object.keys(body).sort(), ['bound_at', 'gist_id', 'github_login', 'handle', 'protocol', 'pubkey', 'signature']);
+      assert.equal(verifyGithubBinding(body).ok, true);
+      assert.equal(body.gist_id, gistId);
+      res.writeHead(200, {'content-type': 'application/json'});
+      res.end(JSON.stringify({
+        ok: true,
+        protocol: 'gitbills-github-bind/1',
+        github_login: body.github_login,
+        handle: body.handle,
+        tier: 'proven_contributor',
+        credit_limit_micro_credits: 500000,
+      }));
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const postRes = await run(
+      ['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist', '--post', '--json'],
+      {cwd: dir, env: {PATH: bin, GITBILLS_HOME: home, GITBILLS_ORIGIN: origin}, fetch: globalThis.fetch, runImpl: ghRunner},
+    );
+    assert.equal(postRes.code, 0, postRes.err);
+    assert.ok(!postRes.out.includes(beforeDisk.secret_key));
+    const pj = JSON.parse(postRes.out);
+    assert.equal(pj.posted, true);
+    assert.equal(pj.gist_id, gistId);
+    assert.equal(pj.gist_url, gistUrl);
+    assert.equal(pj.server_receipt.tier, 'proven_contributor');
+    assert.equal(postedPayloads.length, 1);
+    // Exact proof sent to gh gist create matches the proof sent to POST /pilot/v1/gitbills/bind-github
+    const lastGhProof = JSON.parse(ghCalls.at(-1).input);
+    assert.equal(postedPayloads[0].body.signature, lastGhProof.signature);
+    assert.equal(postedPayloads[0].body.bound_at, lastGhProof.bound_at);
+
+    // identity.json updated with github_login and github_gist_id while preserving secret_key
+    const afterDisk = JSON.parse(fs.readFileSync(path.join(home, 'identity.json'), 'utf8'));
+    assert.equal(afterDisk.secret_key, beforeDisk.secret_key);
+    assert.equal(afterDisk.pubkey, beforeDisk.pubkey);
+    assert.equal(afterDisk.github_login, 'octo-cat');
+    assert.equal(afterDisk.github_gist_id, gistId);
+
+    const showAfter = JSON.parse((await run(['id', 'show', '--json'], {cwd: dir, env: {GITBILLS_HOME: home}})).out);
+    assert.equal(showAfter.github_login, 'octo-cat');
+    assert.equal(showAfter.github_gist_id, gistId);
+    assert.equal(showAfter.secret_key, undefined);
+    const showAfterTerm = await run(['id'], {cwd: dir, env: {GITBILLS_HOME: home}});
+    assert.match(showAfterTerm.out, /GitHub:\s+@octo-cat \(gist 0123456789abcdef0123456789abcdef\)/);
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
+
+  // 5. Cross-language vector parity with Python
+  const skVec = '0000000000000000000000000000000000000000000000000000000000000077';
+  const boundVec = '2026-12-08T19:38:29.000Z';
+  const detProof = signGithubBinding({github_login: 'FitzSS', handle: 'bridge-agent', bound_at: boundVec}, skVec, {deterministic: true});
+  const rndProof = signGithubBinding({github_login: 'FitzSS', handle: 'bridge-agent', bound_at: boundVec}, skVec);
+  assert.equal(verifyGithubBinding(detProof).ok, true);
+  assert.equal(verifyGithubBinding(rndProof).ok, true);
+  const py = pythonCmd();
+  if (py) {
+    const code = [
+      'import json, sys',
+      'sys.path.insert(0, sys.argv[1])',
+      'from gitbills import githubBindStatement, signGithubBinding, verifyGithubBinding',
+      'sk, bound, js_det_json, js_rnd_json = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]',
+      'js_det, js_rnd = json.loads(js_det_json), json.loads(js_rnd_json)',
+      'py_det = signGithubBinding({"github_login": "FitzSS", "handle": "bridge-agent", "bound_at": bound}, sk, deterministic=True)',
+      'py_rnd = signGithubBinding({"github_login": "FitzSS", "handle": "bridge-agent", "bound_at": bound}, sk, deterministic=False)',
+      'stmt = githubBindStatement(py_det)',
+      'print(json.dumps({"stmt": stmt, "det": py_det, "rnd": py_rnd, "v_det": verifyGithubBinding(js_det), "v_rnd": verifyGithubBinding(js_rnd)}))',
+    ].join('\n');
+    const pyOut = JSON.parse(execFileSync(py, ['-B', '-c', code, path.join(ROOT, 'python'), skVec, boundVec,
+      JSON.stringify(detProof), JSON.stringify(rndProof)], {encoding: 'utf8'}));
+    assert.equal(pyOut.stmt, githubBindStatement(detProof));
+    assert.deepEqual(pyOut.det, detProof);
+    assert.equal(pyOut.v_det.ok, true);
+    assert.equal(pyOut.v_rnd.ok, true);
+    assert.equal(verifyGithubBinding(pyOut.rnd).ok, true);
   }
 });

@@ -9,8 +9,10 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import vectors  # noqa: F401  (puts python/ on sys.path)
-from gitbills import (HOOK_MARKER, POLICY_BLOCK, blake2b256, derive_public_key, endorse_hop_digest, handle_mcp_message,
-                      render_hook_script, schnorr_sign, schnorr_verify, sign_endorsement_hop, verify_endorsement_chain)
+from gitbills import (GITHUB_BIND_PROTOCOL, HOOK_MARKER, POLICY_BLOCK, blake2b256, derive_public_key,
+                      endorse_hop_digest, github_bind_statement, githubBindStatement, handle_mcp_message,
+                      render_hook_script, schnorr_sign, schnorr_verify, sign_endorsement_hop, sign_github_binding,
+                      signGithubBinding, verify_endorsement_chain, verify_github_binding, verifyGithubBinding)
 from gitbills.cli import main
 from gitbills.local import find_executable
 from gitbills.text import sha256_hex
@@ -88,7 +90,7 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.4.0')
+        self.assertEqual(run(['--version'])[1], '0.4.1')
         code, out, _ = run([])
         self.assertEqual(code, 0)
         for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'credit'):
@@ -788,6 +790,209 @@ class CliTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_id_bind_github_and_verify_github_and_node_parity(self):
+        home = self.path('gbhome')
+        gist_id = '0123456789abcdef0123456789abcdef'
+        gist_url = 'https://gist.github.com/octo-cat/%s' % gist_id
+
+        self.assertIs(githubBindStatement, github_bind_statement)
+        self.assertIs(signGithubBinding, sign_github_binding)
+        self.assertIs(verifyGithubBinding, verify_github_binding)
+
+        self.assertEqual(run(['id', 'bind-github', '--login', 'Octo-Cat'], cwd=self.dir, env={'GITBILLS_HOME': home})[0], 1)
+        self.assertEqual(run(['id', 'init', '--handle', 'alice-agent'], cwd=self.dir, env={'GITBILLS_HOME': home})[0], 0)
+        with open(os.path.join(home, 'identity.json'), encoding='utf-8') as f:
+            before_disk = json.load(f)
+
+        self.assertEqual(run(['id', 'bind-github'], cwd=self.dir, env={'GITBILLS_HOME': home})[0], 2)
+        c_post_no_gist, _, e_post_no_gist = run(['id', 'bind-github', '--login', 'Octo-Cat', '--post'],
+                                                cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(c_post_no_gist, 2)
+        self.assertIn('--post requires --gist', e_post_no_gist)
+        self.assertEqual(run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', gist_id, '--create-gist'],
+                             cwd=self.dir, env={'GITBILLS_HOME': home})[0], 2)
+        for bad_login in ('-bad', 'bad-', 'bad--login', 'bad_login', 'a' * 40):
+            self.assertEqual(run(['id', 'bind-github', '--login', bad_login], cwd=self.dir, env={'GITBILLS_HOME': home})[0], 2, bad_login)
+        for bad_gist in ('short1234', 'g' * 32, 'https://evil.example/octo/' + gist_id):
+            self.assertEqual(run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', bad_gist],
+                                 cwd=self.dir, env={'GITBILLS_HOME': home})[0], 2, bad_gist)
+
+        # 1. Offline bind-github
+        rc, out, err = run(['id', 'bind-github', '--login', '@Octo-Cat', '--json'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn(before_disk['secret_key'], out)
+        proof = json.loads(out)
+        self.assertEqual(proof['protocol'], GITHUB_BIND_PROTOCOL)
+        self.assertEqual(proof['github_login'], 'octo-cat')
+        self.assertEqual(proof['handle'], 'alice-agent')
+        self.assertEqual(proof['pubkey'], before_disk['pubkey'])
+        self.assertFalse(proof['posted'])
+        self.assertNotIn('gist_id', proof)
+        expected_stmt = '\n'.join(['gitbills-github-bind/1', 'octo-cat', 'alice-agent', before_disk['pubkey'], proof['bound_at']])
+        self.assertEqual(github_bind_statement(proof), expected_stmt)
+        self.assertEqual(github_bind_statement('Octo-Cat', 'alice-agent', before_disk['pubkey'], proof['bound_at']), expected_stmt)
+        self.assertTrue(schnorr_verify(proof['signature'], expected_stmt, proof['pubkey']))
+
+        rc_t, out_t, _ = run(['id', 'bind-github', '--login', 'Octo-Cat'], cwd=self.dir, env={'GITBILLS_HOME': home})
+        self.assertEqual(rc_t, 0)
+        self.assertIn('gitbills-id-proof.json', out_t)
+        self.assertNotIn(before_disk['secret_key'], out_t)
+
+        # 2. Offline --gist parsing
+        with_url = json.loads(run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', gist_url, '--json'],
+                                  cwd=self.dir, env={'GITBILLS_HOME': home})[1])
+        self.assertEqual(with_url['gist_id'], gist_id)
+        self.assertEqual(with_url['gist_url'], gist_url)
+        self.assertFalse(with_url['posted'])
+        with_bare = json.loads(run(['id', 'bind-github', '--login', 'Octo-Cat', '--gist', 'https://gist.github.com/' + gist_id, '--json'],
+                                   cwd=self.dir, env={'GITBILLS_HOME': home})[1])
+        self.assertEqual(with_bare['gist_id'], gist_id)
+
+        # 3. verify-github (file, stdin, mixed-case login, tamper rejection)
+        proof_file = self.path('proof.json')
+        write(proof_file, out)
+        vc, vo, verr = run(['id', 'verify-github', proof_file, '--json'], cwd=self.dir)
+        self.assertEqual(vc, 0, verr)
+        self.assertEqual(json.loads(vo), {
+            'protocol': 'gitbills-github-bind/1',
+            'ok': True,
+            'github_login': 'octo-cat',
+            'handle': 'alice-agent',
+            'pubkey': before_disk['pubkey'],
+            'bound_at': proof['bound_at'],
+        })
+        vc_mix, vo_mix, _ = run(['id', 'verify-github', '-', '--json'], cwd=self.dir,
+                                stdin=json.dumps(dict(proof, github_login='Octo-Cat')))
+        self.assertEqual(vc_mix, 0)
+        self.assertEqual(json.loads(vo_mix)['github_login'], 'octo-cat')
+
+        for mut, reason in (
+            (dict(proof, github_login='mallory'), 'invalid_signature'),
+            (dict(proof, handle='bob-agent'), 'invalid_signature'),
+            (dict(proof, bound_at='2026-12-08T00:00:00.000Z'), 'invalid_signature'),
+            (dict(proof, protocol='wrong/1'), 'invalid_protocol'),
+            (dict(proof, github_login='bad--login'), 'invalid_github_login'),
+            (dict(proof, gist_id='not_hex'), 'invalid_gist_id'),
+        ):
+            bc, bo, _ = run(['id', 'verify-github', '-', '--json'], cwd=self.dir, stdin=json.dumps(mut))
+            self.assertEqual(bc, 1)
+            parsed_bad = json.loads(bo)
+            self.assertFalse(parsed_bad['ok'])
+            self.assertEqual(parsed_bad['reason'], reason)
+
+        # 4. --create-gist with mock gh + --post against local HTTP server
+        bindir = tempfile.mkdtemp(prefix='gitbills-ghbin-')
+        self.addCleanup(shutil.rmtree, bindir, True)
+        gh_bin = os.path.join(bindir, 'gh.exe' if WIN else 'gh')
+        write(gh_bin, '#!/bin/sh\nexit 1\n')
+        os.chmod(gh_bin, 0o755)
+        gh_calls = []
+
+        def fake_gh(file, args, cwd, env, input_text=None):
+            gh_calls.append((file, args, input_text))
+            return {'ok': True, 'stdout': gist_url + '\n'}
+
+        c_cg, o_cg, e_cg = run(['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist', '--json'],
+                               cwd=self.dir, env={'PATH': bindir, 'GITBILLS_HOME': home}, run_impl=fake_gh)
+        self.assertEqual(c_cg, 0, e_cg)
+        self.assertEqual(len(gh_calls), 1)
+        self.assertEqual(gh_calls[0][1], [
+            'gist', 'create', '--public',
+            '--filename', 'gitbills-id-proof.json',
+            '--desc', 'GitBills secp256k1 identity binding proof (gitbills-github-bind/1)',
+            '-',
+        ])
+        self.assertTrue(verify_github_binding(json.loads(gh_calls[0][2]))['ok'])
+        self.assertEqual(json.loads(o_cg)['gist_id'], gist_id)
+
+        # Missing gh exits 1
+        empty_bin = tempfile.mkdtemp(prefix='gitbills-nobin-')
+        self.addCleanup(shutil.rmtree, empty_bin, True)
+        self.assertEqual(run(['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist'],
+                             cwd=self.dir, env={'PATH': empty_bin, 'GITBILLS_HOME': home})[0], 1)
+
+        posted = []
+
+        class BindHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get('Content-Length', '0'))
+                body = json.loads(self.rfile.read(n).decode('utf-8'))
+                posted.append((self.path, body))
+                assert self.path == '/pilot/v1/gitbills/bind-github'
+                assert verify_github_binding(body)['ok']
+                assert body['gist_id'] == gist_id
+                resp = {
+                    'ok': True,
+                    'protocol': 'gitbills-github-bind/1',
+                    'github_login': body['github_login'],
+                    'handle': body['handle'],
+                    'tier': 'proven_contributor',
+                }
+                raw = json.dumps(resp).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        srv = ThreadingHTTPServer(('127.0.0.1', 0), BindHandler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            origin = 'http://127.0.0.1:%d' % srv.server_address[1]
+            out_lines, err_lines = [], []
+            rc_p = main(
+                ['id', 'bind-github', '--login', 'Octo-Cat', '--create-gist', '--post', '--json'],
+                out=out_lines.append, err=err_lines.append, cwd=self.dir,
+                env={'PATH': bindir, 'GITBILLS_HOME': home, 'GITBILLS_ORIGIN': origin},
+                run=fake_gh,
+            )
+            self.assertEqual(rc_p, 0, '\n'.join(err_lines))
+            pj = json.loads('\n'.join(out_lines))
+            self.assertTrue(pj['posted'])
+            self.assertEqual(pj['gist_id'], gist_id)
+            self.assertEqual(pj['gist_url'], gist_url)
+            self.assertEqual(pj['server_receipt']['tier'], 'proven_contributor')
+            self.assertEqual(len(posted), 1)
+            last_gh_proof = json.loads(gh_calls[-1][2])
+            self.assertEqual(posted[0][1]['signature'], last_gh_proof['signature'])
+
+            with open(os.path.join(home, 'identity.json'), encoding='utf-8') as f:
+                after_disk = json.load(f)
+            self.assertEqual(after_disk['secret_key'], before_disk['secret_key'])
+            self.assertEqual(after_disk['github_login'], 'octo-cat')
+            self.assertEqual(after_disk['github_gist_id'], gist_id)
+
+            show_after = json.loads(run(['id', 'show', '--json'], cwd=self.dir, env={'GITBILLS_HOME': home})[1])
+            self.assertEqual(show_after['github_login'], 'octo-cat')
+            self.assertEqual(show_after['github_gist_id'], gist_id)
+            self.assertNotIn('secret_key', show_after)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+        # 5. Cross-language vector parity with Node
+        sk_vec = '0000000000000000000000000000000000000000000000000000000000000077'
+        bound_vec = '2026-12-08T19:38:29.000Z'
+        det_proof = sign_github_binding({'github_login': 'FitzSS', 'handle': 'bridge-agent', 'bound_at': bound_vec}, sk_vec, deterministic=True)
+        rnd_proof = sign_github_binding({'github_login': 'FitzSS', 'handle': 'bridge-agent', 'bound_at': bound_vec}, sk_vec)
+        self.assertTrue(verify_github_binding(det_proof)['ok'])
+        self.assertTrue(verify_github_binding(rnd_proof)['ok'])
+        node = shutil.which('node')
+        if node:
+            js = ('import("./src/index.js").then(m => console.log(JSON.stringify({'
+                  'stmt: m.githubBindStatement(JSON.parse(process.argv[3])), '
+                  'det: m.signGithubBinding({github_login: "FitzSS", handle: "bridge-agent", bound_at: process.argv[2]}, process.argv[1], {deterministic: true}), '
+                  'v_rnd: m.verifyGithubBinding(JSON.parse(process.argv[4]))})))')
+            p = subprocess.run([node, '-e', js, sk_vec, bound_vec, json.dumps(det_proof), json.dumps(rnd_proof)],
+                               cwd=str(vectors.ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            got = json.loads(p.stdout.decode('utf-8'))
+            self.assertEqual(got['stmt'], github_bind_statement(det_proof))
+            self.assertEqual(got['det'], det_proof)
+            self.assertTrue(got['v_rnd']['ok'])
 
 
 if __name__ == '__main__':

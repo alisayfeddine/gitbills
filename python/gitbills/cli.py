@@ -15,8 +15,10 @@ from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
                       format_endorsement_terminal, post_endorsement_hop, sign_endorsement_hop,
                       validate_endorse_cli_fields, verify_endorsement_chain)
-from .identity import (format_identity_terminal, format_signature_terminal, format_verify_signature_terminal,
-                       init_identity, load_identity, show_identity, sign_identity_message, verify_identity_signature)
+from .identity import (bind_github_identity, format_github_bind_terminal, format_github_verify_terminal,
+                       format_identity_terminal, format_signature_terminal, format_verify_signature_terminal,
+                       init_identity, load_identity, show_identity, sign_identity_message, verify_github_binding,
+                       verify_identity_signature)
 from .local import (READ_ERRORS, collect_git_diff, detect_github_repo, find_executable, find_repo_root, read_policy_file,
                     read_stdin_bounded, repo_path, safe_read_file)
 from .policy import POLICY_BLOCK, POLICY_PROTOCOL, append_policy_block, format_policy_terminal, parse_policy
@@ -43,7 +45,7 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
-  gitbills id [show | init | sign <MESSAGE> | verify <PUBKEY> <MESSAGE> <SIGNATURE>] [--handle H] [--register] [--json]
+  gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
@@ -89,8 +91,11 @@ Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: inv
        gitbills id init [--handle HANDLE] [--register] [--force] [--identity FILE] [--json]
        gitbills id sign <MESSAGE> [--identity FILE] [--json]
        gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]
-Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed).
-Exit 0: done or valid signature; 1: missing/existing identity, invalid signature or remote failure; 2: bad usage.""",
+       gitbills id bind-github --login <GITHUB_LOGIN> [--gist <GIST_ID_OR_URL> | --create-gist] [--post] [--identity FILE] [--json]
+       gitbills id verify-github [FILE|-] [--json]
+Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed)
+and dual-control GitHub identity bindings (gitbills-github-bind/1).
+Exit 0: done or valid signature/proof; 1: missing/existing identity, invalid signature/proof or remote failure; 2: bad usage.""",
     'endorse': """Usage: gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT]
                         [--purpose relay_bounty|vouch_pr|pay_peer|redeem_compute] [--from HANDLE] [--network NET]
                         [--chain vend_...] [--hop INT] [--prev-sha256 HEX64] [--expires-days INT] [--identity FILE]
@@ -483,44 +488,90 @@ def _cmd_hook(args, ctx):
 
 
 def _cmd_id(args, ctx):
-    opts, pos = _parse_args(args, ['--handle', '--identity'], ['--register', '--force', '--json'])
+    opts, pos = _parse_args(args, ['--handle', '--identity', '--login', '--gist'],
+                            ['--register', '--force', '--create-gist', '--post', '--json'])
     if opts.get('--help'):
         ctx['out'](HELP['id'])
         return 0
     sub = pos[0] if pos else 'show'
     identity_file = opts.get('--identity')
+    has_init_opts = '--handle' in opts or bool(opts.get('--register')) or bool(opts.get('--force'))
+    has_bind_opts = '--login' in opts or '--gist' in opts or bool(opts.get('--create-gist')) or bool(opts.get('--post'))
     if sub == 'show':
         if len(pos) > 1:
             _usage('unexpected argument %s' % display_text(pos[1], 60))
-        if '--handle' in opts or opts.get('--register') or opts.get('--force'):
+        if has_init_opts:
             _usage('--handle, --register and --force go with gitbills id init')
+        if has_bind_opts:
+            _usage('--login, --gist, --create-gist and --post go with gitbills id bind-github')
         view = show_identity(ctx['cwd'], ctx['env'], identity_file)
         ctx['out'](ascii_json(view) if opts.get('--json') else format_identity_terminal(view))
         return 0
     if sub == 'init':
         if len(pos) > 1:
             _usage('unexpected argument %s' % display_text(pos[1], 60))
+        if has_bind_opts:
+            _usage('--login, --gist, --create-gist and --post go with gitbills id bind-github')
         view = init_identity(opts.get('--handle'), bool(opts.get('--register')), bool(opts.get('--force')),
                              ctx['cwd'], ctx['env'], identity_file, _remote_opts(ctx)['origin'], ctx['opener'])
         ctx['out'](ascii_json(view) if opts.get('--json') else format_identity_terminal(view))
         return 0
     if sub == 'sign':
-        if '--handle' in opts or opts.get('--register') or opts.get('--force'):
+        if has_init_opts:
             _usage('--handle, --register and --force go with gitbills id init')
+        if has_bind_opts:
+            _usage('--login, --gist, --create-gist and --post go with gitbills id bind-github')
         if len(pos) != 2:
             _usage('usage: gitbills id sign <MESSAGE> [--json]')
         sig = sign_identity_message(pos[1], ctx['cwd'], ctx['env'], identity_file)
         ctx['out'](ascii_json(sig) if opts.get('--json') else format_signature_terminal(sig))
         return 0
     if sub == 'verify':
-        if '--handle' in opts or opts.get('--register') or opts.get('--force') or '--identity' in opts:
+        if has_init_opts or has_bind_opts or '--identity' in opts:
             _usage('gitbills id verify takes only <PUBKEY> <MESSAGE> <SIGNATURE> [--json]')
         if len(pos) != 4:
             _usage('usage: gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]')
         res = verify_identity_signature(pos[1], pos[2], pos[3])
         ctx['out'](ascii_json(res) if opts.get('--json') else format_verify_signature_terminal(res))
         return 0 if res['valid'] else 1
-    _usage('unknown id action %s (expected show, init, sign or verify)' % display_text(sub, 60))
+    if sub == 'bind-github':
+        if has_init_opts:
+            _usage('--handle, --register and --force go with gitbills id init')
+        if len(pos) > 1:
+            _usage('unexpected argument %s' % display_text(pos[1], 60))
+        _exclusive(opts, ['--gist', '--create-gist'])
+        if '--login' not in opts:
+            _usage('bind-github requires --login <GITHUB_LOGIN>')
+        if opts.get('--post') and '--gist' not in opts and not opts.get('--create-gist'):
+            _usage('--post requires --gist <GIST_ID_OR_URL> or --create-gist')
+        res = bind_github_identity(
+            login=opts['--login'],
+            gist=opts.get('--gist'),
+            create_gist=bool(opts.get('--create-gist')),
+            post=bool(opts.get('--post')),
+            cwd=ctx['cwd'],
+            env=ctx['env'],
+            identity_file=identity_file,
+            origin=_remote_opts(ctx)['origin'],
+            opener=ctx['opener'],
+            run_impl=ctx['run'],
+        )
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_github_bind_terminal(res))
+        return 0
+    if sub == 'verify-github':
+        if has_init_opts or has_bind_opts or '--identity' in opts:
+            _usage('gitbills id verify-github takes only [FILE|-] [--json]')
+        if len(pos) > 2:
+            _usage('usage: gitbills id verify-github [FILE|-] [--json]')
+        raw = _read_input(pos[1] if len(pos) > 1 else '-', ctx, 1_048_576, 'GitHub binding proof JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'GitHub binding proof input is not valid JSON')
+        res = verify_github_binding(parsed)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_github_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    _usage('unknown id action %s (expected show, init, sign, verify, bind-github or verify-github)' % display_text(sub, 60))
 
 
 def _cmd_endorse(args, ctx):

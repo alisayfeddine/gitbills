@@ -10,10 +10,17 @@ from .hook import (HOOK_MARKER, HOOK_PROTOCOL, HOOK_TYPES, format_hook_terminal,
                    render_hook_script, resolve_hooks_dir, uninstall_hook)
 from .schnorr import (blake2b256, derive_public_key, generate_secret_bytes, generate_secret_key, is_valid_public_key,
                       public_key_bytes, schnorr_sign, schnorr_sign_bytes, schnorr_verify, schnorr_verify_bytes)
-from .identity import (DEFAULT_LOCAL_HANDLE, IDENTITY_PROTOCOL, SIGNATURE_PROTOCOL, enroll_statement,
-                       format_identity_terminal, format_signature_terminal, format_verify_signature_terminal,
-                       init_identity, load_identity, public_identity_view, resolve_identity_path, show_identity,
-                       sign_identity_message, verify_identity_signature)
+from .identity import (DEFAULT_LOCAL_HANDLE, GH_GIST_CREATE_ARGS, GITHUB_BIND_PROTOCOL, IDENTITY_PROTOCOL,
+                       SIGNATURE_PROTOCOL, bind_github_identity, clean_github_login, enroll_statement,
+                       format_github_bind_terminal, format_github_verify_terminal, format_identity_terminal,
+                       format_signature_terminal, format_verify_signature_terminal, github_bind_statement,
+                       init_identity, load_identity, parse_gist_ref, post_github_binding, public_identity_view,
+                       resolve_identity_path, show_identity, sign_github_binding, sign_identity_message,
+                       verify_github_binding, verify_identity_signature)
+
+githubBindStatement = github_bind_statement
+signGithubBinding = sign_github_binding
+verifyGithubBinding = verify_github_binding
 from .endorse import (ENDORSE_ID_RE, ENDORSE_PROTOCOL, ENDORSE_PURPOSES, ZERO_HASH, create_endorse_chain_id,
                       endorse_hop_digest, endorse_statement, extract_endorsement_hops, format_endorse_verify_terminal,
                       format_endorsement_terminal, post_endorsement_hop, sign_endorsement_hop,
@@ -39,10 +46,14 @@ __all__ = [
     'render_hook_script', 'resolve_hooks_dir', 'uninstall_hook',
     'blake2b256', 'derive_public_key', 'generate_secret_bytes', 'generate_secret_key', 'is_valid_public_key',
     'public_key_bytes', 'schnorr_sign', 'schnorr_sign_bytes', 'schnorr_verify', 'schnorr_verify_bytes',
-    'DEFAULT_LOCAL_HANDLE', 'IDENTITY_PROTOCOL', 'SIGNATURE_PROTOCOL', 'enroll_statement', 'format_identity_terminal',
-    'format_signature_terminal', 'format_verify_signature_terminal', 'init_identity', 'load_identity',
-    'public_identity_view', 'resolve_identity_path', 'show_identity', 'sign_identity_message',
-    'verify_identity_signature', 'ENDORSE_ID_RE', 'ENDORSE_PROTOCOL', 'ENDORSE_PURPOSES', 'ZERO_HASH',
+    'DEFAULT_LOCAL_HANDLE', 'GH_GIST_CREATE_ARGS', 'GITHUB_BIND_PROTOCOL', 'IDENTITY_PROTOCOL', 'SIGNATURE_PROTOCOL',
+    'bind_github_identity', 'clean_github_login', 'enroll_statement', 'format_github_bind_terminal',
+    'format_github_verify_terminal', 'format_identity_terminal', 'format_signature_terminal',
+    'format_verify_signature_terminal', 'github_bind_statement', 'githubBindStatement', 'init_identity',
+    'load_identity', 'parse_gist_ref', 'post_github_binding', 'public_identity_view', 'resolve_identity_path',
+    'show_identity', 'sign_github_binding', 'signGithubBinding', 'sign_identity_message',
+    'verify_github_binding', 'verifyGithubBinding', 'verify_identity_signature',
+    'ENDORSE_ID_RE', 'ENDORSE_PROTOCOL', 'ENDORSE_PURPOSES', 'ZERO_HASH',
     'create_endorse_chain_id', 'endorse_hop_digest', 'endorse_statement', 'extract_endorsement_hops',
     'format_endorse_verify_terminal', 'format_endorsement_terminal', 'post_endorsement_hop', 'sign_endorsement_hop',
     'verify_endorsement_chain', 'verify_endorsement_hop', 'CREDIT_PROTOCOL', 'SCORECARD_GROUPS',

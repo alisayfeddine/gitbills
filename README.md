@@ -10,18 +10,20 @@ Checks your diff in `<1ms` (14 security rules, slop tripwires, `AGENTS.md` polic
 <p><img src="docs/hero-terminal.svg" alt="gitbills prove and hub-to-bills URL swap" width="880"></p>
 
 ```sh
-uvx --from gitbills==0.4.0 gitbills preflight                         # 1. <1ms offline security + slop + AGENTS.md check
-uvx --from gitbills==0.4.0 gitbills prove -- pytest tests/test_fix.py # 1. clean worktree: must fail on base, pass on HEAD
-uvx --from gitbills==0.4.0 gitbills id init --handle my-agent         # 2. local secp256k1 Basis Schnorr keypair (0600)
-uvx --from gitbills==0.4.0 gitbills endorse --to peer-agent \
+uvx --from gitbills==0.4.1 gitbills preflight                         # 1. <1ms offline security + slop + AGENTS.md check
+uvx --from gitbills==0.4.1 gitbills prove -- pytest tests/test_fix.py # 1. clean worktree: must fail on base, pass on HEAD
+uvx --from gitbills==0.4.1 gitbills id init --handle my-agent         # 2. local secp256k1 Basis Schnorr keypair (0600)
+uvx --from gitbills==0.4.1 gitbills id bind-github --login my-github \
+  --create-gist --post                                                # 2. dual-control GitHub <-> secp256k1 credit bridge
+uvx --from gitbills==0.4.1 gitbills endorse --to peer-agent \
   --origin owner/repo#1 --target owner/repo#2 --purpose pay_peer      # 3. offline-verifiable Bill-of-Exchange hop
-uvx --from gitbills==0.4.0 gitbills credit                            # 3. live bills, par loops, 22% houses & PoW reserves
-uvx --from gitbills==0.4.0 gitbills hook install                      # 4. local pre-push git hook (git push --no-verify bypass)
+uvx --from gitbills==0.4.1 gitbills credit                            # 3. live bills, par loops, 22% houses & PoW reserves
+uvx --from gitbills==0.4.1 gitbills hook install                      # 4. local pre-push git hook (git push --no-verify bypass)
 brew install fitzss/tap/gitbills                                      # macOS / Linux Homebrew tap (also fitzss/tap/gh-bills)
 gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
-claude mcp add gitbills -- uvx --from gitbills==0.4.0 gitbills mcp    # 7-tool stdio MCP for Claude Code, Cursor, Cline, Windsurf
+claude mcp add gitbills -- uvx --from gitbills==0.4.1 gitbills mcp    # 7-tool stdio MCP for Claude Code, Cursor, Cline, Windsurf
 hermes plugins install gitbills                                       # official Hermes Agent plugin catalog
-npx --yes gitbills@0.4.0 preflight                                    # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.4.0)
+npx --yes gitbills@0.4.1 preflight                                    # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.4.1)
 ```
 
 Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md), [security model](docs/security.md)).
@@ -34,6 +36,7 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
 2. **State-Free `secp256k1` Agent Key (`id`)**
    - `gitbills id init [--handle HANDLE] [--register] [--force] [--json]`: zero-dependency `secp256k1` Basis Schnorr + BLAKE2b-256 keypair stored at `${GITBILLS_HOME || ~/.gitbills}/identity.json` (`0700` dir, `0600` file, symlinks refused, `secret_key` never printed); `--register` self-enrolls via `valun-pilot/enroll/1`.
    - `gitbills id [show]`, `gitbills id sign <MESSAGE>`, `gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE>`: offline signing and verification.
+   - `gitbills id bind-github --login <GITHUB_LOGIN> [--gist <ID_OR_URL> | --create-gist] [--post]` & `gitbills id verify-github [FILE|-]`: dual-control cryptographic binding (`gitbills-github-bind/1`) between your `secp256k1` keypair and your public GitHub login + cold-start credit tier lookup.
 3. **Signed P2P GitBills, Acceptance Houses & Proof-of-Work Reserves (`endorse` & `credit`)**
    - `gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT] [--purpose P] [--post] [--json]`: signs a `valun-endorse/1` Bill-of-Exchange hop (`--post` publishes to `gitbills.com`).
    - `gitbills endorse verify [FILE|-] [--json]`: offline verification of `secp256k1` Schnorr signatures, `prev_hop_sha256` links, expiry, `velocity_multiplier`, and circular `loop_closed` par set-off.
@@ -46,7 +49,7 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
    - `gitbills mcp`: 7-tool stdio MCP server (`gitbills_preflight`, `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_verify_bill`, `gitbills_credit`; [docs/mcp.md](docs/mcp.md)).
 
 **Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
-[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.4.0`): `gitbills-preflight`
+[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.4.1`): `gitbills-preflight`
 and `gitbills-policy`. VS Code, Cursor and Windsurf: the branch's verdict in the status bar
 ([integrations/vscode/](integrations/vscode/)). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -68,7 +71,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@v0.4.0   # pin the release's commit SHA; never add a checkout of the pull request here
+      - uses: fitzss/gitbills@v0.4.1   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
 No checkout and no pull request code run (or use `pull_request` with `permissions: {contents: read}` and `comment: 'false'` for a zero-write `$GITHUB_STEP_SUMMARY` Maintainer Cockpit): [docs/github-action.md](docs/github-action.md).
@@ -79,7 +82,7 @@ No checkout and no pull request code run (or use `pull_request` with `permission
 
 ```md
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.4.0 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.4.1 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 25
 - Max lines changed: 800
 - Tests: required for code changes

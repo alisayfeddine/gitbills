@@ -53,6 +53,7 @@ export function uninstallHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-
 export function formatHookTerminal(report: HookReport, action?: 'status' | 'install' | 'uninstall'): string;
 export const IDENTITY_PROTOCOL: 'gitbills-id/1';
 export const SIGNATURE_PROTOCOL: 'gitbills-sig/1';
+export const GITHUB_BIND_PROTOCOL: 'gitbills-github-bind/1';
 export const ENDORSE_PROTOCOL: 'valun-endorse/1';
 export const CREDIT_PROTOCOL: 'gitbills-credit/1';
 export const ENDORSE_PURPOSES: readonly ['relay_bounty', 'vouch_pr', 'pay_peer', 'redeem_compute'];
@@ -64,7 +65,13 @@ export function schnorrSign(message: string | Uint8Array, secret: string | Uint8
   options?: {deterministic?: boolean; randomBytes?: (n: number) => Uint8Array; pubkey?: string | Uint8Array | null}): string;
 export function schnorrVerify(signature: string | Uint8Array, message: string | Uint8Array, pubkey: string | Uint8Array): boolean;
 export interface IdentityView {protocol: 'gitbills-id/1'; path: string; handle: string; pubkey: string; fingerprint: string;
-  created_at: string; registered: boolean; participant_id: string | null; network: string | null; registered_origin: string | null}
+  created_at: string; registered: boolean; participant_id: string | null; network: string | null; registered_origin: string | null;
+  github_login: string | null; github_gist_id: string | null}
+export interface GithubBindingProof {protocol: 'gitbills-github-bind/1'; github_login: string; handle: string;
+  pubkey: string; bound_at: string; signature: string}
+export type GithubBindingVerifyResult =
+  | {protocol: 'gitbills-github-bind/1'; ok: true; github_login: string; handle: string; pubkey: string; bound_at: string}
+  | {protocol: 'gitbills-github-bind/1'; ok: false; reason: string};
 export function initIdentity(options?: {handle?: string | null; register?: boolean; force?: boolean; cwd?: string;
   env?: Record<string, string | undefined>; identityFile?: string | null; origin?: string | null}): Promise<IdentityView>;
 export function showIdentity(options?: {cwd?: string; env?: Record<string, string | undefined>; identityFile?: string | null}): IdentityView;
@@ -72,6 +79,13 @@ export function signIdentityMessage(message: string, options?: {cwd?: string; en
   identityFile?: string | null}): {protocol: 'gitbills-sig/1'; handle: string; pubkey: string; message_sha256: string; signature: string};
 export function verifyIdentitySignature(pubkey: string, message: string, signature: string):
   {protocol: 'gitbills-sig/1'; valid: boolean; pubkey: string; message_sha256: string; signature: string};
+export function githubBindStatement(fieldsOrLogin: Record<string, unknown> | string, handle?: string, pubkey?: string, boundAt?: string): string;
+export function signGithubBinding(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): GithubBindingProof;
+export function verifyGithubBinding(proof: unknown): GithubBindingVerifyResult;
+export function bindGithubIdentity(options: {login: string; gist?: string | null; createGist?: boolean; post?: boolean;
+  cwd?: string; env?: Record<string, string | undefined>; identityFile?: string | null; origin?: string | null}):
+  Promise<Record<string, unknown>>;
 export function createEndorseChainId(): string;
 export function endorseStatement(hop: Record<string, unknown>): string;
 export function signEndorsementHop(fields: Record<string, unknown>, secretKey: string | Uint8Array,

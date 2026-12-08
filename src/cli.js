@@ -12,8 +12,9 @@ import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillH
 import {serveMcp} from './mcp.js';
 import {proveCheckout, formatProofTerminal} from './prove.js';
 import {hookStatus, installHook, uninstallHook, formatHookTerminal} from './hook.js';
-import {initIdentity, showIdentity, loadIdentity, signIdentityMessage, verifyIdentitySignature, formatIdentityTerminal,
-  formatSignatureTerminal, formatVerifySignatureTerminal} from './identity.js';
+import {initIdentity, showIdentity, loadIdentity, signIdentityMessage, verifyIdentitySignature, bindGithubIdentity,
+  verifyGithubBinding, formatIdentityTerminal, formatSignatureTerminal, formatVerifySignatureTerminal,
+  formatGithubBindTerminal, formatGithubVerifyTerminal} from './identity.js';
 import {ENDORSE_PROTOCOL, ZERO_HASH, signEndorsementHop, endorseHopDigest, verifyEndorsementChain, validateEndorseCliFields,
   postEndorsementHop, formatEndorsementTerminal, formatEndorseVerifyTerminal} from './endorse.js';
 import {fetchCredit, formatCreditTerminal} from './credit.js';
@@ -33,7 +34,7 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
-  gitbills id [show | init | sign <MESSAGE> | verify <PUBKEY> <MESSAGE> <SIGNATURE>] [--handle H] [--register] [--json]
+  gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
@@ -79,8 +80,11 @@ Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: inv
        gitbills id init [--handle HANDLE] [--register] [--force] [--identity FILE] [--json]
        gitbills id sign <MESSAGE> [--identity FILE] [--json]
        gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]
-Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed).
-Exit 0: done or valid signature; 1: missing/existing identity, invalid signature or remote failure; 2: bad usage.`,
+       gitbills id bind-github --login <GITHUB_LOGIN> [--gist <GIST_ID_OR_URL> | --create-gist] [--post] [--identity FILE] [--json]
+       gitbills id verify-github [FILE|-] [--json]
+Manage your local secp256k1 Basis Schnorr agent identity (0700 dir, 0600 identity.json, secret_key never printed)
+and dual-control GitHub identity bindings (gitbills-github-bind/1).
+Exit 0: done or valid signature/proof; 1: missing/existing identity, invalid signature/proof or remote failure; 2: bad usage.`,
   endorse: `Usage: gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT]
                         [--purpose relay_bounty|vouch_pr|pay_peer|redeem_compute] [--from HANDLE] [--network NET]
                         [--chain vend_...] [--hop INT] [--prev-sha256 HEX64] [--expires-days INT] [--identity FILE]
@@ -387,21 +391,26 @@ async function cmdHook(args, ctx) {
 }
 
 async function cmdId(args, ctx) {
-  const {opts, pos} = parseArgs(args, {values: ['--handle', '--identity'], bools: ['--register', '--force', '--json']});
+  const {opts, pos} = parseArgs(args, {
+    values: ['--handle', '--identity', '--login', '--gist'],
+    bools: ['--register', '--force', '--create-gist', '--post', '--json'],
+  });
   if (opts['--help']) { ctx.out(HELP.id); return 0; }
   const sub = pos[0] ?? 'show';
   const identityFile = opts['--identity'] ?? null;
+  const hasInitOpts = opts['--handle'] !== undefined || Boolean(opts['--register']) || Boolean(opts['--force']);
+  const hasBindOpts = opts['--login'] !== undefined || opts['--gist'] !== undefined || Boolean(opts['--create-gist']) || Boolean(opts['--post']);
   if (sub === 'show') {
     if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
-    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force']) {
-      usage('--handle, --register and --force go with gitbills id init');
-    }
+    if (hasInitOpts) usage('--handle, --register and --force go with gitbills id init');
+    if (hasBindOpts) usage('--login, --gist, --create-gist and --post go with gitbills id bind-github');
     const view = showIdentity({cwd: ctx.cwd, env: ctx.env, identityFile});
     ctx.out(opts['--json'] ? asciiJson(view) : formatIdentityTerminal(view));
     return 0;
   }
   if (sub === 'init') {
     if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+    if (hasBindOpts) usage('--login, --gist, --create-gist and --post go with gitbills id bind-github');
     const view = await initIdentity({handle: opts['--handle'] ?? null, register: Boolean(opts['--register']),
       force: Boolean(opts['--force']), cwd: ctx.cwd, env: ctx.env, identityFile, origin: remoteOpts(ctx).origin,
       fetchImpl: ctx.fetchImpl});
@@ -409,16 +418,15 @@ async function cmdId(args, ctx) {
     return 0;
   }
   if (sub === 'sign') {
-    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force']) {
-      usage('--handle, --register and --force go with gitbills id init');
-    }
+    if (hasInitOpts) usage('--handle, --register and --force go with gitbills id init');
+    if (hasBindOpts) usage('--login, --gist, --create-gist and --post go with gitbills id bind-github');
     if (pos.length !== 2) usage('usage: gitbills id sign <MESSAGE> [--json]');
     const sig = signIdentityMessage(pos[1], {cwd: ctx.cwd, env: ctx.env, identityFile});
     ctx.out(opts['--json'] ? asciiJson(sig) : formatSignatureTerminal(sig));
     return 0;
   }
   if (sub === 'verify') {
-    if (opts['--handle'] !== undefined || opts['--register'] || opts['--force'] || opts['--identity'] !== undefined) {
+    if (hasInitOpts || hasBindOpts || opts['--identity'] !== undefined) {
       usage('gitbills id verify takes only <PUBKEY> <MESSAGE> <SIGNATURE> [--json]');
     }
     if (pos.length !== 4) usage('usage: gitbills id verify <PUBKEY> <MESSAGE> <SIGNATURE> [--json]');
@@ -426,7 +434,42 @@ async function cmdId(args, ctx) {
     ctx.out(opts['--json'] ? asciiJson(res) : formatVerifySignatureTerminal(res));
     return res.valid ? 0 : 1;
   }
-  return usage(`unknown id action ${displayText(sub, 60)} (expected show, init, sign or verify)`);
+  if (sub === 'bind-github') {
+    if (hasInitOpts) usage('--handle, --register and --force go with gitbills id init');
+    if (pos.length > 1) usage(`unexpected argument ${displayText(pos[1], 60)}`);
+    exclusive(opts, ['--gist', '--create-gist']);
+    if (opts['--login'] === undefined) usage('bind-github requires --login <GITHUB_LOGIN>');
+    if (opts['--post'] && opts['--gist'] === undefined && !opts['--create-gist']) {
+      usage('--post requires --gist <GIST_ID_OR_URL> or --create-gist');
+    }
+    const res = await bindGithubIdentity({
+      login: opts['--login'],
+      gist: opts['--gist'] ?? null,
+      createGist: Boolean(opts['--create-gist']),
+      post: Boolean(opts['--post']),
+      cwd: ctx.cwd,
+      env: ctx.env,
+      identityFile,
+      origin: remoteOpts(ctx).origin,
+      fetchImpl: ctx.fetchImpl,
+      runImpl: ctx.run,
+    });
+    ctx.out(opts['--json'] ? asciiJson(res) : formatGithubBindTerminal(res));
+    return 0;
+  }
+  if (sub === 'verify-github') {
+    if (hasInitOpts || hasBindOpts || opts['--identity'] !== undefined) {
+      usage('gitbills id verify-github takes only [FILE|-] [--json]');
+    }
+    if (pos.length > 2) usage('usage: gitbills id verify-github [FILE|-] [--json]');
+    const raw = readInput(pos[1] ?? '-', ctx, 1_048_576, 'GitHub binding proof JSON');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { fail('invalid_field', 'GitHub binding proof input is not valid JSON'); }
+    const res = verifyGithubBinding(parsed);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatGithubVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  return usage(`unknown id action ${displayText(sub, 60)} (expected show, init, sign, verify, bind-github or verify-github)`);
 }
 
 async function cmdEndorse(args, ctx) {

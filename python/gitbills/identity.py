@@ -12,18 +12,31 @@ import secrets
 import stat
 import sys
 
-from .local import _is_link, _local_target, safe_read_file
+from .local import _is_link, _local_target, find_executable, find_repo_root, safe_read_file
 from .preflight import DEFAULT_ORIGIN, clean_origin
 from .remote import request_json
-from .schnorr import derive_public_key, generate_secret_key, schnorr_sign, schnorr_verify
-from .text import ascii_json, decode_utf8, display_text, fail, sha256_hex
+from .schnorr import derive_public_key, generate_secret_key, is_valid_public_key, schnorr_sign, schnorr_verify
+from .text import ascii_json, decode_utf8, display_text, fail, js_trim, sha256_hex
 
 IDENTITY_PROTOCOL = 'gitbills-id/1'
 SIGNATURE_PROTOCOL = 'gitbills-sig/1'
+GITHUB_BIND_PROTOCOL = 'gitbills-github-bind/1'
 DEFAULT_LOCAL_HANDLE = 'local-agent'
 HANDLE_RE = re.compile(r'^[a-z][a-z0-9_-]{2,23}\Z', re.ASCII)
+GH_GIST_CREATE_ARGS = (
+    'gist', 'create', '--public',
+    '--filename', 'gitbills-id-proof.json',
+    '--desc', 'GitBills secp256k1 identity binding proof (gitbills-github-bind/1)',
+    '-',
+)
+_GITHUB_LOGIN_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\Z', re.ASCII)
 _PUBKEY_RE = re.compile(r'^0[23][0-9a-f]{64}\Z', re.ASCII)
 _SECRET_RE = re.compile(r'^[0-9a-f]{64}\Z', re.ASCII)
+_SIG_RE = re.compile(r'^0[23][0-9a-f]{128}\Z', re.ASCII)
+_GIST_ID_RE = re.compile(r'^[0-9a-f]{20,40}\Z', re.ASCII)
+_GIST_HEX_RE = re.compile(r'^[0-9a-fA-F]{20,40}\Z', re.ASCII)
+_GIST_URL_RE = re.compile(r'^https://gist\.github\.com/(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/)?([0-9a-fA-F]{20,40})/?\Z', re.ASCII)
+_GIST_URL_LINE_RE = re.compile(r'https://gist\.github\.com/(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/)?([0-9a-fA-F]{20,40})/?', re.ASCII)
 _SAFE_ID_RE = re.compile(r'^[A-Za-z0-9_.:-]{2,80}\Z', re.ASCII)
 _SAFE_NET_RE = re.compile(r'^[A-Za-z0-9_.-]{2,64}\Z', re.ASCII)
 _ISO_UTC_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z\Z', re.ASCII)
@@ -34,6 +47,66 @@ def clean_handle(handle, label: str = '--handle') -> str:
     if not isinstance(handle, str) or not HANDLE_RE.match(handle):
         fail('invalid_field', '%s must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter' % label)
     return handle
+
+
+def _is_valid_github_login(value) -> bool:
+    return isinstance(value, str) and bool(_GITHUB_LOGIN_RE.match(value)) and '--' not in value
+
+
+def clean_github_login(value, label: str = '--login') -> str:
+    s = js_trim(value) if isinstance(value, str) else ''
+    if s.startswith('@'):
+        s = s[1:]
+    if not _is_valid_github_login(s):
+        fail('invalid_login', '%s must be a valid GitHub login (1 to 39 letters, digits or single hyphens, not starting or ending with a hyphen)' % label)
+    return s
+
+
+def _is_valid_iso_utc(value) -> bool:
+    if not isinstance(value, str) or not _ISO_UTC_RE.match(value):
+        return False
+    fmt = '%Y-%m-%dT%H:%M:%S.%fZ' if '.' in value else '%Y-%m-%dT%H:%M:%SZ'
+    try:
+        dt = datetime.datetime.strptime(value, fmt).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    iso = dt.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (dt.microsecond // 1000)
+    return iso == value or iso.replace('.000Z', 'Z') == value
+
+
+def parse_gist_ref(value, label: str = '--gist') -> dict:
+    s = js_trim(value) if isinstance(value, str) else ''
+    if _GIST_HEX_RE.match(s):
+        gist_id = s.lower()
+        return {'gist_id': gist_id, 'gist_url': 'https://gist.github.com/%s' % gist_id}
+    m = _GIST_URL_RE.match(s)
+    if m and (not m.group(1) or '--' not in m.group(1)):
+        gist_id = m.group(2).lower()
+        owner = m.group(1)
+        url = 'https://gist.github.com/%s/%s' % (owner, gist_id) if owner else 'https://gist.github.com/%s' % gist_id
+        return {'gist_id': gist_id, 'gist_url': url}
+    fail('invalid_field', '%s must be a 20 to 40 hex gist ID or https://gist.github.com/[owner/]<id>' % label)
+
+
+def _parse_gh_gist_stdout(stdout):
+    lines = [js_trim(line) for line in ('' if stdout is None else str(stdout)).splitlines()]
+    lines = [line for line in lines if line]
+    for line in reversed(lines):
+        exact = _GIST_URL_RE.match(line)
+        if exact and (not exact.group(1) or '--' not in exact.group(1)):
+            gist_id = exact.group(2).lower()
+            owner = exact.group(1)
+            url = 'https://gist.github.com/%s/%s' % (owner, gist_id) if owner else 'https://gist.github.com/%s' % gist_id
+            return {'gist_id': gist_id, 'gist_url': url}
+        sub = _GIST_URL_LINE_RE.search(line)
+        if sub and (not sub.group(1) or '--' not in sub.group(1)):
+            end_idx = sub.end()
+            if end_idx == len(line) or line[end_idx].isspace():
+                gist_id = sub.group(2).lower()
+                owner = sub.group(1)
+                url = 'https://gist.github.com/%s/%s' % (owner, gist_id) if owner else 'https://gist.github.com/%s' % gist_id
+                return {'gist_id': gist_id, 'gist_url': url}
+    return None
 
 
 def _refuse_link(path: str, label: str):
@@ -99,6 +172,8 @@ def public_identity_view(record: dict, identity_path: str) -> dict:
     net = record.get('network') if isinstance(record.get('network'), str) and record.get('network') else None
     reg = (record.get('registered_origin')
            if isinstance(record.get('registered_origin'), str) and record.get('registered_origin') else None)
+    gh_login = record.get('github_login') if isinstance(record.get('github_login'), str) and record.get('github_login') else None
+    gh_gist = record.get('github_gist_id') if isinstance(record.get('github_gist_id'), str) and record.get('github_gist_id') else None
     return {
         'protocol': IDENTITY_PROTOCOL,
         'path': identity_path,
@@ -110,6 +185,8 @@ def public_identity_view(record: dict, identity_path: str) -> dict:
         'participant_id': pid,
         'network': net,
         'registered_origin': reg,
+        'github_login': gh_login,
+        'github_gist_id': gh_gist,
     }
 
 
@@ -229,18 +306,37 @@ def load_identity(cwd=None, env=None, identity_file=None) -> dict:
         fail('identity_corrupt', 'identity file holds an invalid network')
     reg_raw = parsed.get('registered_origin')
     reg = clean_origin(reg_raw) if isinstance(reg_raw, str) else None
+    gh_login_raw = parsed.get('github_login')
+    if gh_login_raw is None:
+        gh_login = None
+    elif _is_valid_github_login(gh_login_raw):
+        gh_login = gh_login_raw.lower()
+    else:
+        fail('identity_corrupt', 'identity file holds an invalid github_login')
+    gh_gist_raw = parsed.get('github_gist_id')
+    if gh_gist_raw is None:
+        gh_gist = None
+    elif isinstance(gh_gist_raw, str) and _GIST_ID_RE.match(gh_gist_raw):
+        gh_gist = gh_gist_raw
+    else:
+        fail('identity_corrupt', 'identity file holds an invalid github_gist_id')
+    rec = {
+        'protocol': IDENTITY_PROTOCOL,
+        'handle': handle,
+        'pubkey': pk,
+        'secret_key': sk,
+        'created_at': created_at,
+        'participant_id': pid,
+        'network': net,
+        'registered_origin': reg,
+    }
+    if gh_login is not None:
+        rec['github_login'] = gh_login
+    if gh_gist is not None:
+        rec['github_gist_id'] = gh_gist
     return {
         'path': identity_path,
-        'record': {
-            'protocol': IDENTITY_PROTOCOL,
-            'handle': handle,
-            'pubkey': pk,
-            'secret_key': sk,
-            'created_at': created_at,
-            'participant_id': pid,
-            'network': net,
-            'registered_origin': reg,
-        },
+        'record': rec,
     }
 
 
@@ -350,12 +446,16 @@ def format_identity_terminal(view: dict) -> str:
         status = 'registered: %s on %s%s' % (view['participant_id'], view['network'] or 'valun-testnet-1', origin_part)
     else:
         status = 'local-only (offline)'
-    return '\n'.join([
+    lines = [
         'GitBills identity: @%s (%s)' % (view['handle'], status),
         '  Public key:  %s' % view['pubkey'],
         '  Fingerprint: %s' % view['fingerprint'],
         '  Key file:    %s' % display_text(view['path'], 300),
-    ])
+    ]
+    if view.get('github_login'):
+        gist_part = ' (gist %s)' % view['github_gist_id'] if view.get('github_gist_id') else ''
+        lines.append('  GitHub:      @%s%s' % (view['github_login'], gist_part))
+    return '\n'.join(lines)
 
 
 def format_signature_terminal(sig: dict) -> str:
@@ -369,3 +469,228 @@ def format_signature_terminal(sig: dict) -> str:
 
 def format_verify_signature_terminal(res: dict) -> str:
     return 'GitBills signature verification: %s (pubkey %s)' % ('valid' if res['valid'] else 'invalid', display_text(res['pubkey'], 70))
+
+
+def github_bind_statement(first, handle=None, pubkey=None, bound_at=None) -> str:
+    raw_login, raw_handle, raw_pubkey, raw_bound_at = first, handle, pubkey, bound_at
+    if isinstance(first, dict):
+        raw_login = first.get('github_login') if first.get('github_login') is not None else first.get('githubLogin')
+        raw_handle = first.get('handle')
+        raw_pubkey = first.get('pubkey')
+        raw_bound_at = first.get('bound_at') if first.get('bound_at') is not None else first.get('boundAt')
+    if not _is_valid_github_login(raw_login):
+        fail('invalid_login', 'invalid github_login')
+    if not isinstance(raw_handle, str) or not HANDLE_RE.match(raw_handle):
+        fail('invalid_field', 'invalid handle')
+    if not isinstance(raw_pubkey, str) or not _PUBKEY_RE.match(raw_pubkey):
+        fail('invalid_field', 'invalid pubkey')
+    if not _is_valid_iso_utc(raw_bound_at):
+        fail('invalid_field', 'invalid bound_at')
+    return '\n'.join([
+        GITHUB_BIND_PROTOCOL,
+        raw_login.lower(),
+        raw_handle,
+        raw_pubkey.lower(),
+        raw_bound_at,
+    ])
+
+
+def sign_github_binding(fields: dict, secret_key=None, deterministic: bool = False) -> dict:
+    if not isinstance(fields, dict):
+        fail('invalid_field', 'sign_github_binding requires a fields dict')
+    sk = secret_key if secret_key is not None else (fields.get('secret_key') or fields.get('secretKey'))
+    pubkey = derive_public_key(sk)
+    if fields.get('pubkey') is not None and fields.get('pubkey') != pubkey:
+        fail('invalid_field', 'pubkey does not match secret_key')
+    raw_login = fields.get('github_login')
+    if raw_login is None:
+        raw_login = fields.get('login') if fields.get('login') is not None else fields.get('githubLogin')
+    gh_login = clean_github_login(raw_login, 'github_login').lower()
+    handle = clean_handle(fields.get('handle'), 'handle')
+    bound_at = fields.get('bound_at') if fields.get('bound_at') is not None else fields.get('boundAt')
+    if bound_at is None:
+        bound_at = _now_iso()
+    if not _is_valid_iso_utc(bound_at):
+        fail('invalid_field', 'invalid bound_at')
+    stmt = github_bind_statement(gh_login, handle, pubkey, bound_at)
+    return {
+        'protocol': GITHUB_BIND_PROTOCOL,
+        'github_login': gh_login,
+        'handle': handle,
+        'pubkey': pubkey,
+        'bound_at': bound_at,
+        'signature': schnorr_sign(stmt, sk, deterministic=deterministic),
+    }
+
+
+def verify_github_binding(proof_input) -> dict:
+    p = (proof_input['proof']
+         if isinstance(proof_input, dict) and 'protocol' not in proof_input and isinstance(proof_input.get('proof'), dict)
+         else proof_input)
+    if not isinstance(p, dict):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_proof'}
+    if p.get('protocol') != GITHUB_BIND_PROTOCOL:
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_protocol'}
+    if not _is_valid_github_login(p.get('github_login')):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_github_login'}
+    if not isinstance(p.get('handle'), str) or not HANDLE_RE.match(p['handle']):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_handle'}
+    pk = p.get('pubkey')
+    if not isinstance(pk, str) or not _PUBKEY_RE.match(pk) or not is_valid_public_key(pk):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_pubkey'}
+    if not _is_valid_iso_utc(p.get('bound_at')):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_bound_at'}
+    gist_id = p.get('gist_id')
+    if gist_id is not None and (not isinstance(gist_id, str) or not _GIST_ID_RE.match(gist_id)):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_gist_id'}
+    sig = p.get('signature')
+    if not isinstance(sig, str) or not _SIG_RE.match(sig):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
+    stmt = github_bind_statement(p['github_login'], p['handle'], pk, p['bound_at'])
+    if not schnorr_verify(sig, stmt, pk):
+        return {'protocol': GITHUB_BIND_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
+    return {
+        'protocol': GITHUB_BIND_PROTOCOL,
+        'ok': True,
+        'github_login': p['github_login'].lower(),
+        'handle': p['handle'],
+        'pubkey': pk,
+        'bound_at': p['bound_at'],
+    }
+
+
+def post_github_binding(payload: dict, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    server_origin = clean_origin(origin)
+    res = request_json('%s/pilot/v1/gitbills/bind-github' % server_origin, method='POST',
+                       headers={'content-type': 'application/json'},
+                       body=json.dumps(payload, separators=(',', ':')), opener=opener)
+    j = res['json']
+    if res['status'] not in (200, 201) or not isinstance(j, dict):
+        detail = ' (%s)' % display_text(j['error'], 60) if isinstance(j, dict) and isinstance(j.get('error'), str) else ''
+        fail('http_error', 'POST /pilot/v1/gitbills/bind-github failed with HTTP %d%s' % (res['status'], detail))
+    return j
+
+
+def bind_github_identity(login=None, gist=None, create_gist: bool = False, post: bool = False, cwd=None, env=None,
+                         identity_file=None, origin=None, opener=None, run_impl=None) -> dict:
+    cwd = os.getcwd() if cwd is None else cwd
+    env = os.environ if env is None else env
+    if login is None:
+        fail('usage', 'bind-github requires --login <GITHUB_LOGIN>')
+    if gist is not None and create_gist:
+        fail('usage', '--gist and --create-gist cannot be combined')
+    if post and gist is None and not create_gist:
+        fail('usage', '--post requires --gist <GIST_ID_OR_URL> or --create-gist')
+    gh_login = clean_github_login(login, '--login').lower()
+    parsed_gist = parse_gist_ref(gist, '--gist') if gist is not None else None
+    loaded = load_identity(cwd, env, identity_file)
+    identity_path, record = loaded['path'], loaded['record']
+    proof = sign_github_binding({'github_login': gh_login, 'handle': record['handle']}, record['secret_key'])
+    if create_gist:
+        gh = find_executable('gh', env, (cwd, find_repo_root(cwd) or cwd))
+        if not gh:
+            fail('gh_missing', 'gh (GitHub CLI) was not found on PATH outside this checkout; create a public gist manually and pass --gist <URL>')
+        if not callable(run_impl):
+            fail('gh_failed', 'gh runner is not configured')
+        gh_res = run_impl(gh, list(GH_GIST_CREATE_ARGS), cwd, env, ascii_json(proof) + '\n')
+        if not isinstance(gh_res, dict) or not gh_res.get('ok'):
+            fail('gh_failed', 'gh gist create failed; check gh auth status or create a public gist manually and pass --gist <URL>')
+        parsed_gist = _parse_gh_gist_stdout(gh_res.get('stdout', ''))
+        if not parsed_gist:
+            fail('gh_failed', 'gh gist create did not return a https://gist.github.com/.../<gist_id> URL')
+    if not post:
+        if parsed_gist:
+            out = dict(proof)
+            out['gist_id'] = parsed_gist['gist_id']
+            out['gist_url'] = parsed_gist['gist_url']
+            out['posted'] = False
+            return out
+        out = dict(proof)
+        out['posted'] = False
+        return out
+    post_payload = {
+        'protocol': GITHUB_BIND_PROTOCOL,
+        'github_login': proof['github_login'],
+        'handle': proof['handle'],
+        'pubkey': proof['pubkey'],
+        'bound_at': proof['bound_at'],
+        'signature': proof['signature'],
+        'gist_id': parsed_gist['gist_id'],
+    }
+    server_origin = clean_origin(origin or env.get('GITBILLS_ORIGIN') or DEFAULT_ORIGIN)
+    server_receipt = post_github_binding(post_payload, server_origin, opener)
+    updated_record = dict(record)
+    updated_record['github_login'] = proof['github_login']
+    updated_record['github_gist_id'] = parsed_gist['gist_id']
+    _write_identity_record(identity_path, updated_record, force=True)
+    out = dict(proof)
+    out['gist_id'] = parsed_gist['gist_id']
+    out['gist_url'] = parsed_gist['gist_url']
+    out['posted'] = True
+    out['server_receipt'] = server_receipt
+    return out
+
+
+def format_github_bind_terminal(result: dict) -> str:
+    proof_only = {
+        'protocol': result['protocol'],
+        'github_login': result['github_login'],
+        'handle': result['handle'],
+        'pubkey': result['pubkey'],
+        'bound_at': result['bound_at'],
+        'signature': result['signature'],
+    }
+    if result.get('posted'):
+        lines = [
+            'GitBills GitHub binding (%s): @%s <-> github.com/%s (posted)' % (
+                result['protocol'], result['handle'], result['github_login']),
+            '  Public key: %s' % result['pubkey'],
+            '  Bound at:   %s' % result['bound_at'],
+            '  Gist:       %s' % result['gist_url'],
+        ]
+        sr = result.get('server_receipt') if isinstance(result.get('server_receipt'), dict) else None
+        tier = None
+        if sr:
+            if isinstance(sr.get('tier'), str):
+                tier = sr['tier']
+            elif isinstance(sr.get('credit_tier'), str):
+                tier = sr['credit_tier']
+            elif isinstance(sr.get('standing'), dict) and isinstance(sr['standing'].get('tier'), str):
+                tier = sr['standing']['tier']
+            elif isinstance(sr.get('credit'), dict) and isinstance(sr['credit'].get('tier'), str):
+                tier = sr['credit']['tier']
+        if tier:
+            lines.append('  Tier:       %s' % display_text(tier, 60))
+        return '\n'.join(lines)
+    if result.get('gist_id'):
+        return '\n'.join([
+            'GitBills GitHub binding (%s): @%s <-> github.com/%s (offline, gist ready)' % (
+                result['protocol'], result['handle'], result['github_login']),
+            '  Public key: %s' % result['pubkey'],
+            '  Bound at:   %s' % result['bound_at'],
+            '  Gist:       %s' % result['gist_url'],
+            '  Next:       gitbills id bind-github --login %s --gist %s --post' % (
+                result['github_login'], result['gist_url']),
+        ])
+    return '\n'.join([
+        'GitBills GitHub binding (%s): @%s <-> github.com/%s (offline proof)' % (
+            result['protocol'], result['handle'], result['github_login']),
+        '  1. Paste this proof JSON into a public GitHub Gist named gitbills-id-proof.json under @%s:' % result['github_login'],
+        ascii_json(proof_only),
+        '  2. Complete dual-control binding and look up your cold-start credit tier:',
+        '     gitbills id bind-github --login %s --gist https://gist.github.com/%s/<gist_id> --post' % (
+            result['github_login'], result['github_login']),
+        '     (or in one step with gh: gitbills id bind-github --login %s --create-gist --post)' % result['github_login'],
+    ])
+
+
+def format_github_verify_terminal(res: dict) -> str:
+    if not res.get('ok'):
+        return 'GitBills GitHub binding verification: invalid (%s)' % display_text(res.get('reason') or 'unknown', 60)
+    return '\n'.join([
+        'GitBills GitHub binding verification: valid (%s)' % res['protocol'],
+        '  GitHub:     @%s' % res['github_login'],
+        '  Handle:     @%s' % res['handle'],
+        '  Public key: %s' % res['pubkey'],
+        '  Bound at:   %s' % res['bound_at'],
+    ])

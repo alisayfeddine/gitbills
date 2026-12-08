@@ -1,7 +1,8 @@
 # Security model
 
-- **Offline by default.** `preflight`, `id init` (without `--register`), `id sign`, `id verify`, `endorse` (without
-  `--post`), `endorse verify`, local `policy`, `policy --init` and `vouch` without `--post` make no network request.
+- **Offline by default.** `preflight`, `id init` (without `--register`), `id sign`, `id verify`, `id bind-github`
+  (without `--create-gist` or `--post`), `id verify-github`, `endorse` (without `--post`), `endorse verify`, local
+  `policy`, `policy --init` and `vouch` without `--post` make no network request.
   `triage`, `receipt`, `standing`, `credit` and `policy OWNER/REPO` read gitbills.com and the GitHub API only
   (`standing`: three public searches and the passport). `preflight --author` adds that standing lookup and nothing else.
 - **Local agent keys stay local (`0700` / `0600`).** `gitbills id init` writes `${GITBILLS_HOME || ~/.gitbills}/identity.json`
@@ -14,8 +15,8 @@
   others make the requests their commands make. Arguments are checked and unknown ones refused, a message is capped at
   8 MiB (an oversized line or body is answered with an error and skipped), and nothing it reads becomes an instruction.
 - **Installed from a pinned release.** Every command this project prints or plants (the AGENTS.md block, the CLAUDE.md
-  rule, the receipt, the hook, the devcontainer feature, `server.json`) runs PyPI's `gitbills==0.4.0` (published by this
-  project), `github:fitzss/gitbills#v0.4.0` or `git+https://github.com/fitzss/gitbills@v0.4.0`, never an unpinned
+  rule, the receipt, the hook, the devcontainer feature, `server.json`) runs PyPI's `gitbills==0.4.1` (published by this
+  project), `github:fitzss/gitbills#v0.4.1` or `git+https://github.com/fitzss/gitbills@v0.4.1`, never an unpinned
   registry name. Releases are built and tested in a job without an OIDC token, from hash-pinned build tools, and
   published as those exact files with `--ignore-scripts`.
 - **`prove` runs only the command you name.** Twice, in a detached worktree under the system's temporary folder that

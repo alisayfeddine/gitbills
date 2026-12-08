@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 - 2026-12-08
+
+- Add `gitbills id bind-github` and `gitbills id verify-github` (`gitbills-github-bind/1`) across Node and Python for dual-control cryptographic binding between a local `secp256k1` Basis Schnorr identity and a public GitHub login via a public GitHub Gist (`--gist <ID_OR_URL>` or `--create-gist` via `gh` with no shell) and `--post` cold-start credit tier lookup (`/pilot/v1/gitbills/bind-github`).
+- Export `githubBindStatement`, `signGithubBinding`, and `verifyGithubBinding` from `src/index.js` (`src/index.d.ts`) and `python/gitbills/__init__.py`.
+
 ## 0.4.0 - 2026-12-08
 
 - Add zero-dependency `secp256k1` Basis Schnorr + BLAKE2b-256 (`src/schnorr.js`, `python/gitbills/schnorr.py`) with cross-language deterministic and CSPRNG signature parity.
