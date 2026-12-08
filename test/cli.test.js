@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {main, findExecutable, detectGithubRepo, GIT_ENV, GIT_PRE, POLICY_BLOCK, HOOK_MARKER, renderHookScript} from '../src/index.js';
+import {NPX_COMMAND, UVX_COMMAND} from '../src/version.js';
 
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gitbills-'));
@@ -582,8 +583,8 @@ test('gitbills hook: install, status, uninstall, unmanaged guard, --force, and s
   const body = fs.readFileSync(hookFile, 'utf8');
   assert.equal(body, renderHookScript('pre-push'));
   assert.ok(body.includes(HOOK_MARKER));
-  assert.ok(body.includes('uvx gitbills preflight'));
-  assert.ok(body.includes('npx --yes gitbills preflight'));
+  assert.ok(body.includes(`${UVX_COMMAND} preflight`));
+  assert.ok(body.includes(`${NPX_COMMAND} preflight`));
   assert.ok(body.includes('git push --no-verify'));
   if (process.platform !== 'win32') assert.equal(fs.statSync(hookFile).mode & 0o777, 0o755);
 

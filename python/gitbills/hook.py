@@ -10,6 +10,7 @@ import sys
 
 from .local import GIT_ENV, _is_link, _local_target, find_executable, find_repo_root, safe_read_file
 from .text import decode_utf8, display_text, fail
+from .version import NPX_COMMAND, UVX_COMMAND
 
 HOOK_PROTOCOL = 'gitbills-hook/1'
 HOOK_MARKER = '# gitbills-managed-hook/1'
@@ -39,10 +40,10 @@ def render_hook_script(hook: str = 'pre-push') -> str:
         '  out=$(%s preflight </dev/null 2>&1)' % binary,
         '  rc=$?',
         'elif command -v uvx >/dev/null 2>&1; then',
-        '  out=$(uvx %s preflight </dev/null 2>&1)' % binary,
+        '  out=$(%s preflight </dev/null 2>&1)' % UVX_COMMAND,
         '  rc=$?',
         'elif command -v npx >/dev/null 2>&1; then',
-        '  out=$(npx --yes %s preflight </dev/null 2>&1)' % binary,
+        '  out=$(%s preflight </dev/null 2>&1)' % NPX_COMMAND,
         '  rc=$?',
         'else',
         '  exit 0',

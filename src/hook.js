@@ -4,6 +4,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {GIT_ENV, findExecutable, findRepoRoot, safeReadFile} from './local.js';
 import {decodeUtf8, displayText, fail} from './text.js';
+import {NPX_COMMAND, UVX_COMMAND} from './version.js';
 
 export const HOOK_PROTOCOL = 'gitbills-hook/1';
 export const HOOK_MARKER = '# gitbills-managed-hook/1';
@@ -31,10 +32,10 @@ export function renderHookScript(hook = 'pre-push') {
     `  out=$(${bin} preflight </dev/null 2>&1)`,
     '  rc=$?',
     'elif command -v uvx >/dev/null 2>&1; then',
-    `  out=$(uvx ${bin} preflight </dev/null 2>&1)`,
+    `  out=$(${UVX_COMMAND} preflight </dev/null 2>&1)`,
     '  rc=$?',
     'elif command -v npx >/dev/null 2>&1; then',
-    `  out=$(npx --yes ${bin} preflight </dev/null 2>&1)`,
+    `  out=$(${NPX_COMMAND} preflight </dev/null 2>&1)`,
     '  rc=$?',
     'else',
     '  exit 0',

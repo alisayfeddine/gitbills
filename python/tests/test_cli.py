@@ -438,8 +438,8 @@ class CliTests(unittest.TestCase):
             body = f.read()
         self.assertEqual(body, render_hook_script('pre-push'))
         self.assertIn(HOOK_MARKER, body)
-        self.assertIn('uvx gitbills preflight', body)
-        self.assertIn('npx --yes gitbills preflight', body)
+        self.assertIn('gitbills preflight', body)
+        self.assertIn('github:fitzss/gitbills#v', body)
         self.assertIn('git push --no-verify', body)
 
         self.assertEqual(json.loads(run(['hook', 'status', '--json'], cwd=self.dir)[1])['status'], 'installed')

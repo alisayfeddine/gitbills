@@ -17,7 +17,7 @@ brew install fitzss/tap/gitbills                                      # macOS / 
 gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
 claude mcp add gitbills -- uvx --from gitbills==0.3.3 gitbills mcp    # stdio MCP for Claude Code, Cursor, Cline, Windsurf
 hermes plugins install gitbills                                       # official Hermes Agent plugin catalog
-npx --yes gitbills@0.3.3 preflight                                    # Node 18+ zero-install (or github:fitzss/gitbills#v0.3.3)
+npx --yes github:fitzss/gitbills#v0.3.3 preflight                     # Node 18+ zero-install
 ```
 
 Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md)). Exit `0`: open the PR. Exit `1`: fix what it lists. Exit `2`: pass `--base`.
