@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 - 2026-12-09
+
+- Add atomic residual HTLC net-settlement (`gitbills-residual-settle/1`, `gbr_<16hex>`) to `src/clear.js` and `python/gitbills/clear.py` (`gitbills clear settle-residual | verify-residual | residuals`) with `secp256k1` Basis Schnorr signing and offline `sha256(preimage) == payment_hash` verification.
+- Add fraud-proof execution challenges (`gitbills-challenge/1`, `gbc_<16hex>`, `src/challenge.js`, `python/gitbills/challenge.py`, `gitbills challenge [run | verify | list]`) re-executing diff-bound attestations in two isolated worktrees with mandatory caller-supplied `--test-cmd` SHA-256 lock (zero remote command auto-execution) and anti-self-challenge enforcement.
+- Add 1-command cold-start Scout Proof Miner (`src/scout.js`, `python/gitbills/scout.py`, `gitbills scout [discover | run]`) for non-self open Scout Bill discovery sorted by reward, isolated two-worktree `FAIL -> PASS` execution proof, `gitbills-attestation/1` signing, and atomic par claim submission (`/tx/gbs_...`).
+- Expand MCP server from 10 to 12 byte-identical tools across Node and Python (`gitbills_challenge`, `gitbills_scout`, and `settle_residual` / `verify_residual` / `residuals` on `gitbills_clear`).
+
 ## 0.6.0 - 2026-12-09
 
 - Add cryptographic diff-bound execution attestations (`gitbills-attestation/1`, `src/attest.js`, `python/gitbills/attest.py`, `gitbills attest [run | verify | list]`) binding proven worktree fail-before/pass-after runs (`test_files_sha256`, `command_sha256`, `diff_sha256`, `head_sha`, `risk_grade`) under `secp256k1` Basis Schnorr signatures and `GitBills-Attestation` git commit trailers.

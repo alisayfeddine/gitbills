@@ -179,10 +179,12 @@ def _rm_tree(path):
         time.sleep(0.1 * i)
 
 
-def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_files=None, timeout=120, repo=None, env=None) -> dict:
-    """Prove the change committed from the merge base with `base` to HEAD: gitbills-proof/1 (see src/prove.js)."""
+def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_files=None, timeout=120, repo=None, env=None,
+                   head=None, always_run_pass_after=False) -> dict:
+    """Prove the change committed from the merge base with `base` to `head` (default HEAD): gitbills-proof/1 (see src/prove.js)."""
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
+    head_option = head
 
     def bad(message):
         fail('invalid_field', message)
@@ -202,6 +204,8 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
     bases = [*AUTO_BASES, 'main'] if base is None else [base]
     if not all(isinstance(b, str) and _BASE_RE.match(b) and '..' not in b for b in bases):
         bad('base must name one git revision.')
+    if head_option is not None and not (isinstance(head_option, str) and _BASE_RE.match(head_option) and '..' not in head_option):
+        bad('head must name one git revision.')
     named = None if test_files is None else [re.sub(r'^(?:\./)+', '', p.replace('\\', '/')) for p in test_files]
     root = find_repo_root(cwd) or cwd
     slug = None if repo is None else clean_repo(repo)
@@ -231,9 +235,24 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
     def rev(ref):
         return sha(['rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}'])
 
-    head = rev('HEAD') or fail('git_failed', 'No commit here: run this in a git checkout.')
-    base_ref = next((b for b in bases if rev(b)), None) or fail(
-        'git_failed', 'No upstream, origin or main branch: pass a base.' if base is None else '%s is not a commit here: fetch it.' % base)
+    if head_option is None:
+        head = rev('HEAD') or fail('git_failed', 'No commit here: run this in a git checkout.')
+    else:
+        head = rev(head_option) or fail('git_failed', '%s is not a commit here: fetch it.' % head_option)
+    if base is None and head_option is not None:
+        base_ref = None
+        for b in bases:
+            c = rev(b)
+            if c and sha(['merge-base', c, head]) != head:
+                base_ref = b
+                break
+        if base_ref is None:
+            base_ref = ('%s~1' % head) if rev('%s~1' % head) else next((b for b in bases if rev(b)), None)
+        if base_ref is None:
+            fail('git_failed', 'No upstream, origin, main or parent commit: pass a base.')
+    else:
+        base_ref = next((b for b in bases if rev(b)), None) or fail(
+            'git_failed', 'No upstream, origin or main branch: pass a base.' if base is None else '%s is not a commit here: fetch it.' % base)
     base_sha = rev(base_ref)
     mb = sha(['merge-base', base_sha, head]) or fail('git_failed', 'HEAD and %s share no commit.' % base_ref)
     d = g(['diff', '--raw', '-z', '--no-renames', mb, head, '--'])
@@ -310,7 +329,7 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
         return proof('no_test_changes')
     if not impl:
         return proof('no_impl_changes')
-    pr = preflight_checkout(cwd, base_sha, repo=slug, env=clean)
+    pr = preflight_checkout(cwd, base_sha, repo=slug, env=clean, head=None if head_option is None else head)
     if not pr['ok']:
         return proof('blocked_preflight', pr)
 
@@ -353,20 +372,53 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
         if kept:
             must('checkout', head, '--', *kept)
         fb = run(launch)
-        if fb['timed_out'] or fb['exit_code'] == 0:
+        if (fb['timed_out'] or fb['exit_code'] == 0) and not always_run_pass_after:
             return proof('timeout_before' if fb['timed_out'] else 'tautological_test', pr, fb)
         must('reset', '-q', '--hard', head if mb == base_sha else base_sha)
         must('clean', '-fdq')
         if mb != base_sha and not wt(['merge', '-q', '--no-commit', '--no-ff', head],
                                      ('-c', 'user.name=gitbills', '-c', 'user.email=gitbills@localhost', '-c', 'rerere.enabled=false')):
             wt(['merge', '--abort'])
-            return proof('merge_conflict', pr, fb)
+            return proof('timeout_before' if fb['timed_out'] else 'tautological_test' if fb['exit_code'] == 0 else 'merge_conflict', pr, fb)
         pa = run(launch)
+        if fb['timed_out']:
+            return proof('timeout_before', pr, fb, pa)
+        if fb['exit_code'] == 0:
+            return proof('tautological_test', pr, fb, pa)
         return proof('timeout_after' if pa['timed_out'] else 'proven' if pa['exit_code'] == 0 else 'fix_failed', pr, fb, pa)
     finally:
         g(['worktree', 'remove', '--force', tmp])
         _rm_tree(tmp)
         g(['worktree', 'prune'])
+
+
+def prove_pull_request(opts=None, **kwargs) -> dict:
+    merged = {}
+    if isinstance(opts, dict):
+        merged.update(opts)
+    merged.update(kwargs)
+    cwd = merged.get('cwd') or merged.get('repo_dir') or merged.get('repoDir') or os.getcwd()
+    shell_cmd = merged.get('shell_command')
+    if shell_cmd is None:
+        shell_cmd = merged.get('shellCommand')
+    if shell_cmd is None:
+        shell_cmd = merged.get('test_cmd')
+    if shell_cmd is None:
+        shell_cmd = merged.get('testCmd')
+    test_files = merged.get('test_files') if 'test_files' in merged else merged.get('testFiles')
+    always_pa = bool(merged.get('always_run_pass_after') or merged.get('alwaysRunPassAfter'))
+    return prove_checkout(
+        cwd=cwd,
+        base=merged.get('base'),
+        command=merged.get('command'),
+        shell_command=shell_cmd,
+        test_files=test_files,
+        timeout=120 if merged.get('timeout') is None else merged['timeout'],
+        repo=merged.get('repo'),
+        env=merged.get('env'),
+        head=merged.get('head'),
+        always_run_pass_after=always_pa,
+    )
 
 
 def format_proof_terminal(r) -> str:
@@ -382,4 +434,4 @@ def format_proof_terminal(r) -> str:
     return '\n'.join(lines)
 
 
-__all__ = ['PROOF_PROTOCOL', 'classify_proof_files', 'format_proof_terminal', 'prove_checkout']
+__all__ = ['PROOF_PROTOCOL', 'classify_proof_files', 'format_proof_terminal', 'prove_checkout', 'prove_pull_request']

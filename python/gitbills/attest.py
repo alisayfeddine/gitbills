@@ -361,6 +361,9 @@ def sign_proof_attestation(proof_result, identity, opts=None, *, deterministic: 
     }, sk, deterministic=det)
 
 
+create_attestation_from_proof = sign_proof_attestation
+
+
 def _decode_base64url_json(b64: str):
     if not isinstance(b64, str) or not _B64URL_RE.match(b64) or len(b64) % 4 == 1:
         return None

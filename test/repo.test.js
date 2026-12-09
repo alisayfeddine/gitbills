@@ -161,7 +161,8 @@ test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pyt
       ['gitbills_standing', true, false, true], ['gitbills_prove', false, false, false],
       ['gitbills_verify_bill', true, false, false], ['gitbills_credit', true, false, true],
       ['gitbills_bills', true, false, true], ['gitbills_attest', true, false, true],
-      ['gitbills_clear', true, false, true]]);
+      ['gitbills_clear', false, false, true], ['gitbills_challenge', false, false, true],
+      ['gitbills_scout', false, false, true]]);
 });
 
 test('the skill: SKILL.md at the root and in skills/gitbills are identical, with the agreed frontmatter', () => {

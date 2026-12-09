@@ -62,18 +62,22 @@ function runStage([file, args, verbatim], cwd, env, ms, secrets) {
   });
 }
 
-/** Prove the change committed from the merge base with `base` to HEAD: gitbills-proof/1 (docs/usage.md). */
-export async function proveCheckout({cwd = process.cwd(), base = null, command = null, shellCommand = null, testFiles = null, timeout = 120,
-  repo = null, env = process.env} = {}) {
+/** Prove the change committed from the merge base with `base` to `head` (default HEAD): gitbills-proof/1 (docs/usage.md). */
+export async function proveCheckout({cwd = process.cwd(), base = null, head: headOption = null, command = null, shellCommand = null,
+  testFiles = null, timeout = 120, repo = null, env = process.env, alwaysRunPassAfter = false} = {}) {
   const bad = m => fail('invalid_field', m);
   const ok = (s, n) => typeof s === 'string' && s.trim() !== '' && s.length <= n && !s.includes('\0') && !hasLoneSurrogate(s);
   if (shellCommand === null ? !(Array.isArray(command) && command.length && command.length <= 32 && command.every(a => ok(a, 512)))
     : command !== null || !ok(shellCommand, 8192)) bad('command must be 1 to 32 strings of 1 to 512 characters: the program, then its arguments.');
   if (!(Number.isSafeInteger(timeout) && timeout >= 1 && timeout <= 600)) bad('timeout must be 1 to 600 seconds.');
   if (testFiles !== null && !(Array.isArray(testFiles) && testFiles.length <= 64 && testFiles.every(p => ok(p, 4096)))) bad('test_files must be at most 64 paths.');
+  const revSyntax = r => typeof r === 'string' && /^[A-Za-z0-9_@][A-Za-z0-9._\/@{}~^+-]{0,254}$/.test(r) && !r.includes('..');
   const bases = base === null ? [...AUTO_BASES, 'main'] : [base];
-  if (!bases.every(b => typeof b === 'string' && /^[A-Za-z0-9_@][A-Za-z0-9._\/@{}~^+-]{0,254}$/.test(b) && !b.includes('..'))) {
+  if (!bases.every(revSyntax)) {
     bad('base must name one git revision.');
+  }
+  if (headOption !== null && !revSyntax(headOption)) {
+    bad('head must name one git revision.');
   }
   const named = testFiles?.map(p => p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')) ?? null;
   const root = findRepoRoot(cwd) ?? cwd;
@@ -91,8 +95,17 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
   const g = (args, o) => runGit(git, args, {cwd: root, env: clean, ...o});
   const sha = args => { const r = g(args); const s = r.ok ? decodeUtf8(r.bytes).trim() : ''; return /^[0-9a-f]{40,64}$/.test(s) ? s : null; };
   const rev = ref => sha(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
-  const head = rev('HEAD') ?? fail('git_failed', 'No commit here: run this in a git checkout.');
-  const baseRef = bases.find(rev) ?? fail('git_failed', base === null ? 'No upstream, origin or main branch: pass a base.' : `${base} is not a commit here: fetch it.`);
+  const head = headOption === null
+    ? (rev('HEAD') ?? fail('git_failed', 'No commit here: run this in a git checkout.'))
+    : (rev(headOption) ?? fail('git_failed', `${headOption} is not a commit here: fetch it.`));
+  let baseRef;
+  if (base === null && headOption !== null) {
+    baseRef = bases.find(b => { const c = rev(b); return c && sha(['merge-base', c, head]) !== head; })
+      ?? (rev(`${head}~1`) ? `${head}~1` : bases.find(rev));
+    if (!baseRef) fail('git_failed', 'No upstream, origin, main or parent commit: pass a base.');
+  } else {
+    baseRef = bases.find(rev) ?? fail('git_failed', base === null ? 'No upstream, origin or main branch: pass a base.' : `${base} is not a commit here: fetch it.`);
+  }
   const baseSha = rev(baseRef);
   const mb = sha(['merge-base', baseSha, head]) ?? fail('git_failed', `HEAD and ${baseRef} share no commit.`);
   const d = g(['diff', '--raw', '-z', '--no-renames', mb, head, '--']);
@@ -143,7 +156,7 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
   if (!deleted.size) return proof('empty_diff');
   if (!test_files.length) return proof('no_test_changes');
   if (!impl_files.length) return proof('no_impl_changes');
-  const pr = preflightCheckout({cwd, base: baseSha, repo: slug, env: clean});
+  const pr = preflightCheckout({cwd, base: baseSha, head: headOption === null ? null : head, repo: slug, env: clean});
   if (!pr.ok) return proof('blocked_preflight', pr);
 
   // git writes every file (links and submodules too), with literal pathspecs and no hooks. argv runs without a shell; a
@@ -174,21 +187,40 @@ export async function proveCheckout({cwd = process.cwd(), base = null, command =
     if (gone.length) must('rm', '-q', '-f', '--', ...gone);
     if (kept.length) must('checkout', head, '--', ...kept);
     const fb = await run();
-    if (fb.timed_out || fb.exit_code === 0) return proof(fb.timed_out ? 'timeout_before' : 'tautological_test', pr, fb);
+    if ((fb.timed_out || fb.exit_code === 0) && !alwaysRunPassAfter) {
+      return proof(fb.timed_out ? 'timeout_before' : 'tautological_test', pr, fb);
+    }
     must('reset', '-q', '--hard', mb === baseSha ? head : baseSha);
     must('clean', '-fdq');
     if (mb !== baseSha && !wt(['merge', '-q', '--no-commit', '--no-ff', head], ['-c', 'user.name=gitbills', '-c', 'user.email=gitbills@localhost',
       '-c', 'rerere.enabled=false'])) {
       wt(['merge', '--abort']);
-      return proof('merge_conflict', pr, fb);
+      return proof(fb.timed_out ? 'timeout_before' : fb.exit_code === 0 ? 'tautological_test' : 'merge_conflict', pr, fb);
     }
     const pa = await run();
+    if (fb.timed_out) return proof('timeout_before', pr, fb, pa);
+    if (fb.exit_code === 0) return proof('tautological_test', pr, fb, pa);
     return proof(pa.timed_out ? 'timeout_after' : pa.exit_code === 0 ? 'proven' : 'fix_failed', pr, fb, pa);
   } finally {
     g(['worktree', 'remove', '--force', tmp]);
     try { fs.rmSync(tmp, {recursive: true, force: true, maxRetries: 3, retryDelay: 100}); } catch { /* pruned below */ }
     g(['worktree', 'prune']);
   }
+}
+
+export async function provePullRequest(opts = {}) {
+  return proveCheckout({
+    cwd: opts.cwd ?? opts.repoDir ?? opts.repo_dir ?? process.cwd(),
+    base: opts.base ?? null,
+    head: opts.head ?? null,
+    command: opts.command ?? null,
+    shellCommand: opts.shellCommand ?? opts.shell_command ?? opts.testCmd ?? opts.test_cmd ?? null,
+    testFiles: opts.testFiles ?? opts.test_files ?? null,
+    timeout: opts.timeout ?? 120,
+    repo: opts.repo ?? null,
+    env: opts.env ?? process.env,
+    alwaysRunPassAfter: Boolean(opts.alwaysRunPassAfter ?? opts.always_run_pass_after),
+  });
 }
 
 /** A proof as terminal lines. */

@@ -43,8 +43,10 @@ export function fetchStanding(login: string, options?: {origin?: string; githubA
   Promise<Record<string, unknown>>;
 export function fetchRemotePolicy(repo: string, options?: {origin?: string; githubApi?: string; token?: string | null}):
   Promise<{repo: string; source: string; text: string | null; server: Record<string, unknown> | null}>;
-export function proveCheckout(options: {cwd?: string; command?: string[]; shellCommand?: string; base?: string; testFiles?: string[];
-  timeout?: number; repo?: string; env?: Record<string, string | undefined>}): Promise<Record<string, unknown>>;
+export function proveCheckout(options: {cwd?: string; command?: string[]; shellCommand?: string; base?: string; head?: string;
+  testFiles?: string[]; timeout?: number; repo?: string; env?: Record<string, string | undefined>;
+  alwaysRunPassAfter?: boolean}): Promise<Record<string, unknown>>;
+export function provePullRequest(options: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function renderHookScript(hook?: 'pre-push' | 'pre-commit'): string;
 export function hookStatus(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; env?: Record<string, string | undefined>}): HookReport;
 export function installHook(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; force?: boolean;
@@ -65,6 +67,9 @@ export const HTLC_REVEAL_PROTOCOL: 'gitbills-htlc-reveal/1';
 export const ATTESTATION_PROTOCOL: 'gitbills-attestation/1';
 export const ATTESTATION_RISK_GRADES: readonly ['A', 'B', 'C', 'D', 'F'];
 export const CLEARING_BATCH_PROTOCOL: 'gitbills-clearing-batch/1';
+export const RESIDUAL_SETTLE_PROTOCOL: 'gitbills-residual-settle/1';
+export const CHALLENGE_PROTOCOL: 'gitbills-challenge/1';
+export const CHALLENGE_OUTCOMES: readonly ['corroborated', 'disputed'];
 export const OBLIGATION_KINDS: readonly ['issue_bill', 'scout_bill', 'endorsement'];
 export const BILL_BACKING_TIERS: readonly ['credit', 'portable_cover', 'pow_htlc'];
 export const BILL_STATUSES: readonly ['open', 'claimed_merged'];
@@ -141,6 +146,8 @@ export function signAttestation(fields: Record<string, unknown>, secretKey?: str
 export function signProofAttestation(proofResult: Record<string, unknown>, identity: Record<string, unknown> | string | Uint8Array,
   options?: {repo?: string | null; pr_number?: number; prNumber?: number; network?: string; attestation_id?: string;
     attestationId?: string; created_at?: string; createdAt?: string; deterministic?: boolean}): ExecutionAttestation;
+export function createAttestationFromProof(proofResult: Record<string, unknown>, identity: Record<string, unknown> | string | Uint8Array,
+  options?: Record<string, unknown>): ExecutionAttestation;
 export function verifyAttestation(input: unknown): Record<string, unknown>;
 export function formatAttestationTrailer(att: Record<string, unknown>): string;
 export function parseAttestationTrailer(text: string): Record<string, unknown> | null;
@@ -184,5 +191,36 @@ export interface ClearingBatch {protocol: 'gitbills-clearing-batch/1'; network: 
 export function solveMultilateralClearing(obligations: ClearingObligation[], options?: {network?: string}): ClearingBatch;
 export function verifyClearingBatch(batch: unknown): Record<string, unknown>;
 export function fetchClearing(options?: {origin?: string}): Promise<Record<string, unknown>>;
+export interface ResidualSettlement {protocol: 'gitbills-residual-settle/1'; network: string; residual_id: string;
+  batch_sha256: string; debtor_handle: string; payer_handle: string; payer_pubkey: string; creditor_handle: string;
+  amount_units: number; payment_hash: string; preimage: string; settled_at: string; signature: string}
+export function createResidualId(): string;
+export function residualSettleStatement(rec: Record<string, unknown>): string;
+export function createResidualSettlement(fields: Record<string, unknown>, secretKey?: unknown,
+  signOptions?: {deterministic?: boolean}): ResidualSettlement;
+export function verifyResidualSettlement(rec: unknown): Record<string, unknown>;
+export function postResidualSettlement(rec: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchResidualSettlements(options?: {batchSha256?: string | null; origin?: string}): Promise<Record<string, unknown>>;
+export interface ExecutionChallenge {protocol: 'gitbills-challenge/1'; network: string; challenge_id: string;
+  target_attestation_id: string; repo: string | null; challenger_handle: string; challenger_pubkey: string;
+  base_sha: string; head_sha: string; observed_diff_sha256: string; command_sha256: string;
+  observed_fail_before_exit: number; observed_pass_after_exit: number; outcome: 'corroborated' | 'disputed';
+  created_at: string; signature: string}
+export function createChallengeId(): string;
+export function classifyChallengeOutcome(fields: Record<string, unknown>): 'corroborated' | 'disputed';
+export function challengeStatement(ch: Record<string, unknown>): string;
+export function createChallenge(fields: Record<string, unknown>, secretKey?: unknown,
+  signOptions?: {deterministic?: boolean}): ExecutionChallenge;
+export function verifyChallenge(ch: unknown, options?: {targetDiffSha256?: string | null;
+  targetAttestation?: Record<string, unknown> | null}): Record<string, unknown>;
+export function postChallenge(ch: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function runChallenge(options: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function fetchChallenges(options?: {attestationId?: string | null; repo?: string | null;
+  outcome?: 'corroborated' | 'disputed' | null; origin?: string}): Promise<Record<string, unknown>>;
+export function discoverScoutBills(options?: {repo?: string | null; limit?: number; identityFile?: string | null;
+  origin?: string}): Promise<Record<string, unknown>>;
+export function verifyScoutClaimReady(bundle: {scout_bill?: unknown; attestation?: unknown},
+  options?: {nowMs?: number | null}): Record<string, unknown>;
+export function runScoutMiner(options: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

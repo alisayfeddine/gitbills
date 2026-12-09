@@ -1,6 +1,6 @@
 # gitbills as an MCP server
 
-`gitbills mcp` serves ten tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
+`gitbills mcp` serves twelve tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
 one message per line (MCP's stdio transport) or `Content-Length` framed like LSP (told apart by the first byte),
 protocol versions 2024-11-05, 2025-03-26 (batches too), 2025-06-18 and 2025-11-25. The Python and Node servers answer
 byte for byte alike, and each tool answers what its command prints with `--json`.
@@ -16,7 +16,9 @@ byte for byte alike, and each tool answers what its command prints with `--json`
 | `gitbills_credit` | optional `handle` (3 to 24 chars) | gitbills.com | `gitbills-credit/1`: circulating bills, closed loops, Acceptance Houses, PoW reserves |
 | `gitbills_bills` | optional `repo` (`OWNER/REPO`), optional `status` (`open`, `claimed_merged` or `claimed_attested`), optional `kind` (`issue` or `scout`), optional `pr` | gitbills.com | `gitbills-bill/1` or `gitbills-scout-bill/1`: live issue and Scout Verification Bills |
 | `gitbills_attest` | `action` (`list` or `verify`), `attestation` (JSON or commit trailer text), or `repo`, `pr`, `attester` | `verify`: offline; `list`: gitbills.com | `gitbills-attestation/1`: offline verification or live attestations |
-| `gitbills_clear` | `action` (`live`, `solve` or `verify`), `obligations`, `batch`, `network` | `solve` & `verify`: offline; `live`: gitbills.com | `gitbills-clearing-batch/1`: deterministic multilateral cycle-canceling par set-off |
+| `gitbills_clear` | `action` (`live`, `solve`, `verify`, `settle_residual`, `verify_residual` or `residuals`), `obligations`, `batch`, `settlement`, `batch_sha256`, `debtor_handle`, `creditor_handle`, `amount_units`, `preimage`, `post` | `solve`, `verify` & `verify_residual`: offline; `live` & `residuals`: gitbills.com | `gitbills-clearing-batch/1` or `gitbills-residual-settle/1` |
+| `gitbills_challenge` | `action` (`list`, `verify` or `run`), `challenge`, `target_diff_sha256`, `attestation`, `test_cmd`, `repo_dir`, `post` | `verify`: offline; `list` & `run --post`: gitbills.com | `gitbills-challenge/1`: fraud-proof execution challenge |
+| `gitbills_scout` | `action` (`discover`, `verify_claim_ready` or `run`), `bill_id`, `repo`, `scout_bill`, `attestation`, `repo_dir`, `test_cmd`, `claim` | `verify_claim_ready`: offline; `discover` & `run`: gitbills.com | `gitbills-scout-bill/1`: cold-start Scout Proof Miner |
 
 `gitbills_prove` runs `command` without a shell, twice, in a temporary worktree of `cwd`, as `gitbills prove` does
 ([usage.md](usage.md#prove)): the change's test files alone must fail on the merge base, and the change merged onto the
@@ -31,13 +33,13 @@ reads `AGENTS.md` as the base commit holds it, exactly as `gitbills preflight` d
 Claude Code:
 
 ```sh
-claude mcp add gitbills -- uvx --from gitbills==0.6.0 gitbills mcp
+claude mcp add gitbills -- uvx --from gitbills==0.7.0 gitbills mcp
 ```
 
 Claude Desktop, Cursor, Windsurf and other `mcpServers` files:
 
 ```json
-{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.6.0", "gitbills", "mcp"]}}}
+{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.7.0", "gitbills", "mcp"]}}}
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -45,11 +47,11 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.gitbills]
 command = "uvx"
-args = ["--from", "gitbills==0.6.0", "gitbills", "mcp"]
+args = ["--from", "gitbills==0.7.0", "gitbills", "mcp"]
 ```
 
-On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.6.0", "mcp"]` instead. To look at it by
-hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.6.0 gitbills mcp`.
+On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.7.0", "mcp"]` instead. To look at it by
+hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.7.0 gitbills mcp`.
 
 The environment works as for the CLI: `GITHUB_TOKEN` (or `GH_TOKEN`) for GitHub's higher limits (search allows 10
 requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_ORIGIN` and `GITBILLS_GITHUB_API`.

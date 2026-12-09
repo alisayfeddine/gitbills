@@ -19,4 +19,6 @@ export * from './credit.js';
 export * from './attest.js';
 export * from './bill.js';
 export * from './clear.js';
+export * from './challenge.js';
+export * from './scout.js';
 export {main} from './cli.js';

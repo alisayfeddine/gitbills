@@ -322,6 +322,8 @@ export function signProofAttestation(proofResult, identity, opts = {}) {
   });
 }
 
+export const createAttestationFromProof = signProofAttestation;
+
 function decodeBase64UrlJson(b64) {
   if (typeof b64 !== 'string' || !B64URL_RE.test(b64) || b64.length % 4 === 1) return null;
   let bytes;

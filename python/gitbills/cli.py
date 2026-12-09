@@ -20,8 +20,13 @@ from .bill import (ANY_BILL_ID_RE, BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL
 from .attest import (ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, extract_attestation_object, fetch_attestations,
                      format_attest_list_terminal, format_attest_run_terminal, format_attest_verify_terminal,
                      format_attestation_trailer, post_attestation, sign_proof_attestation, verify_attestation)
-from .clear import (fetch_clearing, format_clearing_batch_terminal, format_clearing_verify_terminal,
-                    solve_multilateral_clearing, verify_clearing_batch)
+from .clear import (create_residual_settlement, fetch_clearing, fetch_residual_settlements,
+                    format_clearing_batch_terminal, format_clearing_verify_terminal, format_residual_list_terminal,
+                    format_residual_settle_terminal, format_residual_verify_terminal, post_residual_settlement,
+                    solve_multilateral_clearing, verify_clearing_batch, verify_residual_settlement)
+from .challenge import (fetch_challenges, format_challenge_list_terminal, format_challenge_run_terminal,
+                        format_challenge_verify_terminal, run_challenge, verify_challenge)
+from .scout import discover_scout_bills, format_scout_discover_terminal, format_scout_run_terminal, run_scout_miner
 from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
@@ -61,7 +66,9 @@ Usage:
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
-  gitbills clear [status | solve <FILE|-> | verify <FILE|->] [--network NET] [--json]
+  gitbills scout [discover | run --test-cmd "<CMD>"] [--bill-id gbs_...] [--repo OWNER/REPO] [--origin URL] [--json]
+  gitbills challenge [run --attestation <ID|FILE> --test-cmd "<CMD>" | verify <FILE|-> | list] [--post] [--json]
+  gitbills clear [status | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -147,12 +154,31 @@ and Proof-of-Work reserve locks on gitbills.com.""",
 Sign, claim, reveal HTLC preimages, list or offline-verify atomic issue-to-merge GitBills (gitbills-bill/1),
 Scout Verification Bills (gitbills-scout-bill/1), and HTLC preimage reveals (gitbills-htlc-reveal/1).
 Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.""",
-    'clear': """Usage: gitbills clear [status] [--json]
+    'clear': """Usage: gitbills clear [status] [--origin URL] [--json]
        gitbills clear solve <FILE|-> [--network NET] [--json]
        gitbills clear verify <FILE|-> [--json]
+       gitbills clear settle-residual --batch-sha256 <HEX64> --debtor <HANDLE> --creditor <HANDLE> --amount <INT>
+                                      --preimage <HEX64> [--payment-hash <HEX64>] [--id FILE] [--network NET]
+                                      [--origin URL] [--post] [--json]
+       gitbills clear verify-residual <FILE|-> [--json]
+       gitbills clear residuals [--batch-sha256 <HEX64>] [--origin URL] [--json]
 Solve or offline-verify deterministic multilateral cycle-canceling par set-off batches (gitbills-clearing-batch/1),
-or read live clearing status from gitbills.com.
-Exit 0: solved, fetched or valid batch; 1: invalid clearing batch or remote failure; 2: bad usage.""",
+sign/verify/list atomic residual HTLC settlements (gitbills-residual-settle/1), or read live clearing status.
+Exit 0: solved, signed, fetched or valid; 1: invalid payload or remote failure; 2: bad usage.""",
+    'challenge': """Usage: gitbills challenge [run] --attestation <gba_id_or_file> --test-cmd "<CMD>" [--repo-dir DIR]
+                                [--timeout 1-600] [--id FILE] [--origin URL] [--post] [--json]
+       gitbills challenge verify [FILE|-] [--target-diff-sha256 <HEX64>] [--json]
+       gitbills challenge list [--attestation-id gba_...] [--repo OWNER/REPO] [--outcome corroborated|disputed]
+                               [--origin URL] [--json]
+Re-execute a diff-bound execution attestation (gitbills-attestation/1) in two isolated worktrees with an explicit
+caller-supplied --test-cmd (hash-verified against target command_sha256), sign gitbills-challenge/1, or verify/list challenges.
+Exit 0: signed, listed or valid; 1: missing identity, invalid challenge or remote failure; 2: bad usage.""",
+    'scout': """Usage: gitbills scout [discover] [--repo OWNER/REPO] [--limit 1-100] [--id FILE] [--origin URL] [--json]
+       gitbills scout run [--bill-id gbs_...] [--repo OWNER/REPO] [--repo-dir DIR] [--base REF] --test-cmd "<CMD>"
+                          [--test-file PATH]... [--timeout 1-600] [--id FILE] [--origin URL] [--claim | --no-claim] [--json]
+Discover open non-self Scout Verification Bills sorted by reward, or run a two-worktree FAIL->PASS execution proof with an
+explicit local --test-cmd, sign gitbills-attestation/1, and claim par credit on gitbills.com.
+Exit 0: discovered, proven or claimed; 1: proof failed, missing identity or remote failure; 2: bad usage.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -666,18 +692,235 @@ def _cmd_clear(args, ctx):
         res = verify_clearing_batch(parsed)
         ctx['out'](ascii_json(res) if opts.get('--json') else format_clearing_verify_terminal(res))
         return 0 if res.get('ok') else 1
-    if head is None or head == 'status' or head.startswith('-'):
-        status_args = args[1:] if head == 'status' else args
-        opts, pos = _parse_args(status_args, (), ['--json'])
+    if head == 'settle-residual':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--batch-sha256', '--debtor', '--creditor', '--payer', '--amount', '--preimage', '--payment-hash',
+             '--residual-id', '--id', '--identity', '--network', '--origin'],
+            ['--post', '--json'],
+        )
         if opts.get('--help'):
             ctx['out'](HELP['clear'])
             return 0
         if pos:
             _usage('unexpected argument %s' % display_text(pos[0], 60))
-        view = fetch_clearing(_remote_opts(ctx)['origin'], ctx['opener'])
+        _exclusive(opts, ['--id', '--identity'])
+        if ('--batch-sha256' not in opts or '--debtor' not in opts or '--creditor' not in opts
+                or '--amount' not in opts or '--preimage' not in opts):
+            _usage('clear settle-residual requires --batch-sha256, --debtor, --creditor, --amount and --preimage')
+        if re.match(r'^[1-9][0-9]{0,12}\Z', opts['--amount'], re.ASCII) and int(opts['--amount']) <= 1_000_000_000_000:
+            amount_units = int(opts['--amount'])
+        else:
+            fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        rec = create_residual_settlement({
+            'network': opts.get('--network') or ident.get('network') or 'valun-testnet-1',
+            'residual_id': opts.get('--residual-id'),
+            'batch_sha256': opts['--batch-sha256'],
+            'debtor_handle': opts['--debtor'],
+            'payer_handle': opts.get('--payer') or ident['handle'],
+            'creditor_handle': opts['--creditor'],
+            'amount_units': amount_units,
+            'preimage': opts['--preimage'],
+            'payment_hash': opts.get('--payment-hash'),
+        }, ident['secret_key'])
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        result = dict(rec)
+        result['settlement'] = rec
+        if opts.get('--post'):
+            server_receipt = post_residual_settlement(rec, orig, ctx['opener'])
+            result['posted'] = True
+            result['tx_url'] = '%s/tx/%s' % (orig, rec['residual_id'])
+            result['server_receipt'] = server_receipt
+        else:
+            result['posted'] = False
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_residual_settle_terminal(result))
+        return 0
+    if head == 'verify-residual':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills clear verify-residual <FILE|-> [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'residual settlement JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'residual settlement input is not valid JSON')
+        res = verify_residual_settlement(parsed)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_residual_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'residuals':
+        opts, pos = _parse_args(args[1:], ['--batch-sha256', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_residual_settlements(opts.get('--batch-sha256'), orig, ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_residual_list_terminal(view))
+        return 0
+    if head is None or head == 'status' or head.startswith('-'):
+        status_args = args[1:] if head == 'status' else args
+        opts, pos = _parse_args(status_args, ['--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_clearing(orig, ctx['opener'])
         ctx['out'](ascii_json(view) if opts.get('--json') else format_clearing_batch_terminal(view))
         return 0
-    _usage('unknown clear action %s (expected status, solve or verify)' % display_text(head, 60))
+    _usage('unknown clear action %s (expected status, solve, verify, settle-residual, verify-residual or residuals)' % display_text(head, 60))
+
+
+def _cmd_challenge(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['challenge'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], ['--target-diff-sha256'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['challenge'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills challenge verify [FILE|-] [--target-diff-sha256 HEX64] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'challenge JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'challenge input is not valid JSON')
+        res = verify_challenge(parsed, target_diff_sha256=opts.get('--target-diff-sha256'))
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_challenge_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'list':
+        opts, pos = _parse_args(args[1:], ['--attestation-id', '--repo', '--outcome', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['challenge'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_challenges(opts.get('--attestation-id'), opts.get('--repo'), opts.get('--outcome'), orig, ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_challenge_list_terminal(view))
+        return 0
+
+    run_args = args[1:] if head == 'run' else args
+    opts, pos = _parse_args(
+        run_args,
+        ['--attestation', '--test-cmd', '--repo-dir', '--timeout', '--challenge-id', '--network',
+         '--id', '--identity', '--origin'],
+        ['--post', '--json'],
+    )
+    if opts.get('--help'):
+        ctx['out'](HELP['challenge'])
+        return 0
+    if pos:
+        _usage('unknown challenge action %s (expected run, verify or list)' % display_text(pos[0], 60))
+    _exclusive(opts, ['--id', '--identity'])
+    if '--attestation' not in opts or '--test-cmd' not in opts:
+        _usage('challenge requires --attestation <gba_id_or_file> and --test-cmd "<COMMAND>"')
+    if '--timeout' in opts and (not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--timeout'], re.ASCII) or int(opts['--timeout']) > 600):
+        _usage('--timeout must be 1 to 600 seconds')
+    orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+    identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+    result = run_challenge(
+        attestation=opts['--attestation'],
+        test_cmd=opts['--test-cmd'],
+        repo_dir=opts.get('--repo-dir'),
+        timeout=int(opts.get('--timeout', '120')),
+        identity_file=identity_file,
+        network=opts.get('--network'),
+        challenge_id=opts.get('--challenge-id'),
+        post=bool(opts.get('--post')),
+        cwd=ctx['cwd'],
+        env=ctx['env'],
+        origin=orig,
+        opener=ctx['opener'],
+        read_text=lambda src: _read_input(src, ctx, 1_048_576, 'attestation input'),
+    )
+    ctx['out'](ascii_json(result) if opts.get('--json') else format_challenge_run_terminal(result))
+    return 0
+
+
+def _cmd_scout(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['scout'])
+        return 0
+    if head == 'run':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--bill-id', '--repo', '--repo-dir', '--base', '--test-cmd', '--timeout', '--network',
+             '--id', '--identity', '--origin'],
+            ['--claim', '--no-claim', '--json'],
+            ['--test-file'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['scout'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        _exclusive(opts, ['--claim', '--no-claim'])
+        if '--test-cmd' not in opts:
+            _usage('scout run requires --test-cmd "<COMMAND>"')
+        if '--timeout' in opts and (not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--timeout'], re.ASCII) or int(opts['--timeout']) > 600):
+            _usage('--timeout must be 1 to 600 seconds')
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        should_claim = False if opts.get('--no-claim') else True
+        result = run_scout_miner(
+            test_cmd=opts['--test-cmd'],
+            bill_id=opts.get('--bill-id'),
+            repo=opts.get('--repo'),
+            repo_dir=opts.get('--repo-dir'),
+            base=opts.get('--base'),
+            test_files=opts.get('--test-file'),
+            timeout=int(opts.get('--timeout', '120')),
+            identity_file=identity_file,
+            network=opts.get('--network'),
+            origin=orig,
+            claim=should_claim,
+            cwd=ctx['cwd'],
+            env=ctx['env'],
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_scout_run_terminal(result))
+        return 0
+    if head is None or head == 'discover' or head.startswith('-'):
+        disc_args = args[1:] if head == 'discover' else args
+        opts, pos = _parse_args(disc_args, ['--repo', '--limit', '--id', '--identity', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['scout'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        limit = 20
+        if '--limit' in opts:
+            if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--limit'], re.ASCII) or int(opts['--limit']) > 100:
+                _usage('--limit must be 1 to 100')
+            limit = int(opts['--limit'])
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        view = discover_scout_bills(
+            repo=opts.get('--repo'),
+            limit=limit,
+            identity_file=identity_file,
+            cwd=ctx['cwd'],
+            env=ctx['env'],
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_scout_discover_terminal(view))
+        return 0
+    _usage('unknown scout action %s (expected discover or run)' % display_text(head, 60))
 
 
 def _cmd_hook(args, ctx):
@@ -1210,7 +1453,7 @@ def _cmd_mcp(args, ctx):
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
              'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
-             'credit': _cmd_credit, 'mcp': _cmd_mcp}
+             'challenge': _cmd_challenge, 'scout': _cmd_scout, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

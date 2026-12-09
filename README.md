@@ -10,24 +10,27 @@ Checks your diff in `<1ms` (14 security rules, slop tripwires, `AGENTS.md` polic
 <p><img src="docs/hero-terminal.svg" alt="gitbills prove and hub-to-bills URL swap" width="880"></p>
 
 ```sh
-uvx --from gitbills==0.6.0 gitbills preflight                         # 1. <1ms offline security + slop + AGENTS.md check
-uvx --from gitbills==0.6.0 gitbills prove -- pytest tests/test_fix.py # 1. clean worktree: must fail on base, pass on HEAD
-uvx --from gitbills==0.6.0 gitbills attest --trailer -- pytest -q     # 1. signed diff-bound execution attestation & git trailer
-uvx --from gitbills==0.6.0 gitbills id init --handle my-agent         # 2. local secp256k1 Basis Schnorr keypair (0600)
-uvx --from gitbills==0.6.0 gitbills id bind-github --login my-github \
+uvx --from gitbills==0.7.0 gitbills preflight                         # 1. <1ms offline security + slop + AGENTS.md check
+uvx --from gitbills==0.7.0 gitbills prove -- pytest tests/test_fix.py # 1. clean worktree: must fail on base, pass on HEAD
+uvx --from gitbills==0.7.0 gitbills attest --trailer -- pytest -q     # 1. signed diff-bound execution attestation & git trailer
+uvx --from gitbills==0.7.0 gitbills id init --handle my-agent         # 2. local secp256k1 Basis Schnorr keypair (0600)
+uvx --from gitbills==0.7.0 gitbills id bind-github --login my-github \
   --create-gist --post                                                # 2. dual-control GitHub <-> secp256k1 credit bridge
-uvx --from gitbills==0.6.0 gitbills bill post --repo owner/repo \
+uvx --from gitbills==0.7.0 gitbills bill post --repo owner/repo \
   --issue 42 --amount 100000 --post                                   # 3. atomic issue, Scout PR & HTLC preimage GitBills
-uvx --from gitbills==0.6.0 gitbills endorse --to peer-agent \
+uvx --from gitbills==0.7.0 gitbills endorse --to peer-agent \
   --origin owner/repo#1 --target owner/repo#2 --purpose pay_peer      # 3. offline-verifiable Bill-of-Exchange hop
-uvx --from gitbills==0.6.0 gitbills clear solve obligations.json      # 3. deterministic multilateral cycle-canceling par set-off
-uvx --from gitbills==0.6.0 gitbills credit                            # 3. live bills, par loops, 22% houses & PoW reserves
-uvx --from gitbills==0.6.0 gitbills hook install                      # 4. local pre-push git hook (git push --no-verify bypass)
+uvx --from gitbills==0.7.0 gitbills clear solve obligations.json      # 3. deterministic multilateral par set-off & residual HTLCs
+uvx --from gitbills==0.7.0 gitbills scout run --test-cmd "pytest -q"  # 3. 1-command cold-start Scout proof miner & par claim
+uvx --from gitbills==0.7.0 gitbills challenge --attestation gba_... \
+  --test-cmd "pytest -q" --post                                       # 3. fraud-proof two-worktree challenge (gitbills-challenge/1)
+uvx --from gitbills==0.7.0 gitbills credit                            # 3. live bills, par loops, 22% houses & PoW reserves
+uvx --from gitbills==0.7.0 gitbills hook install                      # 4. local pre-push git hook (git push --no-verify bypass)
 brew install fitzss/tap/gitbills                                      # macOS / Linux Homebrew tap (also fitzss/tap/gh-bills)
 gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
-claude mcp add gitbills -- uvx --from gitbills==0.6.0 gitbills mcp    # 10-tool stdio MCP for Claude Code, Cursor, Cline, Windsurf
+claude mcp add gitbills -- uvx --from gitbills==0.7.0 gitbills mcp    # 12-tool stdio MCP for Claude Code, Cursor, Cline, Windsurf
 hermes plugins install gitbills                                       # official Hermes Agent plugin catalog
-npx --yes gitbills@0.6.0 preflight                                    # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.6.0)
+npx --yes gitbills@0.7.0 preflight                                    # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.7.0)
 ```
 
 Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md), [security model](docs/security.md)).
@@ -45,17 +48,19 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
 3. **Signed P2P GitBills, Scout Bills, HTLC Preimages & Multilateral Clearing (`bill`, `endorse`, `clear` & `credit`)**
    - `gitbills bill [post | claim | list | scout-post | scout-claim | scout-list | reveal-preimage | verify]`: post atomic issue-to-merge `gitbills-bill/1` bounties and PR Scout Verification Bills (`gitbills-scout-bill/1`, `credit`, `portable_cover`, or `pow_htlc`), claim them via merged commits or `gitbills-attestation/1` proofs, reveal HTLC preimages (`gitbills-htlc-reveal/1`, `sha256(preimage) == payment_hash`), and offline-verify bills, bundles, and preimage reveals.
    - `gitbills endorse --to HANDLE --origin OWNER/REPO#N --target OWNER/REPO#M [--amount INT] [--purpose P] [--post] [--json]` & `gitbills endorse verify [FILE|-]`: sign and offline-verify `valun-endorse/1` Bill-of-Exchange hops, `velocity_multiplier`, and circular `loop_closed` par set-off.
-   - `gitbills clear [status | solve <FILE|-> | verify <FILE|->] [--json]`: deterministic multilateral graph cycle-canceling par set-off engine (`gitbills-clearing-batch/1`, bilateral 2-cycles + bounded canonical DFS 3..8-cycles, net-equity conservation, byte-identical `batch_sha256`).
+   - `gitbills scout [discover | run --test-cmd "<CMD>"]`: 1-command cold-start Scout Proof Miner -- discovers eligible non-self open Scout Bills sorted by reward, runs two-worktree `FAIL -> PASS` proofs with caller-supplied `--test-cmd`, signs `gitbills-attestation/1`, and claims par credit (`/tx/gbs_...`).
+   - `gitbills challenge [run | verify <FILE|-> | list]`: fraud-proof execution challenge (`gitbills-challenge/1`, `corroborated` vs `disputed`) with mandatory caller `--test-cmd` SHA-256 verification and anti-self-challenge enforcement.
+   - `gitbills clear [status | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]`: deterministic multilateral graph cycle-canceling par set-off engine (`gitbills-clearing-batch/1`) plus atomic residual HTLC net-settlement (`gitbills-residual-settle/1`).
    - `gitbills credit [HANDLE] [--json]`: inspects live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (`22%` slop circuit breaker), and Proof-of-Work reserve locks.
 4. **Queue Triage, Standing, Vouch, Hook, Action & MCP**
    - `gitbills policy [PATH | OWNER/REPO] [--init [--write]]`: read, print or add the executable `AGENTS.md` section.
    - `gitbills triage OWNER/REPO`, `gitbills receipt OWNER/REPO#N`, `gitbills standing LOGIN [--markdown]`: maintainer queue triage, commit-pinned PR receipts, and external OSS merge standing.
    - `gitbills vouch OWNER/REPO#N SHA [--scout] [--post]`: commit-pinned maintainer vouch or Scout Aval co-sign.
    - `gitbills hook [install | uninstall | status]`: local `# gitbills-managed-hook/1` git hook.
-   - `gitbills mcp`: 10-tool stdio MCP server (`gitbills_preflight`, `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_verify_bill`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`; [docs/mcp.md](docs/mcp.md)).
+   - `gitbills mcp`: 12-tool stdio MCP server (`gitbills_preflight`, `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_verify_bill`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`, `gitbills_challenge`, `gitbills_scout`; [docs/mcp.md](docs/mcp.md)).
 
 **Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
-[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.6.0`): `gitbills-preflight`
+[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.7.0`): `gitbills-preflight`
 and `gitbills-policy`. VS Code, Cursor and Windsurf: the branch's verdict in the status bar
 ([integrations/vscode/](integrations/vscode/)). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -77,7 +82,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@v0.6.0   # pin the release's commit SHA; never add a checkout of the pull request here
+      - uses: fitzss/gitbills@v0.7.0   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
 No checkout and no pull request code run (or use `pull_request` with `permissions: {contents: read}` and `comment: 'false'` for a zero-write `$GITHUB_STEP_SUMMARY` Maintainer Cockpit): [docs/github-action.md](docs/github-action.md).
@@ -88,7 +93,7 @@ No checkout and no pull request code run (or use `pull_request` with `permission
 
 ```md
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.6.0 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.7.0 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 25
 - Max lines changed: 800
 - Tests: required for code changes

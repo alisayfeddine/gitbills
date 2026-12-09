@@ -210,7 +210,7 @@ function readTreeFile(git, opts, rev, file, maxBytes, label) {
  * upstream's or origin's default branch) to HEAD. A base that is missing or holds HEAD is code 2, never an empty diff.
  * policy: true also reads AGENTS.md as the base commit holds it.
  */
-export function collectGitDiff({cwd, base = null, env = process.env, maxBytes, policy = false}) {
+export function collectGitDiff({cwd, base = null, head: headOption = null, env = process.env, maxBytes, policy = false}) {
   const root = findRepoRoot(cwd) ?? cwd;
   const git = findExecutable('git', env, [cwd, root, process.cwd()]);
   if (!git) return {error: 'git was not found on PATH (outside this checkout): pass --diff FILE, or - for standard input'};
@@ -227,8 +227,15 @@ export function collectGitDiff({cwd, base = null, env = process.env, maxBytes, p
   if (!bases.length || bases.some(b => typeof b !== 'string' || !BASE_RE.test(b) || b.includes('..'))) {
     return {error: '--base must name one git revision, such as origin/main (not an option or a range)', code: 2};
   }
-  const head = rev('HEAD');
-  if (!head) return {error: 'this checkout has no commit yet: commit first, or pass --diff FILE', code: 2};
+  if (headOption !== null && (typeof headOption !== 'string' || !BASE_RE.test(headOption) || headOption.includes('..'))) {
+    return {error: '--head must name one git revision (not an option or a range)', code: 2};
+  }
+  const head = headOption === null ? rev('HEAD') : rev(headOption);
+  if (!head) {
+    return headOption === null
+      ? {error: 'this checkout has no commit yet: commit first, or pass --diff FILE', code: 2}
+      : {error: `--head ${headOption} is not a commit in this checkout (fetch it first)`, code: 2};
+  }
   let baseSha = null, name = null;
   for (const cand of bases) {
     baseSha = rev(cand);
@@ -244,15 +251,15 @@ export function collectGitDiff({cwd, base = null, env = process.env, maxBytes, p
   if (mb === head) {
     return {error: `${name} already holds HEAD, so it cannot be the pull request base: commit on a branch, or pass --base REF`, code: 2};
   }
-  const label = base === null ? `${name} merge base...working tree` : `${name}...HEAD`;
+  const label = base === null && headOption === null ? `${name} merge base...working tree` : `${name}...${headOption ?? 'HEAD'}`;
   const r = runGit(git, ['--no-pager', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--submodule=short',
-    '--ignore-submodules=dirty', '--src-prefix=a/', '--dst-prefix=b/', ...(base === null ? [mb] : [mb, head]), '--'],
+    '--ignore-submodules=dirty', '--src-prefix=a/', '--dst-prefix=b/', ...(base === null && headOption === null ? [mb] : [mb, head]), '--'],
   {...g, maxBytes, extraEnv: {GIT_ATTR_SOURCE: mb}});
   if (r.over) return {error: `the diff (${label}) is over ${maxBytes} bytes: check it in smaller parts with --diff`, code: 2};
   if (!r.ok) return {error: `git diff ${label} failed: run this inside the checkout, or pass --diff FILE`};
   const roots = aiConfigRoots(git, mb, g);
   let note = null;
-  if (base === null) {
+  if (base === null && headOption === null) {
     const u = runGit(git, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name', '--', ':/'], {...g, maxBytes: 1_048_576});
     const names = u.ok ? decodeUtf8(u.bytes).split('\0').filter(Boolean) : [];
     if (names.length) note = `${names.length} untracked file(s) are not in the diff: git add the ones the pull request needs`;
@@ -303,10 +310,10 @@ export function readStdinBounded(max) {
 }
 
 /** Preflight this checkout in one call: collectGitDiff, the base's AGENTS.md (or `policyFile`) and the origin remote. */
-export function preflightCheckout({cwd = process.cwd(), base = null, title = '', body = '', repo = null, prNumber = null,
+export function preflightCheckout({cwd = process.cwd(), base = null, head = null, title = '', body = '', repo = null, prNumber = null,
   policyFile = null, noPolicy = false, env = process.env} = {}) {
   const root = findRepoRoot(cwd) ?? cwd;
-  const r = collectGitDiff({cwd, base, env, maxBytes: MAX_DIFF_BYTES, policy: !noPolicy && policyFile === null});
+  const r = collectGitDiff({cwd, base, head, env, maxBytes: MAX_DIFF_BYTES, policy: !noPolicy && policyFile === null});
   if (r.error) fail('git_failed', r.error);
   let policy = null, policySource = null, policyPath = null;
   if (!noPolicy) {

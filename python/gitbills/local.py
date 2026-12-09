@@ -320,7 +320,7 @@ def _read_tree_file(git, cwd, env, pre, rev, file, max_bytes, label):
     return {'text': decode_utf8(blob['bytes']), 'source': label}
 
 
-def collect_git_diff(cwd, base=None, env=None, max_bytes=MAX_DIFF_BYTES, policy=False):
+def collect_git_diff(cwd, base=None, env=None, max_bytes=MAX_DIFF_BYTES, policy=False, head=None):
     """The diff a pull request from this checkout would carry (see src/local.js collectGitDiff)."""
     env = os.environ if env is None else env
     root = find_repo_root(cwd) or cwd
@@ -340,9 +340,12 @@ def collect_git_diff(cwd, base=None, env=None, max_bytes=MAX_DIFF_BYTES, policy=
     bases = AUTO_BASES if base is None else list(base) if isinstance(base, (list, tuple)) else [base]
     if not bases or any(not isinstance(b, str) or not _BASE_RE.match(b) or '..' in b for b in bases):
         return {'error': '--base must name one git revision, such as origin/main (not an option or a range)', 'code': 2}
-    head = rev('HEAD')
-    if not head:
-        return {'error': 'this checkout has no commit yet: commit first, or pass --diff FILE', 'code': 2}
+    if head is not None and (not isinstance(head, str) or not _BASE_RE.match(head) or '..' in head):
+        return {'error': '--head must name one git revision (not an option or a range)', 'code': 2}
+    head_sha = rev('HEAD') if head is None else rev(head)
+    if not head_sha:
+        return ({'error': 'this checkout has no commit yet: commit first, or pass --diff FILE', 'code': 2}
+                if head is None else {'error': '--head %s is not a commit in this checkout (fetch it first)' % head, 'code': 2})
     base_sha = name = None
     for cand in bases:
         base_sha = rev(cand)
@@ -352,15 +355,15 @@ def collect_git_diff(cwd, base=None, env=None, max_bytes=MAX_DIFF_BYTES, policy=
     if not base_sha:
         return {'error': 'could not tell the pull request base (no upstream or origin default branch): pass --base REF'
                 if base is None else '--base %s is not a commit in this checkout (fetch it first)' % ' or '.join(bases), 'code': 2}
-    m = run_git(git, ['merge-base', base_sha, head], root, env, 4096, pre)
+    m = run_git(git, ['merge-base', base_sha, head_sha], root, env, 4096, pre)
     mb = decode_utf8(m['bytes']).strip() if m['ok'] else ''
     if not _SHA_RE.match(mb):
         return {'error': 'HEAD and %s share no commit: pass --base REF (a shallow clone needs git fetch --unshallow)' % name, 'code': 2}
-    if mb == head:
+    if mb == head_sha:
         return {'error': '%s already holds HEAD, so it cannot be the pull request base: commit on a branch, or pass --base REF' % name,
                 'code': 2}
-    label = '%s merge base...working tree' % name if base is None else '%s...HEAD' % name
-    rng = [mb] if base is None else [mb, head]
+    label = '%s merge base...working tree' % name if base is None and head is None else '%s...%s' % (name, head or 'HEAD')
+    rng = [mb] if base is None and head is None else [mb, head_sha]
     r = run_git(git, ['--no-pager', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--submodule=short',
                       '--ignore-submodules=dirty', '--src-prefix=a/', '--dst-prefix=b/', *rng, '--'], root, env, max_bytes, pre,
                 {'GIT_ATTR_SOURCE': mb})
@@ -370,7 +373,7 @@ def collect_git_diff(cwd, base=None, env=None, max_bytes=MAX_DIFF_BYTES, policy=
         return {'error': 'git diff %s failed: run this inside the checkout, or pass --diff FILE' % label}
     roots = _ai_config_roots(git, mb, root, env, pre)
     note = None
-    if base is None:
+    if base is None and head is None:
         u = run_git(git, ['ls-files', '-z', '--others', '--exclude-standard', '--full-name', '--', ':/'], root, env, 1_048_576, pre)
         names = [n for n in decode_utf8(u['bytes']).split('\0') if n] if u['ok'] else []
         if names:
@@ -406,12 +409,12 @@ def _ai_config_roots(git, ref, cwd, env, pre):
 
 
 def preflight_checkout(cwd=None, base=None, title='', body='', repo=None, pr_number=None, policy_file=None,
-                       no_policy=False, env=None) -> dict:
+                       no_policy=False, env=None, head=None) -> dict:
     """Preflight this checkout in one call (see src/local.js preflightCheckout); base may be a list of candidates."""
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
     root = find_repo_root(cwd) or cwd
-    r = collect_git_diff(cwd, base, env, MAX_DIFF_BYTES, not no_policy and policy_file is None)
+    r = collect_git_diff(cwd, base, env, MAX_DIFF_BYTES, not no_policy and policy_file is None, head=head)
     if 'error' in r:
         fail('git_failed', r['error'])
     policy = source = path = None

@@ -1,17 +1,25 @@
-"""Deterministic multilateral graph cycle-canceling par set-off engine (gitbills-clearing-batch/1, src/clear.js):
+"""Deterministic multilateral graph cycle-canceling par set-off engine (gitbills-clearing-batch/1, src/clear.js)
+and atomic residual HTLC net-settlement (gitbills-residual-settle/1):
 bilateral 2-cycle netting, bounded canonical DFS elementary 3..8-cycle cancellation, net-equity conservation,
-and offline deterministic verification.
+Schnorr-signed residual preimage settlement, and offline deterministic verification.
 """
 from __future__ import annotations
 
+import datetime
+import json
 import re
-from urllib.parse import urlsplit
+import secrets
+import time
+from urllib.parse import quote, urlsplit
 
 from .preflight import DEFAULT_ORIGIN, clean_origin
 from .remote import request_json
+from .schnorr import derive_public_key, is_valid_public_key, schnorr_sign, schnorr_verify
 from .text import ascii_json, display_text, fail, js_trim, sha256_hex
 
 CLEARING_BATCH_PROTOCOL = 'gitbills-clearing-batch/1'
+RESIDUAL_SETTLE_PROTOCOL = 'gitbills-residual-settle/1'
+RESIDUAL_ID_RE = re.compile(r'^gbr_[0-9a-f]{16}\Z', re.ASCII)
 OBLIGATION_KINDS = ('issue_bill', 'scout_bill', 'endorsement')
 MAX_CLEARING_OBLIGATIONS = 4096
 MAX_MULTILATERAL_CYCLES = 256
@@ -19,12 +27,16 @@ MAX_DFS_EXPANSIONS = 50_000
 
 _NET_RE = re.compile(r'^[A-Za-z0-9._-]{2,48}\Z', re.ASCII)
 _HANDLE_RE = re.compile(r'^[a-z][a-z0-9_-]{2,23}\Z', re.ASCII)
+_PUBKEY_RE = re.compile(r'^0[23][0-9a-f]{64}\Z', re.ASCII)
+_SIG_RE = re.compile(r'^0[23][0-9a-f]{128}\Z', re.ASCII)
 _OB_ID_RE = re.compile(r'^[\x20-\x7e]{1,80}\Z', re.ASCII)
 _REF_RE = re.compile(r'^[\x20-\x7e]{1,120}\Z', re.ASCII)
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}\Z', re.ASCII)
-_CLEAR_PROTO_RE = re.compile(r'(?:clear|batch|pilot|gitbills)', re.I)
+_ISO_UTC_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z\Z', re.ASCII)
+_CLEAR_PROTO_RE = re.compile(r'(?:clear|batch|residual|pilot|gitbills)', re.I)
 _MAX_AMOUNT_UNITS = 1_000_000_000_000
 _SAFE_INT_MAX = 9007199254740991
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
 
 
 def _is_obj(v) -> bool:
@@ -468,3 +480,410 @@ def format_clearing_verify_terminal(res: dict) -> str:
             res['total_extinguished_units'], res['gross_obligations_units'], pct, res['clearing_efficiency_bps']),
         '  Net equity:   conserved across %d participant(s)' % res['participant_count'],
     ])
+
+
+def _first_not_none(*vals):
+    for v in vals:
+        if v is not None:
+            return v
+    return None
+
+
+def _now_iso_utc(now_ms=None) -> str:
+    ms = int(time.time() * 1000) if now_ms is None else now_ms
+    dt = _EPOCH_UTC + datetime.timedelta(milliseconds=ms)
+    return dt.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (dt.microsecond // 1000)
+
+
+def _is_valid_iso_utc(value) -> bool:
+    if not isinstance(value, str) or not _ISO_UTC_RE.match(value):
+        return False
+    fmt = '%Y-%m-%dT%H:%M:%S.%fZ' if '.' in value else '%Y-%m-%dT%H:%M:%SZ'
+    try:
+        dt = datetime.datetime.strptime(value, fmt).replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return False
+    iso = dt.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (dt.microsecond // 1000)
+    return iso == value or iso.replace('.000Z', 'Z') == value
+
+
+def create_residual_id() -> str:
+    return 'gbr_' + secrets.token_hex(8)
+
+
+def residual_settle_statement(rec) -> str:
+    if not _is_obj(rec):
+        fail('invalid_field', 'invalid residual settlement')
+    if not isinstance(rec.get('network'), str) or not _NET_RE.match(rec['network']):
+        fail('invalid_field', 'invalid network')
+    if not isinstance(rec.get('residual_id'), str) or not RESIDUAL_ID_RE.match(rec['residual_id']):
+        fail('invalid_field', 'invalid residual_id')
+    if not isinstance(rec.get('batch_sha256'), str) or not _HEX64_RE.match(rec['batch_sha256']):
+        fail('invalid_field', 'invalid batch_sha256')
+    if not isinstance(rec.get('debtor_handle'), str) or not _HANDLE_RE.match(rec['debtor_handle']):
+        fail('invalid_field', 'invalid debtor_handle')
+    if not isinstance(rec.get('payer_handle'), str) or not _HANDLE_RE.match(rec['payer_handle']):
+        fail('invalid_field', 'invalid payer_handle')
+    if not isinstance(rec.get('payer_pubkey'), str) or not _PUBKEY_RE.match(rec['payer_pubkey']):
+        fail('invalid_field', 'invalid payer_pubkey')
+    if not isinstance(rec.get('creditor_handle'), str) or not _HANDLE_RE.match(rec['creditor_handle']):
+        fail('invalid_field', 'invalid creditor_handle')
+    if rec['debtor_handle'] == rec['creditor_handle']:
+        fail('invalid_field', 'debtor_handle and creditor_handle must differ')
+    if rec['payer_handle'] == rec['creditor_handle']:
+        fail('invalid_field', 'payer_handle and creditor_handle must differ')
+    if not _is_safe_int(rec.get('amount_units'), 1, _MAX_AMOUNT_UNITS):
+        fail('invalid_field', 'invalid amount_units')
+    if not isinstance(rec.get('payment_hash'), str) or not _HEX64_RE.match(rec['payment_hash']):
+        fail('invalid_field', 'invalid payment_hash')
+    if not isinstance(rec.get('preimage'), str) or not _HEX64_RE.match(rec['preimage']):
+        fail('invalid_field', 'invalid preimage')
+    if sha256_hex(bytes.fromhex(rec['preimage'])) != rec['payment_hash']:
+        fail('invalid_field', 'preimage SHA-256 does not match payment_hash')
+    if not _is_valid_iso_utc(rec.get('settled_at')):
+        fail('invalid_field', 'invalid settled_at')
+    return '|'.join([
+        RESIDUAL_SETTLE_PROTOCOL,
+        rec['network'],
+        rec['residual_id'],
+        rec['batch_sha256'],
+        rec['debtor_handle'],
+        rec['payer_handle'],
+        rec['payer_pubkey'],
+        rec['creditor_handle'],
+        str(rec['amount_units']),
+        rec['payment_hash'],
+        rec['preimage'],
+        rec['settled_at'],
+    ])
+
+
+def create_residual_settlement(fields: dict, secret_key=None, sign_options=None, *, deterministic: bool = False) -> dict:
+    if not _is_obj(fields):
+        fail('invalid_field', 'createResidualSettlement requires a fields object')
+    det = bool(sign_options.get('deterministic')) if _is_obj(sign_options) and 'deterministic' in sign_options else (
+        bool(fields.get('deterministic')) if 'deterministic' in fields else deterministic
+    )
+    raw_id_obj = secret_key if _is_obj(secret_key) else (fields['identity'] if _is_obj(fields.get('identity')) else None)
+    id_rec = raw_id_obj['record'] if _is_obj(raw_id_obj) and _is_obj(raw_id_obj.get('record')) else raw_id_obj
+    if isinstance(secret_key, (str, bytes, bytearray)):
+        sk = secret_key
+    else:
+        sk = _first_not_none(
+            id_rec.get('secret_key') if _is_obj(id_rec) else None,
+            id_rec.get('secretKey') if _is_obj(id_rec) else None,
+            fields.get('secret_key'),
+            fields.get('secretKey'),
+        )
+    payer_pubkey = derive_public_key(sk)
+    if fields.get('payer_pubkey') is not None and fields.get('payer_pubkey') != payer_pubkey:
+        fail('invalid_field', 'payer_pubkey does not match secret_key')
+    network = _first_not_none(
+        fields.get('network'),
+        id_rec.get('network') if _is_obj(id_rec) and id_rec.get('network') else None,
+        'valun-testnet-1',
+    )
+    if not isinstance(network, str) or not _NET_RE.match(network):
+        fail('invalid_field', 'network must be 2 to 48 ASCII letters, digits, ., _ or -')
+    residual_id = _first_not_none(fields.get('residual_id'), fields.get('residualId'), create_residual_id())
+    if not isinstance(residual_id, str) or not RESIDUAL_ID_RE.match(residual_id):
+        fail('invalid_field', 'residual_id must match gbr_<16 lowercase hex>')
+    batch_sha256 = _first_not_none(fields.get('batch_sha256'), fields.get('batchSha256'))
+    if not isinstance(batch_sha256, str) or not _HEX64_RE.match(batch_sha256):
+        fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters')
+    debtor_handle = _first_not_none(fields.get('debtor_handle'), fields.get('debtorHandle'), fields.get('debtor'))
+    if not isinstance(debtor_handle, str) or not _HANDLE_RE.match(debtor_handle):
+        fail('invalid_field', 'debtor_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+    creditor_handle = _first_not_none(fields.get('creditor_handle'), fields.get('creditorHandle'), fields.get('creditor'))
+    if not isinstance(creditor_handle, str) or not _HANDLE_RE.match(creditor_handle):
+        fail('invalid_field', 'creditor_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+    payer_handle = _first_not_none(
+        fields.get('payer_handle'),
+        fields.get('payerHandle'),
+        fields.get('payer'),
+        id_rec.get('handle') if _is_obj(id_rec) else None,
+        fields.get('handle'),
+        debtor_handle,
+    )
+    if not isinstance(payer_handle, str) or not _HANDLE_RE.match(payer_handle):
+        fail('invalid_field', 'payer_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+    if debtor_handle == creditor_handle:
+        fail('invalid_field', 'debtor_handle and creditor_handle must differ')
+    if payer_handle == creditor_handle:
+        fail('invalid_field', 'payer_handle and creditor_handle must differ')
+    amount_units = _first_not_none(fields.get('amount_units'), fields.get('amountUnits'), fields.get('amount'))
+    if not _is_safe_int(amount_units, 1, _MAX_AMOUNT_UNITS):
+        fail('invalid_field', 'amount_units must be a whole number from 1 to 1000000000000')
+    preimage = fields.get('preimage')
+    if not isinstance(preimage, str) or not _HEX64_RE.match(preimage):
+        fail('invalid_field', 'preimage must be 64 lowercase hex characters')
+    computed_hash = sha256_hex(bytes.fromhex(preimage))
+    raw_pay_hash = _first_not_none(fields.get('payment_hash'), fields.get('paymentHash'))
+    payment_hash = computed_hash
+    if raw_pay_hash is not None:
+        if not isinstance(raw_pay_hash, str) or not _HEX64_RE.match(raw_pay_hash):
+            fail('invalid_field', 'payment_hash must be 64 lowercase hex characters')
+        if raw_pay_hash != computed_hash:
+            fail('invalid_field', 'preimage SHA-256 does not match payment_hash')
+        payment_hash = raw_pay_hash
+    settled_at = _first_not_none(fields.get('settled_at'), fields.get('settledAt'), _now_iso_utc())
+    if not _is_valid_iso_utc(settled_at):
+        fail('invalid_field', 'invalid settled_at')
+    draft = {
+        'protocol': RESIDUAL_SETTLE_PROTOCOL,
+        'network': network,
+        'residual_id': residual_id,
+        'batch_sha256': batch_sha256,
+        'debtor_handle': debtor_handle,
+        'payer_handle': payer_handle,
+        'payer_pubkey': payer_pubkey,
+        'creditor_handle': creditor_handle,
+        'amount_units': amount_units,
+        'payment_hash': payment_hash,
+        'preimage': preimage,
+        'settled_at': settled_at,
+    }
+    stmt = residual_settle_statement(draft)
+    out = dict(draft)
+    out['signature'] = schnorr_sign(stmt, sk, deterministic=det)
+    return out
+
+
+sign_residual_settlement = create_residual_settlement
+
+
+def verify_residual_settlement(inp) -> dict:
+    raw = inp
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (ValueError, RecursionError):
+            return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_residual_settlement'}
+    r = raw['settlement'] if _is_obj(raw) and 'signature' not in raw and _is_obj(raw.get('settlement')) else raw
+    if not _is_obj(r):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_residual_settlement'}
+    if r.get('protocol') != RESIDUAL_SETTLE_PROTOCOL:
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_protocol'}
+    if not isinstance(r.get('network'), str) or not _NET_RE.match(r['network']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_network'}
+    if not isinstance(r.get('residual_id'), str) or not RESIDUAL_ID_RE.match(r['residual_id']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_residual_id'}
+    if not isinstance(r.get('batch_sha256'), str) or not _HEX64_RE.match(r['batch_sha256']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_batch_sha256'}
+    if not isinstance(r.get('debtor_handle'), str) or not _HANDLE_RE.match(r['debtor_handle']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_debtor_handle'}
+    if not isinstance(r.get('payer_handle'), str) or not _HANDLE_RE.match(r['payer_handle']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_payer_handle'}
+    if (not isinstance(r.get('payer_pubkey'), str)
+            or not _PUBKEY_RE.match(r['payer_pubkey'])
+            or not is_valid_public_key(r['payer_pubkey'])):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_payer_pubkey'}
+    if not isinstance(r.get('creditor_handle'), str) or not _HANDLE_RE.match(r['creditor_handle']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_creditor_handle'}
+    if r['debtor_handle'] == r['creditor_handle'] or r['payer_handle'] == r['creditor_handle']:
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'self_settlement'}
+    if not _is_safe_int(r.get('amount_units'), 1, _MAX_AMOUNT_UNITS):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_amount_units'}
+    if not isinstance(r.get('payment_hash'), str) or not _HEX64_RE.match(r['payment_hash']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_payment_hash'}
+    if not isinstance(r.get('preimage'), str) or not _HEX64_RE.match(r['preimage']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_preimage'}
+    if sha256_hex(bytes.fromhex(r['preimage'])) != r['payment_hash']:
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'preimage_hash_mismatch'}
+    if not _is_valid_iso_utc(r.get('settled_at')):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_settled_at'}
+    if not isinstance(r.get('signature'), str) or not _SIG_RE.match(r['signature']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
+    stmt = residual_settle_statement(r)
+    if not schnorr_verify(r['signature'], stmt, r['payer_pubkey']):
+        return {'protocol': RESIDUAL_SETTLE_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
+    return {
+        'protocol': RESIDUAL_SETTLE_PROTOCOL,
+        'ok': True,
+        'network': r['network'],
+        'residual_id': r['residual_id'],
+        'batch_sha256': r['batch_sha256'],
+        'debtor_handle': r['debtor_handle'],
+        'payer_handle': r['payer_handle'],
+        'payer_pubkey': r['payer_pubkey'],
+        'creditor_handle': r['creditor_handle'],
+        'amount_units': r['amount_units'],
+        'payment_hash': r['payment_hash'],
+        'preimage': r['preimage'],
+        'settled_at': r['settled_at'],
+    }
+
+
+def post_residual_settlement(rec: dict, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    v_res = verify_residual_settlement(rec)
+    if not v_res.get('ok'):
+        fail('invalid_field', 'invalid residual settlement (%s)' % v_res.get('reason'))
+    payload = rec['settlement'] if _is_obj(rec) and 'signature' not in rec and _is_obj(rec.get('settlement')) else rec
+    server_origin = clean_origin(origin)
+    res = request_json('%s/pilot/v1/gitbills/clearing/settle-residual' % server_origin, method='POST',
+                       headers={'content-type': 'application/json'},
+                       body=json.dumps(payload, separators=(',', ':')), opener=opener)
+    j = res['json']
+    if res['status'] not in (200, 201) or not _is_obj(j):
+        detail = ' (%s)' % display_text(j['error'], 60) if _is_obj(j) and isinstance(j.get('error'), str) else ''
+        fail('http_error', 'POST /pilot/v1/gitbills/clearing/settle-residual failed with HTTP %d%s' % (res['status'], detail))
+    return j
+
+
+def _normalize_residual_row(item, clean_orig: str):
+    if not _is_obj(item):
+        return None
+    r = item['settlement'] if _is_obj(item.get('settlement')) else item
+    rid = r.get('residual_id')
+    residual_id = rid if isinstance(rid, str) and RESIDUAL_ID_RE.match(rid) else None
+    if not residual_id:
+        return None
+    net_raw = r.get('network')
+    network = net_raw if isinstance(net_raw, str) and _NET_RE.match(net_raw) else 'valun-testnet-1'
+    bs = r.get('batch_sha256')
+    batch_sha256 = bs if isinstance(bs, str) and _HEX64_RE.match(bs) else None
+    dh = r.get('debtor_handle')
+    debtor_handle = dh if isinstance(dh, str) and _HANDLE_RE.match(dh) else None
+    ph = r.get('payer_handle')
+    payer_handle = ph if isinstance(ph, str) and _HANDLE_RE.match(ph) else None
+    ppk = r.get('payer_pubkey')
+    payer_pubkey = ppk if isinstance(ppk, str) and _PUBKEY_RE.match(ppk) else None
+    ch = r.get('creditor_handle')
+    creditor_handle = ch if isinstance(ch, str) and _HANDLE_RE.match(ch) else None
+    au = r.get('amount_units')
+    amount_units = au if _is_safe_int(au, 1, _MAX_AMOUNT_UNITS) else 0
+    pay_h = r.get('payment_hash')
+    payment_hash = pay_h if isinstance(pay_h, str) and _HEX64_RE.match(pay_h) else None
+    pre = r.get('preimage')
+    preimage = pre if isinstance(pre, str) and _HEX64_RE.match(pre) else None
+    sat = r.get('settled_at')
+    settled_at = sat if isinstance(sat, str) and _is_valid_iso_utc(sat) else None
+    sig = r.get('signature')
+    signature = sig if isinstance(sig, str) and _SIG_RE.match(sig) else None
+    candidate = {
+        'protocol': RESIDUAL_SETTLE_PROTOCOL,
+        'network': network,
+        'residual_id': residual_id,
+        'batch_sha256': batch_sha256,
+        'debtor_handle': debtor_handle,
+        'payer_handle': payer_handle,
+        'payer_pubkey': payer_pubkey,
+        'creditor_handle': creditor_handle,
+        'amount_units': amount_units,
+        'payment_hash': payment_hash,
+        'preimage': preimage,
+        'settled_at': settled_at,
+        'signature': signature,
+    }
+    out = dict(candidate)
+    out['tx_url'] = '%s/tx/%s' % (clean_orig, residual_id)
+    out['signature_valid'] = verify_residual_settlement(candidate)['ok']
+    return out
+
+
+def normalize_residual_settlements(root, origin: str = DEFAULT_ORIGIN, batch_sha256=None) -> dict:
+    j = root if _is_obj(root) else {}
+    clean_orig = clean_origin(origin)
+    batch_filter = None
+    if batch_sha256 is not None:
+        if not isinstance(batch_sha256, str) or not _HEX64_RE.match(batch_sha256):
+            fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters')
+        batch_filter = batch_sha256
+    raw_list = (j['residuals'] if isinstance(j.get('residuals'), list)
+                else j['settlements'] if isinstance(j.get('settlements'), list)
+                else j['items'] if isinstance(j.get('items'), list)
+                else j['rows'] if isinstance(j.get('rows'), list) else [])
+    rows = [r for r in (_normalize_residual_row(x, clean_orig) for x in raw_list) if r is not None]
+    if batch_filter:
+        rows = [r for r in rows if r['batch_sha256'] == batch_filter]
+    rows = rows[:100]
+    valid_count = sum(1 for r in rows if r['signature_valid'])
+    total_amount_units = sum(r['amount_units'] for r in rows)
+    return {
+        'protocol': RESIDUAL_SETTLE_PROTOCOL,
+        'origin': clean_orig,
+        'batch_sha256': batch_filter,
+        'summary': {
+            'total_count': len(rows),
+            'valid_count': valid_count,
+            'total_amount_units': total_amount_units,
+        },
+        'residuals': rows,
+    }
+
+
+def _check_residuals_shape(j) -> None:
+    if not _is_obj(j):
+        fail('not_available', 'gitbills.com has no residual settlements list yet.')
+    proto = j.get('protocol')
+    if isinstance(proto, str) and not _CLEAR_PROTO_RE.search(proto):
+        fail('not_available', 'gitbills.com has no residual settlements list yet.')
+    if (not isinstance(j.get('residuals'), list)
+            and not isinstance(j.get('settlements'), list)
+            and not isinstance(j.get('items'), list)
+            and not isinstance(j.get('rows'), list)):
+        fail('not_available', 'gitbills.com has no residual settlements list yet.')
+
+
+def fetch_residual_settlements(batch_sha256=None, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    clean_orig = clean_origin(origin)
+    host = urlsplit(clean_orig).netloc
+    batch_filter = None
+    if batch_sha256 is not None:
+        if not isinstance(batch_sha256, str) or not _HEX64_RE.match(batch_sha256):
+            fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters')
+        batch_filter = batch_sha256
+    qs = ('?batch_sha256=%s' % quote(batch_filter, safe='')) if batch_filter else ''
+    res = request_json('%s/pilot/v1/gitbills/clearing/residuals%s' % (clean_orig, qs), timeout_s=30, opener=opener)
+    if res['status'] != 200 or not _is_obj(res['json']):
+        _http_fail(502 if res['status'] == 200 else res['status'], host, 'GitBills residual settlements list')
+    _check_residuals_shape(res['json'])
+    return normalize_residual_settlements(res['json'], clean_orig, batch_filter)
+
+
+def format_residual_settle_terminal(result: dict) -> str:
+    r = result['settlement'] if _is_obj(result.get('settlement')) else result
+    lines = [
+        'GitBills residual settlement (%s): %s (%s)' % (
+            RESIDUAL_SETTLE_PROTOCOL, r['residual_id'], 'posted' if result.get('posted') else 'offline'),
+        '  Batch SHA256: %s' % r['batch_sha256'],
+        '  Edge:         @%s -> @%s (paid by @%s, %d units)' % (
+            r['debtor_handle'], r['creditor_handle'], r['payer_handle'], r['amount_units']),
+        '  Pay hash:     %s' % r['payment_hash'],
+        '  Preimage:     %s' % r['preimage'],
+        '  Settled at:   %s' % r['settled_at'],
+    ]
+    if result.get('tx_url'):
+        lines.append('  Tx URL:       %s' % result['tx_url'])
+    return '\n'.join(lines)
+
+
+def format_residual_verify_terminal(res: dict) -> str:
+    if not res.get('ok'):
+        return 'GitBills residual settlement verification: invalid (%s)' % display_text(res.get('reason') or 'unknown', 60)
+    return '\n'.join([
+        'GitBills residual settlement verification: valid (%s)' % res['protocol'],
+        '  Residual ID:  %s (batch %s...)' % (res['residual_id'], res['batch_sha256'][:16]),
+        '  Edge:         @%s -> @%s (paid by @%s, %d units)' % (
+            res['debtor_handle'], res['creditor_handle'], res['payer_handle'], res['amount_units']),
+        '  Pay hash:     %s' % res['payment_hash'],
+        '  Settled at:   %s' % res['settled_at'],
+    ])
+
+
+def format_residual_list_terminal(view: dict) -> str:
+    s = view['summary']
+    note = (' [batch=%s]' % view['batch_sha256'][:12]) if view.get('batch_sha256') else ''
+    lines = [
+        'GitBills residual settlements%s: %d settlement(s) (%d valid, %d units)' % (
+            note, s['total_count'], s['valid_count'], s['total_amount_units']),
+    ]
+    if not view['residuals']:
+        lines.append('  No matching residual settlements found.')
+        return '\n'.join(lines)
+    for r in view['residuals']:
+        tag = 'valid' if r['signature_valid'] else 'invalid'
+        lines.append('  [%s] %s @%s -> @%s: %d units (%s)' % (
+            tag, r['residual_id'], r['debtor_handle'] or '?', r['creditor_handle'] or '?',
+            r['amount_units'], r['tx_url']))
+    return '\n'.join(lines)

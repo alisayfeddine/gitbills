@@ -86,12 +86,15 @@ class McpTests(unittest.TestCase):
         self.assertEqual(r[1], {'jsonrpc': '2.0', 'id': 'a', 'result': {}})
         self.assertEqual([t['name'] for t in r[2]['result']['tools']],
                          ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing', 'gitbills_prove',
-                          'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills', 'gitbills_attest', 'gitbills_clear'])
+                          'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills', 'gitbills_attest', 'gitbills_clear',
+                          'gitbills_challenge', 'gitbills_scout'])
         for t in r[2]['result']['tools']:
             self.assertEqual((t['inputSchema']['type'], t['inputSchema']['additionalProperties']), ('object', False))
-            self.assertEqual(t['annotations'], {'readOnlyHint': t['name'] != 'gitbills_prove', 'destructiveHint': False,
-                                                'openWorldHint': t['name'] not in ('gitbills_preflight', 'gitbills_prove',
-                                                                                   'gitbills_verify_bill')})
+            self.assertEqual(t['annotations'], {
+                'readOnlyHint': t['name'] not in ('gitbills_prove', 'gitbills_clear', 'gitbills_challenge', 'gitbills_scout'),
+                'destructiveHint': False,
+                'openWorldHint': t['name'] not in ('gitbills_preflight', 'gitbills_prove', 'gitbills_verify_bill'),
+            })
         self.assertEqual([(x['id'], x.get('error', {}).get('code')) for x in r[3:]],
                          [(None, -32700), (3, -32601), (5, -32600), (None, -32600), (None, -32600), (6, -32602), (7, -32602), (8, -32602),
                           (9, None), (10, None)])
@@ -220,7 +223,7 @@ class McpTests(unittest.TestCase):
         self.assertIsNone(handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'result': {}}))
         self.assertEqual(handle_mcp_message(None), {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}})
         self.assertEqual(handle_mcp_message({'jsonrpc': '1.0', 'id': 1, 'method': 'ping'})['error']['code'], -32600)
-        self.assertEqual(len(MCP_TOOLS), 10)
+        self.assertEqual(len(MCP_TOOLS), 12)
 
     @unittest.skipUnless(shutil.which('git'), 'git is not installed')
     def test_preflight_a_git_checkout_against_its_base(self):

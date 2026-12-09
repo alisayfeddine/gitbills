@@ -1,11 +1,16 @@
-// Deterministic multilateral graph cycle-canceling par set-off engine (gitbills-clearing-batch/1):
+// Deterministic multilateral graph cycle-canceling par set-off engine (gitbills-clearing-batch/1)
+// and atomic residual HTLC net-settlement (gitbills-residual-settle/1):
 // bilateral 2-cycle netting, bounded canonical DFS elementary 3..8-cycle cancellation, net-equity conservation,
-// and offline deterministic verification. Python twin: python/gitbills/clear.py.
+// Schnorr-signed residual preimage settlement, and offline deterministic verification. Python twin: python/gitbills/clear.py.
+import {randomBytes} from 'node:crypto';
 import {DEFAULT_ORIGIN, cleanOrigin} from './preflight.js';
 import {requestJson} from './remote.js';
+import {bytesToHex, derivePublicKey, hexToBytes, isValidPublicKey, schnorrSign, schnorrVerify} from './schnorr.js';
 import {asciiJson, displayText, fail, sha256Hex} from './text.js';
 
 export const CLEARING_BATCH_PROTOCOL = 'gitbills-clearing-batch/1';
+export const RESIDUAL_SETTLE_PROTOCOL = 'gitbills-residual-settle/1';
+export const RESIDUAL_ID_RE = /^gbr_[0-9a-f]{16}$/;
 export const OBLIGATION_KINDS = Object.freeze(['issue_bill', 'scout_bill', 'endorsement']);
 export const MAX_CLEARING_OBLIGATIONS = 4096;
 export const MAX_MULTILATERAL_CYCLES = 256;
@@ -13,10 +18,13 @@ export const MAX_DFS_EXPANSIONS = 50_000;
 
 const NET_RE = /^[A-Za-z0-9._-]{2,48}$/;
 const HANDLE_RE = /^[a-z][a-z0-9_-]{2,23}$/;
+const PUBKEY_RE = /^0[23][0-9a-f]{64}$/;
+const SIG_RE = /^0[23][0-9a-f]{128}$/;
 const OB_ID_RE = /^[\x20-\x7e]{1,80}$/;
 const REF_RE = /^[\x20-\x7e]{1,120}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
-const CLEAR_PROTO_RE = /(?:clear|batch|pilot|gitbills)/i;
+const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const CLEAR_PROTO_RE = /(?:clear|batch|residual|pilot|gitbills)/i;
 const MAX_AMOUNT_UNITS = 1_000_000_000_000;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -499,4 +507,405 @@ export function formatClearingVerifyTerminal(res) {
     `  Extinguished: ${res.total_extinguished_units} / ${res.gross_obligations_units} units (${pct}%, ${res.clearing_efficiency_bps} bps)`,
     `  Net equity:   conserved across ${res.participant_count} participant(s)`,
   ].join('\n');
+}
+
+function isValidIsoUtc(value) {
+  if (typeof value !== 'string' || !ISO_UTC_RE.test(value)) return false;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return false;
+  const iso = new Date(ms).toISOString();
+  return iso === value || iso.replace('.000Z', 'Z') === value;
+}
+
+export function createResidualId() {
+  return 'gbr_' + bytesToHex(new Uint8Array(randomBytes(8)));
+}
+
+export function residualSettleStatement(rec) {
+  if (!isObj(rec)) fail('invalid_field', 'invalid residual settlement');
+  if (typeof rec.network !== 'string' || !NET_RE.test(rec.network)) fail('invalid_field', 'invalid network');
+  if (typeof rec.residual_id !== 'string' || !RESIDUAL_ID_RE.test(rec.residual_id)) {
+    fail('invalid_field', 'invalid residual_id');
+  }
+  if (typeof rec.batch_sha256 !== 'string' || !HEX64_RE.test(rec.batch_sha256)) {
+    fail('invalid_field', 'invalid batch_sha256');
+  }
+  if (typeof rec.debtor_handle !== 'string' || !HANDLE_RE.test(rec.debtor_handle)) {
+    fail('invalid_field', 'invalid debtor_handle');
+  }
+  if (typeof rec.payer_handle !== 'string' || !HANDLE_RE.test(rec.payer_handle)) {
+    fail('invalid_field', 'invalid payer_handle');
+  }
+  if (typeof rec.payer_pubkey !== 'string' || !PUBKEY_RE.test(rec.payer_pubkey)) {
+    fail('invalid_field', 'invalid payer_pubkey');
+  }
+  if (typeof rec.creditor_handle !== 'string' || !HANDLE_RE.test(rec.creditor_handle)) {
+    fail('invalid_field', 'invalid creditor_handle');
+  }
+  if (rec.debtor_handle === rec.creditor_handle) {
+    fail('invalid_field', 'debtor_handle and creditor_handle must differ');
+  }
+  if (rec.payer_handle === rec.creditor_handle) {
+    fail('invalid_field', 'payer_handle and creditor_handle must differ');
+  }
+  if (!Number.isSafeInteger(rec.amount_units) || rec.amount_units < 1 || rec.amount_units > MAX_AMOUNT_UNITS) {
+    fail('invalid_field', 'invalid amount_units');
+  }
+  if (typeof rec.payment_hash !== 'string' || !HEX64_RE.test(rec.payment_hash)) {
+    fail('invalid_field', 'invalid payment_hash');
+  }
+  if (typeof rec.preimage !== 'string' || !HEX64_RE.test(rec.preimage)) {
+    fail('invalid_field', 'invalid preimage');
+  }
+  if (sha256Hex(hexToBytes(rec.preimage)) !== rec.payment_hash) {
+    fail('invalid_field', 'preimage SHA-256 does not match payment_hash');
+  }
+  if (!isValidIsoUtc(rec.settled_at)) {
+    fail('invalid_field', 'invalid settled_at');
+  }
+  return [
+    RESIDUAL_SETTLE_PROTOCOL,
+    rec.network,
+    rec.residual_id,
+    rec.batch_sha256,
+    rec.debtor_handle,
+    rec.payer_handle,
+    rec.payer_pubkey,
+    rec.creditor_handle,
+    String(rec.amount_units),
+    rec.payment_hash,
+    rec.preimage,
+    rec.settled_at,
+  ].join('|');
+}
+
+export function createResidualSettlement(fields, secretKey = null, signOptions = {}) {
+  if (!isObj(fields)) fail('invalid_field', 'createResidualSettlement requires a fields object');
+  const rawIdObj = isObj(secretKey) ? secretKey : (isObj(fields.identity) ? fields.identity : null);
+  const idRec = isObj(rawIdObj) && isObj(rawIdObj.record) ? rawIdObj.record : rawIdObj;
+  const sk = typeof secretKey === 'string' || secretKey instanceof Uint8Array
+    ? secretKey
+    : (idRec?.secret_key ?? idRec?.secretKey ?? fields.secret_key ?? fields.secretKey);
+  const payerPubkey = derivePublicKey(sk);
+  if (fields.payer_pubkey !== undefined && fields.payer_pubkey !== null && fields.payer_pubkey !== payerPubkey) {
+    fail('invalid_field', 'payer_pubkey does not match secret_key');
+  }
+  const network = fields.network ?? (isObj(idRec) && idRec.network ? idRec.network : 'valun-testnet-1');
+  if (typeof network !== 'string' || !NET_RE.test(network)) {
+    fail('invalid_field', 'network must be 2 to 48 ASCII letters, digits, ., _ or -');
+  }
+  const residualId = fields.residual_id ?? fields.residualId ?? createResidualId();
+  if (typeof residualId !== 'string' || !RESIDUAL_ID_RE.test(residualId)) {
+    fail('invalid_field', 'residual_id must match gbr_<16 lowercase hex>');
+  }
+  const batchSha256 = fields.batch_sha256 ?? fields.batchSha256;
+  if (typeof batchSha256 !== 'string' || !HEX64_RE.test(batchSha256)) {
+    fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters');
+  }
+  const debtorHandle = fields.debtor_handle ?? fields.debtorHandle ?? fields.debtor;
+  if (typeof debtorHandle !== 'string' || !HANDLE_RE.test(debtorHandle)) {
+    fail('invalid_field', 'debtor_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+  }
+  const creditorHandle = fields.creditor_handle ?? fields.creditorHandle ?? fields.creditor;
+  if (typeof creditorHandle !== 'string' || !HANDLE_RE.test(creditorHandle)) {
+    fail('invalid_field', 'creditor_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+  }
+  const payerHandle = fields.payer_handle ?? fields.payerHandle ?? fields.payer
+    ?? (isObj(idRec) ? idRec.handle : undefined) ?? fields.handle ?? debtorHandle;
+  if (typeof payerHandle !== 'string' || !HANDLE_RE.test(payerHandle)) {
+    fail('invalid_field', 'payer_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+  }
+  if (debtorHandle === creditorHandle) {
+    fail('invalid_field', 'debtor_handle and creditor_handle must differ');
+  }
+  if (payerHandle === creditorHandle) {
+    fail('invalid_field', 'payer_handle and creditor_handle must differ');
+  }
+  const amountUnits = fields.amount_units ?? fields.amountUnits ?? fields.amount;
+  if (!Number.isSafeInteger(amountUnits) || amountUnits < 1 || amountUnits > MAX_AMOUNT_UNITS) {
+    fail('invalid_field', 'amount_units must be a whole number from 1 to 1000000000000');
+  }
+  const preimage = fields.preimage;
+  if (typeof preimage !== 'string' || !HEX64_RE.test(preimage)) {
+    fail('invalid_field', 'preimage must be 64 lowercase hex characters');
+  }
+  const computedHash = sha256Hex(hexToBytes(preimage));
+  const rawPayHash = fields.payment_hash ?? fields.paymentHash;
+  let paymentHash = computedHash;
+  if (rawPayHash !== undefined && rawPayHash !== null) {
+    if (typeof rawPayHash !== 'string' || !HEX64_RE.test(rawPayHash)) {
+      fail('invalid_field', 'payment_hash must be 64 lowercase hex characters');
+    }
+    if (rawPayHash !== computedHash) {
+      fail('invalid_field', 'preimage SHA-256 does not match payment_hash');
+    }
+    paymentHash = rawPayHash;
+  }
+  const settledAt = fields.settled_at ?? fields.settledAt ?? new Date().toISOString();
+  if (!isValidIsoUtc(settledAt)) {
+    fail('invalid_field', 'invalid settled_at');
+  }
+  const draft = {
+    protocol: RESIDUAL_SETTLE_PROTOCOL,
+    network,
+    residual_id: residualId,
+    batch_sha256: batchSha256,
+    debtor_handle: debtorHandle,
+    payer_handle: payerHandle,
+    payer_pubkey: payerPubkey,
+    creditor_handle: creditorHandle,
+    amount_units: amountUnits,
+    payment_hash: paymentHash,
+    preimage,
+    settled_at: settledAt,
+  };
+  const stmt = residualSettleStatement(draft);
+  const opts = isObj(signOptions) ? signOptions : {};
+  return {
+    ...draft,
+    signature: schnorrSign(stmt, sk, {
+      deterministic: opts.deterministic === true || fields.deterministic === true,
+      ...(opts.randomBytes ? {randomBytes: opts.randomBytes} : {}),
+    }),
+  };
+}
+
+export const signResidualSettlement = createResidualSettlement;
+
+export function verifyResidualSettlement(input) {
+  let raw = input;
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_residual_settlement'}; }
+  }
+  const r = isObj(raw) && raw.signature === undefined && isObj(raw.settlement) ? raw.settlement : raw;
+  if (!isObj(r)) return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_residual_settlement'};
+  if (r.protocol !== RESIDUAL_SETTLE_PROTOCOL) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_protocol'};
+  }
+  if (typeof r.network !== 'string' || !NET_RE.test(r.network)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_network'};
+  }
+  if (typeof r.residual_id !== 'string' || !RESIDUAL_ID_RE.test(r.residual_id)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_residual_id'};
+  }
+  if (typeof r.batch_sha256 !== 'string' || !HEX64_RE.test(r.batch_sha256)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_batch_sha256'};
+  }
+  if (typeof r.debtor_handle !== 'string' || !HANDLE_RE.test(r.debtor_handle)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_debtor_handle'};
+  }
+  if (typeof r.payer_handle !== 'string' || !HANDLE_RE.test(r.payer_handle)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_payer_handle'};
+  }
+  if (typeof r.payer_pubkey !== 'string' || !PUBKEY_RE.test(r.payer_pubkey) || !isValidPublicKey(r.payer_pubkey)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_payer_pubkey'};
+  }
+  if (typeof r.creditor_handle !== 'string' || !HANDLE_RE.test(r.creditor_handle)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_creditor_handle'};
+  }
+  if (r.debtor_handle === r.creditor_handle || r.payer_handle === r.creditor_handle) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'self_settlement'};
+  }
+  if (!Number.isSafeInteger(r.amount_units) || r.amount_units < 1 || r.amount_units > MAX_AMOUNT_UNITS) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_amount_units'};
+  }
+  if (typeof r.payment_hash !== 'string' || !HEX64_RE.test(r.payment_hash)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_payment_hash'};
+  }
+  if (typeof r.preimage !== 'string' || !HEX64_RE.test(r.preimage)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_preimage'};
+  }
+  if (sha256Hex(hexToBytes(r.preimage)) !== r.payment_hash) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'preimage_hash_mismatch'};
+  }
+  if (!isValidIsoUtc(r.settled_at)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_settled_at'};
+  }
+  if (typeof r.signature !== 'string' || !SIG_RE.test(r.signature)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_signature'};
+  }
+  const stmt = residualSettleStatement(r);
+  if (!schnorrVerify(r.signature, stmt, r.payer_pubkey)) {
+    return {protocol: RESIDUAL_SETTLE_PROTOCOL, ok: false, reason: 'invalid_signature'};
+  }
+  return {
+    protocol: RESIDUAL_SETTLE_PROTOCOL,
+    ok: true,
+    network: r.network,
+    residual_id: r.residual_id,
+    batch_sha256: r.batch_sha256,
+    debtor_handle: r.debtor_handle,
+    payer_handle: r.payer_handle,
+    payer_pubkey: r.payer_pubkey,
+    creditor_handle: r.creditor_handle,
+    amount_units: r.amount_units,
+    payment_hash: r.payment_hash,
+    preimage: r.preimage,
+    settled_at: r.settled_at,
+  };
+}
+
+export async function postResidualSettlement(rec, {origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
+  const vRes = verifyResidualSettlement(rec);
+  if (!vRes.ok) fail('invalid_field', `invalid residual settlement (${vRes.reason})`);
+  const payload = isObj(rec) && rec.signature === undefined && isObj(rec.settlement) ? rec.settlement : rec;
+  const serverOrigin = cleanOrigin(origin);
+  const res = await requestJson(`${serverOrigin}/pilot/v1/gitbills/clearing/settle-residual`, {
+    method: 'POST',
+    headers: {'content-type': 'application/json'},
+    body: JSON.stringify(payload),
+    fetchImpl,
+  });
+  if ((res.status !== 200 && res.status !== 201) || !isObj(res.json)) {
+    const detail = isObj(res.json) && typeof res.json.error === 'string' ? ` (${displayText(res.json.error, 60)})` : '';
+    fail('http_error', `POST /pilot/v1/gitbills/clearing/settle-residual failed with HTTP ${res.status}${detail}`);
+  }
+  return res.json;
+}
+
+function normalizeResidualRow(item, cleanOrig) {
+  if (!isObj(item)) return null;
+  const r = isObj(item.settlement) ? item.settlement : item;
+  const residualId = typeof r.residual_id === 'string' && RESIDUAL_ID_RE.test(r.residual_id) ? r.residual_id : null;
+  if (!residualId) return null;
+  const network = typeof r.network === 'string' && NET_RE.test(r.network) ? r.network : 'valun-testnet-1';
+  const batchSha256 = typeof r.batch_sha256 === 'string' && HEX64_RE.test(r.batch_sha256) ? r.batch_sha256 : null;
+  const debtorHandle = typeof r.debtor_handle === 'string' && HANDLE_RE.test(r.debtor_handle) ? r.debtor_handle : null;
+  const payerHandle = typeof r.payer_handle === 'string' && HANDLE_RE.test(r.payer_handle) ? r.payer_handle : null;
+  const payerPubkey = typeof r.payer_pubkey === 'string' && PUBKEY_RE.test(r.payer_pubkey) ? r.payer_pubkey : null;
+  const creditorHandle = typeof r.creditor_handle === 'string' && HANDLE_RE.test(r.creditor_handle) ? r.creditor_handle : null;
+  const amountUnits = Number.isSafeInteger(r.amount_units) && r.amount_units >= 1 && r.amount_units <= MAX_AMOUNT_UNITS
+    ? r.amount_units : 0;
+  const paymentHash = typeof r.payment_hash === 'string' && HEX64_RE.test(r.payment_hash) ? r.payment_hash : null;
+  const preimage = typeof r.preimage === 'string' && HEX64_RE.test(r.preimage) ? r.preimage : null;
+  const settledAt = typeof r.settled_at === 'string' && isValidIsoUtc(r.settled_at) ? r.settled_at : null;
+  const signature = typeof r.signature === 'string' && SIG_RE.test(r.signature) ? r.signature : null;
+  const candidate = {
+    protocol: RESIDUAL_SETTLE_PROTOCOL,
+    network,
+    residual_id: residualId,
+    batch_sha256: batchSha256,
+    debtor_handle: debtorHandle,
+    payer_handle: payerHandle,
+    payer_pubkey: payerPubkey,
+    creditor_handle: creditorHandle,
+    amount_units: amountUnits,
+    payment_hash: paymentHash,
+    preimage,
+    settled_at: settledAt,
+    signature,
+  };
+  return {
+    ...candidate,
+    tx_url: `${cleanOrig}/tx/${residualId}`,
+    signature_valid: verifyResidualSettlement(candidate).ok,
+  };
+}
+
+export function normalizeResidualSettlements(root, {origin = DEFAULT_ORIGIN, batchSha256 = null} = {}) {
+  const j = isObj(root) ? root : {};
+  const cleanOrig = cleanOrigin(origin);
+  let batchFilter = null;
+  if (batchSha256 !== null && batchSha256 !== undefined) {
+    if (typeof batchSha256 !== 'string' || !HEX64_RE.test(batchSha256)) {
+      fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters');
+    }
+    batchFilter = batchSha256;
+  }
+  const rawList = Array.isArray(j.residuals) ? j.residuals
+    : Array.isArray(j.settlements) ? j.settlements
+    : Array.isArray(j.items) ? j.items
+    : Array.isArray(j.rows) ? j.rows : [];
+  let rows = rawList.map(item => normalizeResidualRow(item, cleanOrig)).filter(Boolean);
+  if (batchFilter) rows = rows.filter(r => r.batch_sha256 === batchFilter);
+  rows = rows.slice(0, 100);
+  const validCount = rows.filter(r => r.signature_valid).length;
+  const totalAmountUnits = rows.reduce((acc, r) => acc + r.amount_units, 0);
+  return {
+    protocol: RESIDUAL_SETTLE_PROTOCOL,
+    origin: cleanOrig,
+    batch_sha256: batchFilter,
+    summary: {
+      total_count: rows.length,
+      valid_count: validCount,
+      total_amount_units: totalAmountUnits,
+    },
+    residuals: rows,
+  };
+}
+
+function checkResidualsShape(j) {
+  if (!isObj(j)) fail('not_available', 'gitbills.com has no residual settlements list yet.');
+  if (typeof j.protocol === 'string' && !CLEAR_PROTO_RE.test(j.protocol)) {
+    fail('not_available', 'gitbills.com has no residual settlements list yet.');
+  }
+  if (!Array.isArray(j.residuals) && !Array.isArray(j.settlements) && !Array.isArray(j.items) && !Array.isArray(j.rows)) {
+    fail('not_available', 'gitbills.com has no residual settlements list yet.');
+  }
+}
+
+export async function fetchResidualSettlements({batchSha256 = null, origin = DEFAULT_ORIGIN,
+  fetchImpl = globalThis.fetch} = {}) {
+  const cleanOrig = cleanOrigin(origin);
+  const host = new URL(cleanOrig).host;
+  let batchFilter = null;
+  if (batchSha256 !== null && batchSha256 !== undefined) {
+    if (typeof batchSha256 !== 'string' || !HEX64_RE.test(batchSha256)) {
+      fail('invalid_field', 'batch_sha256 must be 64 lowercase hex characters');
+    }
+    batchFilter = batchSha256;
+  }
+  const qs = batchFilter ? `?batch_sha256=${encodeURIComponent(batchFilter)}` : '';
+  const res = await requestJson(`${cleanOrig}/pilot/v1/gitbills/clearing/residuals${qs}`, {fetchImpl, timeoutMs: 30_000});
+  if (res.status !== 200 || !isObj(res.json)) {
+    httpFail(res.status === 200 ? 502 : res.status, host, 'GitBills residual settlements list');
+  }
+  checkResidualsShape(res.json);
+  return normalizeResidualSettlements(res.json, {origin: cleanOrig, batchSha256: batchFilter});
+}
+
+export function formatResidualSettleTerminal(result) {
+  const r = isObj(result.settlement) ? result.settlement : result;
+  const lines = [
+    `GitBills residual settlement (${RESIDUAL_SETTLE_PROTOCOL}): ${r.residual_id} (${result.posted ? 'posted' : 'offline'})`,
+    `  Batch SHA256: ${r.batch_sha256}`,
+    `  Edge:         @${r.debtor_handle} -> @${r.creditor_handle} (paid by @${r.payer_handle}, ${r.amount_units} units)`,
+    `  Pay hash:     ${r.payment_hash}`,
+    `  Preimage:     ${r.preimage}`,
+    `  Settled at:   ${r.settled_at}`,
+  ];
+  if (result.tx_url) lines.push(`  Tx URL:       ${result.tx_url}`);
+  return lines.join('\n');
+}
+
+export function formatResidualVerifyTerminal(res) {
+  if (!res.ok) {
+    return `GitBills residual settlement verification: invalid (${displayText(res.reason ?? 'unknown', 60)})`;
+  }
+  return [
+    `GitBills residual settlement verification: valid (${res.protocol})`,
+    `  Residual ID:  ${res.residual_id} (batch ${res.batch_sha256.slice(0, 16)}...)`,
+    `  Edge:         @${res.debtor_handle} -> @${res.creditor_handle} (paid by @${res.payer_handle}, ${res.amount_units} units)`,
+    `  Pay hash:     ${res.payment_hash}`,
+    `  Settled at:   ${res.settled_at}`,
+  ].join('\n');
+}
+
+export function formatResidualListTerminal(view) {
+  const s = view.summary;
+  const note = view.batch_sha256 ? ` [batch=${view.batch_sha256.slice(0, 12)}]` : '';
+  const lines = [
+    `GitBills residual settlements${note}: ${s.total_count} settlement(s) (${s.valid_count} valid, ${s.total_amount_units} units)`,
+  ];
+  if (!view.residuals.length) {
+    lines.push('  No matching residual settlements found.');
+    return lines.join('\n');
+  }
+  for (const r of view.residuals) {
+    const tag = r.signature_valid ? 'valid' : 'invalid';
+    lines.push(
+      `  [${tag}] ${r.residual_id} @${r.debtor_handle ?? '?'} -> @${r.creditor_handle ?? '?'}: ${r.amount_units} units (${r.tx_url})`,
+    );
+  }
+  return lines.join('\n');
 }

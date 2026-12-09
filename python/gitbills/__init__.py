@@ -5,7 +5,9 @@ from .local import collect_git_diff, detect_github_repo, find_executable, prefli
 from .mcp import MCP_TOOLS, handle_mcp_message, serve_mcp
 from .policy import (POLICY_BLOCK, POLICY_HEADING, POLICY_PROTOCOL, append_policy_block, evaluate_policy,
                      format_policy_terminal, matches_protected, parse_policy)
-from .prove import PROOF_PROTOCOL, classify_proof_files, format_proof_terminal, prove_checkout
+from .prove import PROOF_PROTOCOL, classify_proof_files, format_proof_terminal, prove_checkout, prove_pull_request
+
+provePullRequest = prove_pull_request
 from .hook import (HOOK_MARKER, HOOK_PROTOCOL, HOOK_TYPES, format_hook_terminal, hook_status, install_hook,
                    render_hook_script, resolve_hooks_dir, uninstall_hook)
 from .schnorr import (blake2b256, derive_public_key, generate_secret_bytes, generate_secret_key, is_valid_public_key,
@@ -28,16 +30,19 @@ from .endorse import (ENDORSE_ID_RE, ENDORSE_PROTOCOL, ENDORSE_PURPOSES, ZERO_HA
 from .credit import (CREDIT_PROTOCOL, SCORECARD_GROUPS, clean_credit_handle, fetch_credit, format_credit_terminal,
                      normalize_credit)
 from .attest import (ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, ATTESTATION_RISK_GRADES, attestation_statement,
-                     compute_command_sha256, compute_test_files_sha256, create_attestation_id,
-                     extract_attestation_object, fetch_attestations, format_attest_list_terminal,
-                     format_attest_run_terminal, format_attest_verify_terminal, format_attestation_trailer,
-                     normalize_attestations, parse_attestation_trailer, post_attestation, sign_attestation,
-                     sign_proof_attestation, verify_attestation)
+                     compute_command_sha256, compute_test_files_sha256, create_attestation_from_proof,
+                     create_attestation_id, extract_attestation_object, fetch_attestations,
+                     format_attest_list_terminal, format_attest_run_terminal, format_attest_verify_terminal,
+                     format_attestation_trailer, normalize_attestations, parse_attestation_trailer, post_attestation,
+                     sign_attestation, sign_proof_attestation, verify_attestation)
 
 createAttestationId = create_attestation_id
 attestationStatement = attestation_statement
 signAttestation = sign_attestation
 signProofAttestation = sign_proof_attestation
+createAttestationFromProof = create_attestation_from_proof
+computeCommandSha256 = compute_command_sha256
+computeTestFilesSha256 = compute_test_files_sha256
 verifyAttestation = verify_attestation
 formatAttestationTrailer = format_attestation_trailer
 parseAttestationTrailer = parse_attestation_trailer
@@ -77,13 +82,45 @@ signHtlcReveal = sign_htlc_reveal
 verifyHtlcReveal = verify_htlc_reveal
 postHtlcReveal = post_htlc_reveal
 from .clear import (CLEARING_BATCH_PROTOCOL, MAX_CLEARING_OBLIGATIONS, MAX_DFS_EXPANSIONS, MAX_MULTILATERAL_CYCLES,
-                    OBLIGATION_KINDS, clearing_batch_digest, fetch_clearing, format_clearing_batch_terminal,
-                    format_clearing_verify_terminal, normalize_clearing, solve_multilateral_clearing,
-                    verify_clearing_batch)
+                    OBLIGATION_KINDS, RESIDUAL_ID_RE, RESIDUAL_SETTLE_PROTOCOL, clearing_batch_digest,
+                    create_residual_id, create_residual_settlement, fetch_clearing, fetch_residual_settlements,
+                    format_clearing_batch_terminal, format_clearing_verify_terminal, format_residual_list_terminal,
+                    format_residual_settle_terminal, format_residual_verify_terminal, normalize_clearing,
+                    normalize_residual_settlements, post_residual_settlement, residual_settle_statement,
+                    sign_residual_settlement, solve_multilateral_clearing, verify_clearing_batch,
+                    verify_residual_settlement)
 
 solveMultilateralClearing = solve_multilateral_clearing
 verifyClearingBatch = verify_clearing_batch
 fetchClearing = fetch_clearing
+createResidualId = create_residual_id
+residualSettleStatement = residual_settle_statement
+createResidualSettlement = create_residual_settlement
+signResidualSettlement = sign_residual_settlement
+verifyResidualSettlement = verify_residual_settlement
+postResidualSettlement = post_residual_settlement
+fetchResidualSettlements = fetch_residual_settlements
+from .challenge import (CHALLENGE_ID_RE, CHALLENGE_OUTCOMES, CHALLENGE_PROTOCOL, challenge_statement,
+                        classify_challenge_outcome, create_challenge, create_challenge_id, fetch_challenges,
+                        format_challenge_list_terminal, format_challenge_run_terminal,
+                        format_challenge_verify_terminal, normalize_challenges, post_challenge,
+                        resolve_target_attestation, run_challenge, sign_challenge, verify_challenge)
+
+createChallengeId = create_challenge_id
+classifyChallengeOutcome = classify_challenge_outcome
+challengeStatement = challenge_statement
+createChallenge = create_challenge
+signChallenge = sign_challenge
+verifyChallenge = verify_challenge
+postChallenge = post_challenge
+runChallenge = run_challenge
+fetchChallenges = fetch_challenges
+from .scout import (discover_scout_bills, format_scout_discover_terminal, format_scout_run_terminal, run_scout_miner,
+                    verify_scout_claim_ready)
+
+discoverScoutBills = discover_scout_bills
+verifyScoutClaimReady = verify_scout_claim_ready
+runScoutMiner = run_scout_miner
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
@@ -98,7 +135,8 @@ from .vouch import (clean_login, clean_repo, clean_sha, lookup_vouched_td, parse
 __version__ = VERSION
 __all__ = [
     'MAX_DIFF_BYTES', 'is_unsafe_path', 'parse_diff', 'collect_git_diff', 'detect_github_repo', 'find_executable',
-    'preflight_checkout', 'safe_read_file', 'PROOF_PROTOCOL', 'classify_proof_files', 'format_proof_terminal', 'prove_checkout',
+    'preflight_checkout', 'safe_read_file', 'PROOF_PROTOCOL', 'classify_proof_files', 'format_proof_terminal',
+    'prove_checkout', 'prove_pull_request', 'provePullRequest',
     'HOOK_MARKER', 'HOOK_PROTOCOL', 'HOOK_TYPES', 'format_hook_terminal', 'hook_status', 'install_hook',
     'render_hook_script', 'resolve_hooks_dir', 'uninstall_hook',
     'blake2b256', 'derive_public_key', 'generate_secret_bytes', 'generate_secret_key', 'is_valid_public_key',
@@ -116,7 +154,8 @@ __all__ = [
     'verify_endorsement_chain', 'verify_endorsement_hop', 'CREDIT_PROTOCOL', 'SCORECARD_GROUPS',
     'clean_credit_handle', 'fetch_credit', 'format_credit_terminal', 'normalize_credit',
     'ATTESTATION_ID_RE', 'ATTESTATION_PROTOCOL', 'ATTESTATION_RISK_GRADES',
-    'attestation_statement', 'attestationStatement', 'compute_command_sha256', 'compute_test_files_sha256',
+    'attestation_statement', 'attestationStatement', 'compute_command_sha256', 'computeCommandSha256',
+    'compute_test_files_sha256', 'computeTestFilesSha256', 'create_attestation_from_proof', 'createAttestationFromProof',
     'create_attestation_id', 'createAttestationId', 'extract_attestation_object',
     'fetch_attestations', 'fetchAttestations', 'format_attest_list_terminal', 'format_attest_run_terminal',
     'format_attest_verify_terminal', 'format_attestation_trailer', 'formatAttestationTrailer',
@@ -142,9 +181,25 @@ __all__ = [
     'verify_bill_post', 'verifyBillPost', 'verify_htlc_reveal', 'verifyHtlcReveal',
     'verify_scout_bill_post', 'verifyScoutBillPost', 'verify_scout_bundle', 'verifyScoutBundle',
     'CLEARING_BATCH_PROTOCOL', 'MAX_CLEARING_OBLIGATIONS', 'MAX_DFS_EXPANSIONS', 'MAX_MULTILATERAL_CYCLES',
-    'OBLIGATION_KINDS', 'clearing_batch_digest', 'fetch_clearing', 'fetchClearing',
-    'format_clearing_batch_terminal', 'format_clearing_verify_terminal', 'normalize_clearing',
-    'solve_multilateral_clearing', 'solveMultilateralClearing', 'verify_clearing_batch', 'verifyClearingBatch',
+    'OBLIGATION_KINDS', 'RESIDUAL_ID_RE', 'RESIDUAL_SETTLE_PROTOCOL',
+    'clearing_batch_digest', 'create_residual_id', 'createResidualId',
+    'create_residual_settlement', 'createResidualSettlement', 'sign_residual_settlement', 'signResidualSettlement',
+    'fetch_clearing', 'fetchClearing', 'fetch_residual_settlements', 'fetchResidualSettlements',
+    'format_clearing_batch_terminal', 'format_clearing_verify_terminal', 'format_residual_list_terminal',
+    'format_residual_settle_terminal', 'format_residual_verify_terminal',
+    'normalize_clearing', 'normalize_residual_settlements',
+    'post_residual_settlement', 'postResidualSettlement', 'residual_settle_statement', 'residualSettleStatement',
+    'solve_multilateral_clearing', 'solveMultilateralClearing',
+    'verify_clearing_batch', 'verifyClearingBatch', 'verify_residual_settlement', 'verifyResidualSettlement',
+    'CHALLENGE_ID_RE', 'CHALLENGE_OUTCOMES', 'CHALLENGE_PROTOCOL',
+    'challenge_statement', 'challengeStatement', 'classify_challenge_outcome', 'classifyChallengeOutcome',
+    'create_challenge', 'createChallenge', 'sign_challenge', 'signChallenge',
+    'create_challenge_id', 'createChallengeId', 'fetch_challenges', 'fetchChallenges',
+    'format_challenge_list_terminal', 'format_challenge_run_terminal', 'format_challenge_verify_terminal',
+    'normalize_challenges', 'post_challenge', 'postChallenge', 'resolve_target_attestation',
+    'run_challenge', 'runChallenge', 'verify_challenge', 'verifyChallenge',
+    'discover_scout_bills', 'discoverScoutBills', 'format_scout_discover_terminal', 'format_scout_run_terminal',
+    'run_scout_miner', 'runScoutMiner', 'verify_scout_claim_ready', 'verifyScoutClaimReady',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
     'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',

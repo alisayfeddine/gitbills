@@ -10,7 +10,12 @@ import {verifyEndorsementChain} from './endorse.js';
 import {fetchCredit} from './credit.js';
 import {fetchBills, fetchScoutBills} from './bill.js';
 import {fetchAttestations, verifyAttestation} from './attest.js';
-import {fetchClearing, solveMultilateralClearing, verifyClearingBatch} from './clear.js';
+import {createResidualSettlement, fetchClearing, fetchResidualSettlements, postResidualSettlement,
+  solveMultilateralClearing, verifyClearingBatch, verifyResidualSettlement} from './clear.js';
+import {fetchChallenges, runChallenge, verifyChallenge} from './challenge.js';
+import {loadIdentity} from './identity.js';
+import {cleanOrigin} from './preflight.js';
+import {discoverScoutBills, runScoutMiner, verifyScoutClaimReady} from './scout.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
@@ -59,12 +64,62 @@ export const MCP_TOOLS = [
     pr: {type: 'integer', minimum: 1, description: 'For list: optional pull request number filter'},
     attester: str('For list: optional attester handle filter')}, null, true),
   tool('gitbills_clear', 'Solve or verify multilateral graph cycle-canceling par set-off clearing batches offline '
-    + '(gitbills-clearing-batch/1) or read live clearing status from gitbills.com.',
-  {action: {type: 'string', enum: ['live', 'solve', 'verify'], description: 'live clearing status, offline solve, or offline verify'},
-    obligations: {type: 'array', items: {type: 'object'},
-      description: 'For solve: obligation objects ({obligation_id, kind, debtor_handle, creditor_handle, amount_units, ref})'},
-    batch: {type: 'object', description: 'For verify: gitbills-clearing-batch/1 object to verify offline'},
-    network: str('For solve: network identifier (default valun-testnet-1)')}, null, true),
+    + '(gitbills-clearing-batch/1), sign/verify/list atomic residual HTLC settlements (gitbills-residual-settle/1), '
+    + 'or read live clearing status from gitbills.com.',
+  {action: {type: 'string', enum: ['live', 'solve', 'verify', 'settle_residual', 'verify_residual', 'residuals'],
+    description: 'Clearing action: live, solve, verify, settle_residual, verify_residual, or residuals'},
+  obligations: {type: 'array', items: {type: 'object'},
+    description: 'For solve: obligation objects ({obligation_id, kind, debtor_handle, creditor_handle, amount_units, ref})'},
+  batch: {type: 'object', description: 'For verify: gitbills-clearing-batch/1 object to verify offline'},
+  settlement: {type: 'object', description: 'For verify_residual: signed gitbills-residual-settle/1 object'},
+  batch_sha256: str('For settle_residual or residuals: 64-lowercase-hex clearing batch SHA-256'),
+  debtor_handle: str('For settle_residual: debtor handle'),
+  creditor_handle: str('For settle_residual: creditor handle'),
+  payer_handle: str('For settle_residual: optional payer handle (defaults to identity handle)'),
+  amount_units: {type: 'integer', minimum: 1, description: 'For settle_residual: positive integer units'},
+  preimage: str('For settle_residual: 64-lowercase-hex 32-byte preimage'),
+  payment_hash: str('For settle_residual: optional 64-lowercase-hex SHA-256(preimageBytes)'),
+  identity_file: str('For settle_residual: optional path to identity.json'),
+  post: {type: 'boolean', description: 'For settle_residual: POST signed settlement to gitbills.com'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('Network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_challenge', 'Verify a fraud-proof execution challenge offline (gitbills-challenge/1), list live challenges, '
+    + 'or run a two-worktree re-execution challenge with explicit caller-supplied test_cmd.',
+  {action: {type: 'string', enum: ['list', 'verify', 'run'],
+    description: 'list live challenges, verify a challenge offline, or run a challenge'},
+  challenge: {type: 'object', description: 'For verify: signed gitbills-challenge/1 object'},
+  target_diff_sha256: str('For verify: optional 64-lowercase-hex target attestation diff_sha256'),
+  attestation: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For run: target gba_... ID, file path, or signed gitbills-attestation/1 object'},
+  attestation_id: str('For list: optional gba_... target attestation filter'),
+  repo: str('For list: optional OWNER/REPO filter'),
+  outcome: {type: 'string', enum: ['corroborated', 'disputed'], description: 'For list: optional outcome filter'},
+  test_cmd: str('For run: explicit local test command (must match target command_sha256)'),
+  repo_dir: str('For run: absolute path of local git repository checkout'),
+  timeout: {type: 'integer', minimum: 1, maximum: 600, default: 120},
+  identity_file: str('For run: optional path to identity.json'),
+  post: {type: 'boolean', description: 'For run: POST signed challenge to gitbills.com'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('Optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_scout', 'Discover eligible non-self open Scout Verification Bills, verify a scout claim bundle offline, '
+    + 'or run a two-worktree FAIL->PASS proof with explicit caller-supplied test_cmd and claim par credit.',
+  {action: {type: 'string', enum: ['discover', 'verify_claim_ready', 'run'],
+    description: 'discover open Scout Bills, verify_claim_ready offline, or run proof miner'},
+  bill_id: str('For run: optional gbs_... target Scout Bill ID'),
+  repo: str('Optional OWNER/REPO filter'),
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  scout_bill: {type: 'object', description: 'For verify_claim_ready: signed gitbills-scout-bill/1 object'},
+  attestation: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify_claim_ready: signed gitbills-attestation/1 object or trailer'},
+  repo_dir: str('For run: absolute path of local git repository checkout'),
+  base: str('For run: optional base git revision'),
+  test_cmd: str('For run: explicit local test command'),
+  test_files: {type: 'array', items: S, maxItems: 64},
+  timeout: {type: 'integer', minimum: 1, maximum: 600, default: 120},
+  identity_file: str('Optional path to identity.json'),
+  claim: {type: 'boolean', description: 'For run: POST claim to gitbills.com (default true)'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('Optional network identifier (default valun-testnet-1)')}, null, true, false),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -139,26 +194,143 @@ async function callTool(t, a, env, fetchImpl) {
   if (t.name === 'gitbills_clear') {
     const obs = v('obligations');
     const batch = v('batch');
+    const settlement = v('settlement');
     const net = v('network');
-    const action = v('action') ?? (obs !== null ? 'solve' : batch !== null ? 'verify' : 'live');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (obs !== null ? 'solve' : batch !== null ? 'verify'
+      : settlement !== null ? 'verify_residual' : 'live');
     if (action === 'solve') {
       if (!Array.isArray(obs)) fail('invalid_field', 'solve requires obligations array.');
-      if (batch !== null) fail('invalid_field', 'batch goes with action="verify".');
+      if (batch !== null || settlement !== null) fail('invalid_field', 'batch and settlement do not go with action="solve".');
       if (net !== null && typeof net !== 'string') fail('invalid_field', 'network must be a string.');
       return solveMultilateralClearing(obs, net === null ? {} : {network: net});
     }
     if (action === 'verify') {
       if (!isObj(batch)) fail('invalid_field', 'verify requires batch object.');
-      if (obs !== null || net !== null) fail('invalid_field', 'obligations and network go with action="solve".');
+      if (obs !== null || net !== null || settlement !== null) {
+        fail('invalid_field', 'obligations, settlement and network do not go with action="verify".');
+      }
       return verifyClearingBatch(batch);
     }
     if (action === 'live') {
-      if (obs !== null || batch !== null || net !== null) {
-        fail('invalid_field', 'live takes no obligations, batch or network.');
+      if (obs !== null || batch !== null || net !== null || settlement !== null) {
+        fail('invalid_field', 'live takes no obligations, batch, settlement or network.');
       }
-      return fetchClearing({origin: o.origin, fetchImpl: o.fetchImpl});
+      return fetchClearing({origin: orig, fetchImpl: o.fetchImpl});
     }
-    return fail('invalid_field', 'action must be live, solve or verify.');
+    if (action === 'settle_residual') {
+      const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
+      const rec = createResidualSettlement({
+        network: net ?? id.network ?? 'valun-testnet-1',
+        batch_sha256: v('batch_sha256'),
+        debtor_handle: v('debtor_handle'),
+        payer_handle: v('payer_handle') ?? id.handle,
+        creditor_handle: v('creditor_handle'),
+        amount_units: v('amount_units'),
+        preimage: v('preimage'),
+        payment_hash: v('payment_hash') ?? undefined,
+      }, id.secret_key);
+      if (v('post') === true) {
+        const serverReceipt = await postResidualSettlement(rec, {origin: orig, fetchImpl: o.fetchImpl});
+        return {...rec, settlement: rec, posted: true, tx_url: `${orig}/tx/${rec.residual_id}`, server_receipt: serverReceipt};
+      }
+      return {...rec, settlement: rec, posted: false};
+    }
+    if (action === 'verify_residual') {
+      if (!isObj(settlement)) fail('invalid_field', 'verify_residual requires settlement object.');
+      return verifyResidualSettlement(settlement);
+    }
+    if (action === 'residuals') {
+      const bs = v('batch_sha256');
+      if (bs !== null && typeof bs !== 'string') fail('invalid_field', 'batch_sha256 must be a string.');
+      return fetchResidualSettlements({batchSha256: bs, origin: orig, fetchImpl: o.fetchImpl});
+    }
+    return fail('invalid_field', 'action must be live, solve, verify, settle_residual, verify_residual or residuals.');
+  }
+  if (t.name === 'gitbills_challenge') {
+    const chObj = v('challenge');
+    const testCmd = v('test_cmd');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (chObj !== null ? 'verify' : testCmd !== null ? 'run' : 'list');
+    if (action === 'verify') {
+      if (!isObj(chObj)) fail('invalid_field', 'verify requires challenge object.');
+      return verifyChallenge(chObj, {targetDiffSha256: v('target_diff_sha256')});
+    }
+    if (action === 'list') {
+      return fetchChallenges({
+        attestationId: v('attestation_id'),
+        repo: v('repo'),
+        outcome: v('outcome'),
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'run') {
+      if (typeof testCmd !== 'string' || !testCmd.trim()) fail('invalid_field', 'run requires explicit test_cmd.');
+      if (v('attestation') === null) fail('invalid_field', 'run requires attestation.');
+      const repoDir = v('repo_dir') !== null ? absDir(v('repo_dir')) : process.cwd();
+      if (v('post') !== null && typeof v('post') !== 'boolean') fail('invalid_field', 'post must be a boolean.');
+      return runChallenge({
+        attestation: v('attestation'),
+        testCmd,
+        repoDir,
+        timeout: v('timeout') ?? 120,
+        identityFile: v('identity_file'),
+        network: v('network'),
+        post: Boolean(v('post')),
+        env,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    return fail('invalid_field', 'action must be list, verify or run.');
+  }
+  if (t.name === 'gitbills_scout') {
+    const sbObj = v('scout_bill');
+    const att = v('attestation');
+    const testCmd = v('test_cmd');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (sbObj !== null || att !== null ? 'verify_claim_ready'
+      : testCmd !== null ? 'run' : 'discover');
+    if (action === 'discover') {
+      const limit = v('limit') ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      return discoverScoutBills({
+        repo: v('repo'),
+        limit,
+        identityFile: v('identity_file'),
+        env,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'verify_claim_ready') {
+      if (!isObj(sbObj) || att === null) fail('invalid_field', 'verify_claim_ready requires scout_bill and attestation.');
+      return verifyScoutClaimReady({scout_bill: sbObj, attestation: att});
+    }
+    if (action === 'run') {
+      if (typeof testCmd !== 'string' || !testCmd.trim()) fail('invalid_field', 'run requires explicit test_cmd.');
+      const repoDir = v('repo_dir') !== null ? absDir(v('repo_dir')) : process.cwd();
+      if (v('claim') !== null && typeof v('claim') !== 'boolean') fail('invalid_field', 'claim must be a boolean.');
+      return runScoutMiner({
+        billId: v('bill_id'),
+        repo: v('repo'),
+        repoDir,
+        base: v('base'),
+        testCmd,
+        testFiles: v('test_files'),
+        timeout: v('timeout') ?? 120,
+        identityFile: v('identity_file'),
+        network: v('network'),
+        origin: orig,
+        claim: v('claim') === null ? true : v('claim'),
+        env,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    return fail('invalid_field', 'action must be discover, verify_claim_ready or run.');
   }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,

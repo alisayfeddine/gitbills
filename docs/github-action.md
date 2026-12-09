@@ -18,7 +18,7 @@ jobs:
     if: github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, ' vouch '))
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@<40-hex commit of v0.6.0>   # v0.6.0
+      - uses: fitzss/gitbills@<40-hex commit of v0.7.0>   # v0.7.0
 ```
 
 ## Why `pull_request_target`, and how to keep it safe
