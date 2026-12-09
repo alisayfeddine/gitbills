@@ -111,8 +111,8 @@ const CLEAN_DIFF = [
   '',
 ].join('\n');
 
-test('gitbills v0.10.2: gitbills-house/1 12-line Schnorr statement, validation, and Node <-> Python parity', () => {
-  assert.equal(VERSION, '0.10.2');
+test('gitbills v0.10.3: gitbills-house/1 12-line Schnorr statement, validation, and Node <-> Python parity', () => {
+  assert.equal(VERSION, '0.10.3');
   assert.equal(MCP_TOOLS.length, 18);
   assert.match(createHouseId(), /^gbh_[0-9a-f]{16}$/);
   assert.deepEqual([...HOUSE_ECOSYSTEMS], ['python', 'javascript', 'typescript', 'rust', 'go', 'other']);
@@ -226,7 +226,7 @@ test('gitbills v0.10.2: gitbills-house/1 12-line Schnorr statement, validation, 
   }
 });
 
-test('gitbills v0.10.2: Ronny Policy Gate (pipeline_control_char_artifact, binary skip, require-linked-issue, Node <-> Python parity)', async () => {
+test('gitbills v0.10.3: Ronny Policy Gate (pipeline_control_char_artifact, binary skip, require-linked-issue, Node <-> Python parity)', async () => {
   // 1. Raw BEL (0x07 / ^G) in title, body, and text diff '+' lines emits +35 slop points
   const bell = '\x07';
   const titleReport = evaluatePreflight({diff: CLEAN_DIFF, title: `fix: shell mangled ${bell}backtick`});
@@ -314,7 +314,7 @@ test('gitbills v0.10.2: Ronny Policy Gate (pipeline_control_char_artifact, binar
   }
 });
 
-test('gitbills v0.10.2: GitHub Action sandbox, fail-on-tautological, and require-linked-issue', async () => {
+test('gitbills v0.10.3: GitHub Action sandbox, fail-on-tautological, and require-linked-issue', async () => {
   const yml = fs.readFileSync(path.join(ROOT, 'action.yml'), 'utf8');
   for (const input of ['sandbox', 'fail-on-tautological', 'require-linked-issue']) {
     assert.match(yml, new RegExp(`^  ${input}:$`, 'm'), input);
@@ -419,7 +419,7 @@ test('gitbills v0.10.2: GitHub Action sandbox, fail-on-tautological, and require
   assert.match(hasLink.output, /^verdict=ready$/m);
 });
 
-test('gitbills v0.10.2: Observatory agent attribution (18-line statement unchanged), leaderboard, node run, house CLI, and 18 MCP tools',
+test('gitbills v0.10.3: Observatory agent attribution (18-line statement unchanged), leaderboard, node run, house CLI, and 18 MCP tools',
   {skip: !hasGit && 'git is not installed'}, async () => {
     const tmp = makeTempDir('gb-w99-e2e-');
     try {
@@ -694,7 +694,7 @@ test('gitbills v0.10.2: Observatory agent attribution (18-line statement unchang
     }
   });
 
-test('gitbills v0.10.2: Dockerfile.node and SHA-pinned docker-node release job', () => {
+test('gitbills v0.10.3: Dockerfile.node and SHA-pinned docker-node release job', () => {
   const df = fs.readFileSync(path.join(ROOT, 'Dockerfile.node'), 'utf8');
   assert.match(df, /^FROM python:3\.12-slim-bookworm$/m);
   assert.match(df, /bubblewrap/);

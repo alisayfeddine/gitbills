@@ -1,4 +1,4 @@
-"""Wave 99 (v0.10.2) tests: Permissionless Federated Acceptance Houses (gitbills-house/1), 1-command sovereign node
+"""Wave 99 (v0.10.3) tests: Permissionless Federated Acceptance Houses (gitbills-house/1), 1-command sovereign node
 (gitbills node run), Observatory agent attribution & leaderboard, Ronny Policy Gate (pipeline_control_char_artifact,
 binary diff skip, require-linked-issue), 18-tool MCP parity, and Dockerfile.node / release.yml checks.
 """
@@ -107,7 +107,7 @@ def build_prove_repo(repo_dir):
 
 class Wave99Tests(unittest.TestCase):
     def test_house_protocol_statement_validation_and_node_parity(self):
-        self.assertEqual(VERSION, '0.10.2')
+        self.assertEqual(VERSION, '0.10.3')
         self.assertEqual(len(MCP_TOOLS), 18)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertRegex(create_house_id(), r'^gbh_[0-9a-f]{16}\Z')

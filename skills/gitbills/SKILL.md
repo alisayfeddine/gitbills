@@ -1,6 +1,6 @@
 ---
 name: gitbills
-version: 0.10.2
+version: 0.10.3
 description: "Run offline PR security/slop/AGENTS.md preflight before gh pr create, inspect maintainer PR queues via GitBills URL swap, and earn or co-sign Scout Aval standing."
 tags: [github, pull-requests, security, code-review, agents-md, standing]
 homepage: https://gitbills.com
@@ -21,12 +21,12 @@ verifying signed GitBills (`gitbills-bill/1`, `gitbills-bill-claim/1`, `valun-en
 
 ## Install (no dependencies)
 
-Python runs this release from PyPI (`gitbills==0.10.2`); Node runs its tag from GitHub (or `gitbills@0.10.2`). On ClawHub,
+Python runs this release from PyPI (`gitbills==0.10.3`); Node runs its tag from GitHub (or `gitbills@0.10.3`). On ClawHub,
 only `@fitzss/gitbills` comes from this project.
 
-- Python 3.10+: `uvx --from gitbills==0.10.2 gitbills --help`
-- Node 18+: `npx --yes github:fitzss/gitbills#v0.10.2 --help`
-- MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.10.2 gitbills mcp` serves
+- Python 3.10+: `uvx --from gitbills==0.10.3 gitbills --help`
+- Node 18+: `npx --yes github:fitzss/gitbills#v0.10.3 --help`
+- MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.10.3 gitbills mcp` serves
   `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`,
   `gitbills_verify_bill` (offline), `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`,
   `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`, `gitbills_par_scorecard`, `gitbills_observatory`,
@@ -42,13 +42,13 @@ only `@fitzss/gitbills` comes from this project.
    under `## Pull requests from agents` (or `Agent pull requests`, `GitBills`, `GitBills policy`): file and line caps,
    required tests, protected paths, issue links, disclosure.
    Under `agents: maintainers_only`, only maintainers open agent pull requests: unless your user is one, stop and say so.
-2. Run `npx --yes github:fitzss/gitbills#v0.10.2 preflight --markdown` from the repository root on your branch. Add
+2. Run `npx --yes github:fitzss/gitbills#v0.10.3 preflight --markdown` from the repository root on your branch. Add
    `--base origin/main` (or `upstream/main` in a fork) when you know the base branch, and `--title "..." --body-file pr.md`
    with your PR text.
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.
    - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists, then run it again.
    - Exit 2: it could not check (bad input, or no base it can trust): fix that, pass `--base`, and run it again.
-3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.10.2 prove --base origin/main -- <test command>`
+3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.10.3 prove --base origin/main -- <test command>`
    (argv, such as `-- pytest -q tests/test_x.py` or `-- node --test test/x.test.js`). In a temporary worktree, the
    change's test files alone must fail on the merge base and the change merged onto the base must pass.
    - Exit 0 (`proven`): paste its `--markdown` line under the preflight receipt.

@@ -109,7 +109,7 @@ class Wave97Tests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_protocols_aliases_scorecard_tick_and_repo_map(self):
-        self.assertEqual(VERSION, '0.10.2')
+        self.assertEqual(VERSION, '0.10.3')
         self.assertEqual(len(MCP_TOOLS), 18)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertIs(tickClearing, tick_clearing)

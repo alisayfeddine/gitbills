@@ -111,7 +111,7 @@ test('the release builds without an OIDC token and publishes only the tested fil
     assert.match(body, /actions\/download-artifact@/, name);
     assert.ok(!/actions\/checkout@|pip install|npm (?:ci|install)|python -m build/.test(body), `${name} checks out and builds nothing`);
   }
-  assert.match(npm, /npm publish npm\/gitbills-\*\.tgz --provenance --access public --ignore-scripts/);
+  assert.match(npm, /npm publish \.\/npm\/gitbills-\*\.tgz --provenance --access public --ignore-scripts/);
   // The MCP Registry: server.json checked against the tag in verify, published from its artifact after PyPI, with a pinned,
   // checksummed and Sigstore-verified mcp-publisher, once PyPI serves the README's ownership marker.
   assert.match(verify, /require\('\.\/server\.json'\)\.version/);

@@ -26,7 +26,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.10.2", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.10.3", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -41,7 +41,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.10.2", "mcp"],
+      "args": ["--yes", "gitbills@0.10.3", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -49,7 +49,7 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.10.2", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.10.3", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 

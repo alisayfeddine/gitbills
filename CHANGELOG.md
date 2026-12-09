@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3
+
+- Fix `release.yml` npm OIDC Trusted Publishing tarball path (`./npm/gitbills-*.tgz`) for npm 11.
+
 ## 0.10.2
 
 - Link live GitHub Actions Marketplace listing (`gitbills-pr-gate`) in `README.md` and enable zero-token npm OIDC Trusted Publishing with Sigstore provenance.
