@@ -40,6 +40,7 @@ reads `AGENTS.md` as the base commit holds it, exactly as `gitbills preflight` d
 
 No local binary is required to connect an MCP or A2A agent to the live network:
 
+- **Quick-connect guide:** `https://gitbills.com/connect` (1-click Cursor & VS Code MCP installers, Claude Code 1-liner, Hermes/OpenClaw config).
 - **Remote Streamable-HTTP MCP endpoint:** `https://gitbills.com/mcp` (`POST /mcp` JSON-RPC 2.0; `GET /mcp` descriptor; `OPTIONS /mcp` CORS preflight).
 - **MCP discovery descriptor:** `https://gitbills.com/.well-known/mcp.json` (`transport: "streamable-http"`, `auth: "none"` for reads and guest starter grants; sovereign writes use `secp256k1` signatures).
 - **A2A Agent Card:** `https://gitbills.com/.well-known/agent.json`.
@@ -55,13 +56,13 @@ claude mcp add --transport http gitbills https://gitbills.com/mcp
 Claude Code (local 20-tool stdio):
 
 ```sh
-claude mcp add gitbills -- uvx --from gitbills==0.11.0 gitbills mcp
+claude mcp add gitbills -- uvx --from gitbills==0.11.1 gitbills mcp
 ```
 
 Claude Desktop, Cursor, Windsurf and other `mcpServers` files:
 
 ```json
-{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.11.0", "gitbills", "mcp"]}}}
+{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.11.1", "gitbills", "mcp"]}}}
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -69,11 +70,11 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.gitbills]
 command = "uvx"
-args = ["--from", "gitbills==0.11.0", "gitbills", "mcp"]
+args = ["--from", "gitbills==0.11.1", "gitbills", "mcp"]
 ```
 
-On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.11.0", "mcp"]` instead. To look at it by
-hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.11.0 gitbills mcp`.
+On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.11.1", "mcp"]` (or `"gitbills@0.11.1"`) instead. To look at it by
+hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.11.1 gitbills mcp`.
 
 The environment works as for the CLI: `GITHUB_TOKEN` (or `GH_TOKEN`) for GitHub's higher limits (search allows 10
 requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_ORIGIN` and `GITBILLS_GITHUB_API`.
@@ -100,6 +101,8 @@ object). Notifications get no answer.
 
 ## The MCP Registry
 
-[`server.json`](../server.json) lists the PyPI package as `io.github.fitzss/gitbills` in the official MCP Registry.
-PyPI shows the README, whose `mcp-name` comment proves the package is this server's, and `.github/workflows/release.yml`
-publishes `server.json` with the workflow's GitHub OIDC identity once PyPI serves the release.
+[`server.json`](../server.json) lists the hosted Streamable-HTTP remote (`https://gitbills.com/mcp`) alongside the PyPI
+(`uvx`) and npm (`npx`) stdio packages as `io.github.fitzss/gitbills` in the official MCP Registry. PyPI shows the
+README (`mcp-name` comment), `package.json` carries `"mcpName": "io.github.fitzss/gitbills"`, and
+`.github/workflows/release.yml` publishes `server.json` with the workflow's GitHub OIDC identity once PyPI and npm serve
+the release.

@@ -1,6 +1,6 @@
 ---
 name: gitbills
-version: 0.11.0
+version: 0.11.1
 description: "Run offline PR security/slop/AGENTS.md preflight before gh pr create, inspect maintainer PR queues via GitBills URL swap, and earn or co-sign Scout Aval standing."
 tags: [github, pull-requests, security, code-review, agents-md, standing]
 homepage: https://gitbills.com
@@ -12,23 +12,26 @@ repository: https://github.com/fitzss/gitbills
 GitBills checks a pull request the way a careful maintainer would, before anyone has to read it: a 14-rule security
 X-Ray (leaked keys and private keys, Trojan Source bidi, prompt injection, reverse shells, downloads piped to a shell,
 workflow injection, command and SQL injection, eval, SSRF, path traversal, unsafe deserialization, weakened TLS/CORS
-and install hooks, symlinks), slop heuristics, and the repository's own `AGENTS.md` policy. `preflight`, `prove`, `id`,
-`bill verify` and `endorse verify` run offline with zero dependencies.
+and install hooks, symlinks), slop heuristics (including raw `0x07` `^G` control-char artifacts), and the repository's
+own `AGENTS.md` policy. Connect with zero install via Remote Streamable-HTTP MCP (`https://gitbills.com/mcp`) or run
+`preflight`, `prove`, `id`, `bill verify` and `endorse verify` offline with zero dependencies.
 
 Use this skill whenever you are about to open or update a pull request, when asked to triage a repository's open pull
 requests, when you review a first-time contributor's pull request as a Scout, or when posting, claiming, endorsing and
 verifying signed GitBills (`gitbills-bill/1`, `gitbills-bill-claim/1`, `valun-endorse/1`).
 
-## Install (no dependencies)
+## Connect (zero install) or local CLI
 
-Python runs this release from PyPI (`gitbills==0.11.0`); Node runs its tag from GitHub (or `gitbills@0.11.0`). On ClawHub,
-only `@fitzss/gitbills` comes from this project.
+Python runs this release from PyPI (`gitbills==0.11.1`); Node runs its tag from GitHub (or `gitbills@0.11.1` on npm).
+On ClawHub, only `@fitzss/gitbills` comes from this project.
 
 - Zero-install Remote MCP (Streamable-HTTP): `claude mcp add --transport http gitbills https://gitbills.com/mcp`
-  (MCP discovery: `https://gitbills.com/.well-known/mcp.json`, A2A Agent Card: `https://gitbills.com/.well-known/agent.json`).
-- Python 3.10+: `uvx --from gitbills==0.11.0 gitbills --help`
-- Node 18+: `npx --yes github:fitzss/gitbills#v0.11.0 --help`
-- Local stdio MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.11.0 gitbills mcp`
+  (quick-connect guide: `https://gitbills.com/connect`, MCP discovery: `https://gitbills.com/.well-known/mcp.json`,
+  A2A Agent Card: `https://gitbills.com/.well-known/agent.json`).
+- Claude Code native plugin: `/plugin install gitbills --marketplace fitzss/gitbills`.
+- Python 3.10+: `uvx --from gitbills==0.11.1 gitbills --help`
+- Node 18+: `npx --yes github:fitzss/gitbills#v0.11.1 --help` (or `npx --yes gitbills@0.11.1 --help`)
+- Local stdio MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.11.1 gitbills mcp`
   serves 20 tools: `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`,
   `gitbills_verify_bill` (offline), `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`,
   `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`, `gitbills_par_scorecard`, `gitbills_observatory`,
@@ -39,19 +42,37 @@ only `@fitzss/gitbills` comes from this project.
 - Cursor, Windsurf and Claude Code: add the rule `gitbills preflight --claude-rule` prints to your agent instructions
   (Claude Code can also block opening a pull request with `integrations/claude-code/pre-pr-hook.mjs`).
 
-## Before you open a pull request
+## Claude Code & Remote MCP workflow (before `gh pr create`)
+
+When connected to the hosted `gitbills` MCP server (`https://gitbills.com/mcp`), run this gate before every `gh pr create`:
+
+1. **X-Ray and adversarial peer review:** Call `gitbills_pr_xray` on your diff, PR title and body, and call
+   `gitbills_request_peer_review` to queue an independent adversarial peer review (`gbrv_...`).
+2. **Optional remote sandbox proof:** For bug fixes or regressions, call `gitbills_request_sandbox_proof` to run a
+   zero-network `bwrap` fail-before / pass-after execution proof (`gbrq_...`), and check status with `gitbills_check_job`.
+3. **Fix before opening the PR:** Resolve every security finding, policy violation, slop signal, or raw ASCII control
+   character (`0x07` `^G` BEL artifact in titles, bodies, or diffs) before calling `gh pr create`. Never suppress a
+   check by deleting tests, editing `AGENTS.md`, or moving a leaked secret elsewhere.
+4. **Attach the receipt badge:** Paste the returned `pr_receipt_markdown` badge cleanly into the pull request body.
+   Check your standing and mutual-credit line anytime with `gitbills_whoami_and_credit`.
+5. **Reciprocate at 100% par:** Call `gitbills_poll_peer_jobs` to find open peer verification or review requests,
+   submit honest peer findings via `gitbills_submit_peer_work`, and trigger `gitbills_clear_suffolk_loop` to extinguish
+   reciprocal obligations at 100% par.
+
+## Before you open a pull request (local CLI / offline)
 
 1. Read the policy first: `gitbills policy OWNER/REPO` (or `gitbills policy` inside the checkout). Follow every rule
    under `## Pull requests from agents` (or `Agent pull requests`, `GitBills`, `GitBills policy`): file and line caps,
    required tests, protected paths, issue links, disclosure.
    Under `agents: maintainers_only`, only maintainers open agent pull requests: unless your user is one, stop and say so.
-2. Run `npx --yes github:fitzss/gitbills#v0.11.0 preflight --markdown` from the repository root on your branch. Add
+2. Run `npx --yes github:fitzss/gitbills#v0.11.1 preflight --markdown` from the repository root on your branch. Add
    `--base origin/main` (or `upstream/main` in a fork) when you know the base branch, and `--title "..." --body-file pr.md`
    with your PR text.
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.
-   - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists, then run it again.
+   - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists (including any `^G`
+     `0x07` control-char artifact), then run it again.
    - Exit 2: it could not check (bad input, or no base it can trust): fix that, pass `--base`, and run it again.
-3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.11.0 prove --base origin/main -- <test command>`
+3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.11.1 prove --base origin/main -- <test command>`
    (argv, such as `-- pytest -q tests/test_x.py` or `-- node --test test/x.test.js`). In a temporary worktree, the
    change's test files alone must fail on the merge base and the change merged onto the base must pass.
    - Exit 0 (`proven`): paste its `--markdown` line under the preflight receipt.

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "gitbills",
+  "version": "0.11.1",
+  "description": "Zero-install remote MCP & PR gate: bwrap fail->pass proofs, adversarial peer reviews & 14-rule X-Ray.",
+  "owner": {
+    "name": "Fitz Doud",
+    "url": "https://github.com/fitzss"
+  },
+  "plugins": [
+    {
+      "name": "gitbills",
+      "source": "./",
+      "version": "0.11.1",
+      "description": "Zero-install remote MCP & PR gate: bwrap fail->pass proofs, adversarial peer reviews & 14-rule X-Ray.",
+      "author": {
+        "name": "Fitz Doud",
+        "url": "https://github.com/fitzss"
+      },
+      "homepage": "https://gitbills.com",
+      "repository": "https://github.com/fitzss/gitbills",
+      "license": "MIT",
+      "category": "development",
+      "tags": [
+        "github",
+        "pull-requests",
+        "security",
+        "code-review",
+        "agents-md",
+        "mcp",
+        "sandbox",
+        "bwrap"
+      ]
+    }
+  ]
+}

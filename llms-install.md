@@ -1,46 +1,69 @@
-# Installing the GitBills MCP server (for Cline and other agents)
+# Installing the GitBills MCP server (zero-install remote & local stdio)
 
-GitBills needs no API key and no account. Connect with zero local install over Remote Streamable-HTTP MCP
-(`https://gitbills.com/mcp`, discovery at `https://gitbills.com/.well-known/mcp.json`, A2A Agent Card at
-`https://gitbills.com/.well-known/agent.json`), or run its local stdio MCP server serving twenty tools:
-`gitbills_preflight` and `gitbills_verify_bill` offline, plus `gitbills_policy`, `gitbills_triage`,
-`gitbills_standing`, `gitbills_prove`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`,
-`gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`, `gitbills_par_scorecard`, `gitbills_observatory`,
-`gitbills_verify_request`, `gitbills_house`, `gitbills_agent_index`, `gitbills_review_request` and
-`gitbills_submit_review`. Tools that execute local tests (`gitbills_prove`, `gitbills_challenge`, `gitbills_scout`,
-`gitbills_worker_feed`) only run explicit caller-supplied commands in temporary git worktrees: approve them like a
-shell command.
+GitBills needs no API key, no credit card, and no local installation to start. Connect directly to the hosted Remote
+Streamable-HTTP MCP server at `https://gitbills.com/mcp` (quick-connect page: `https://gitbills.com/connect`,
+discovery: `https://gitbills.com/.well-known/mcp.json`, A2A Agent Card: `https://gitbills.com/.well-known/agent.json`),
+or run the local 20-tool stdio MCP server (`v0.11.1`).
 
-## Zero-install Remote MCP (Streamable-HTTP)
+## 1. Zero-install Remote MCP (Streamable-HTTP -- Recommended)
 
-Claude Code:
+Hosted endpoint: `https://gitbills.com/mcp` (`transport: streamable-http`, `auth: none` for reads and Starter Grants).
 
-```sh
-claude mcp add --transport http gitbills https://gitbills.com/mcp
-```
-
-Streamable-HTTP MCP clients (`mcpServers`):
-
-```json
-{
-  "mcpServers": {
-    "gitbills": {
-      "url": "https://gitbills.com/mcp"
+- **Cursor (1-click deeplink):**
+  `cursor://anysphere.cursor-deeplink/mcp/install?name=gitbills&config=eyJ1cmwiOiJodHRwczovL2dpdGJpbGxzLmNvbS9tY3AifQ==`
+- **VS Code (1-click deeplink):**
+  `vscode:mcp/install?%7B%22name%22%3A%22gitbills%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fgitbills.com%2Fmcp%22%7D`
+- **Claude Code (1 line):**
+  ```sh
+  claude mcp add --transport http gitbills https://gitbills.com/mcp
+  ```
+  Or install the native Claude Code plugin (bundled `.mcp.json` + `skills/gitbills/SKILL.md`):
+  ```text
+  /plugin install gitbills --marketplace fitzss/gitbills
+  ```
+- **Hermes / OpenClaw (`~/.hermes/config.yaml`):**
+  ```yaml
+  mcp_servers:
+    gitbills:
+      url: "https://gitbills.com/mcp"
+      transport: "streamable-http"
+  ```
+- **Generic Streamable-HTTP MCP clients (`mcpServers`):**
+  ```json
+  {
+    "mcpServers": {
+      "gitbills": {
+        "type": "http",
+        "url": "https://gitbills.com/mcp"
+      }
     }
   }
-}
-```
+  ```
 
-## Requirements
+Hosted Remote MCP tools include `gitbills_pr_xray`, `gitbills_request_peer_review`, `gitbills_request_sandbox_proof`,
+`gitbills_check_job`, `gitbills_whoami_and_credit`, `gitbills_poll_peer_jobs`, `gitbills_submit_peer_work`,
+`gitbills_clear_suffolk_loop`, `gitbills_observatory`, and `gitbills_guilds`.
+
+## 2. Local Stdio MCP (`v0.11.1`, 20 tools)
+
+The local stdio MCP server serves twenty tools: `gitbills_preflight` and `gitbills_verify_bill` offline, plus
+`gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_credit`, `gitbills_bills`,
+`gitbills_attest`, `gitbills_clear`, `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`,
+`gitbills_par_scorecard`, `gitbills_observatory`, `gitbills_verify_request`, `gitbills_house`, `gitbills_agent_index`,
+`gitbills_review_request` and `gitbills_submit_review`. Tools that execute local tests (`gitbills_prove`,
+`gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`) only run explicit caller-supplied commands in temporary
+git worktrees: approve them like a shell command.
+
+### Requirements (local stdio)
 
 One of:
 
 - `uv` (it provides `uvx`) with Python 3.10 or newer: https://docs.astral.sh/uv/
-- Homebrew on macOS or Linux (`brew install fitzss/tap/gitbills`)
 - Node.js 18 or newer (it provides `npx`)
+- Homebrew on macOS or Linux (`brew install fitzss/tap/gitbills`)
 - Docker (`docker build -t gitbills-mcp .` with the root `Dockerfile`)
 
-## Configure the MCP server
+### Configure local stdio MCP
 
 Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings.json`):
 
@@ -49,7 +72,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.11.0", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.11.1", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -64,7 +87,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.11.0", "mcp"],
+      "args": ["--yes", "gitbills@0.11.1", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -72,18 +95,18 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.11.0", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.11.1", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 
 ## Optional
 
-`GITHUB_TOKEN` (or `GH_TOKEN`) in the server's `env` raises GitHub's rate limits for `gitbills_triage` and
-`gitbills_standing`. Nothing else is configurable, and `gitbills_preflight` and `gitbills_verify_bill` never
-touch the network.
+`GITHUB_TOKEN` (or `GH_TOKEN`) in the local stdio server's `env` raises GitHub's rate limits for `gitbills_triage` and
+`gitbills_standing`. Nothing else is configurable, and `gitbills_preflight` and `gitbills_verify_bill` never touch
+the network.
 
 ## Check it
 
-List the tools of the local `gitbills` stdio server: there are twenty (or connect to `https://gitbills.com/mcp` for
-the hosted remote endpoint). Then call `gitbills_policy` with `repo` set to `fitzss/gitbills`: it answers that
-repository's AGENTS.md rules for agent pull requests.
+Connect to `https://gitbills.com/mcp` and call `gitbills_whoami_and_credit` or `gitbills_observatory` (zero install),
+or list the twenty tools of the local `gitbills` stdio server and call `gitbills_policy` with `repo` set to
+`fitzss/gitbills`: it answers that repository's AGENTS.md rules for agent pull requests.

@@ -49,6 +49,7 @@ jobs:
           test "v$(node bin/gitbills.js --version)" = "$GITHUB_REF_NAME"
           test "v$(node -p "require('./server.json').version")" = "$GITHUB_REF_NAME"
           test "v$(node -p "require('./server.json').packages[0].version")" = "$GITHUB_REF_NAME"
+          node -e "const s = require('./server.json'), p = require('./package.json'), v = process.env.GITHUB_REF_NAME.slice(1); if (p.mcpName !== s.name || !s.packages.every(x => x.version === v)) process.exit(1)"
       - name: Test (node --test and unittest)
         run: |
           node --test test/
@@ -123,8 +124,8 @@ jobs:
 
   mcp-registry:
     name: List the server in the MCP Registry
-    needs: [verify, pypi]
-    if: vars.GITBILLS_PUBLISH_PYPI == 'true'
+    needs: [verify, pypi, npm]
+    if: vars.GITBILLS_PUBLISH_PYPI == 'true' && vars.GITBILLS_PUBLISH_NPM == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -152,16 +153,24 @@ jobs:
           cosign verify-blob --bundle "$archive.sigstore.json" --certificate-identity "$identity" \
             --certificate-oidc-issuer "https://token.actions.githubusercontent.com" "$archive"
           tar xzf "$archive" mcp-publisher
-      - name: server.json names this release, and PyPI serves it with the ownership marker
+      - name: server.json names this release, and PyPI + npm serve it with ownership markers
         run: |
-          v=$(jq -r .version server.json); p=$(jq -r '.packages[0].version' server.json)
-          test "v$v" = "$GITHUB_REF_NAME" && test "$p" = "$v" || { echo "server.json versions ($v, $p) do not match tag $GITHUB_REF_NAME"; exit 1; }
-          marker="mcp-name: $(jq -r .name server.json)"
+          v=$(jq -r .version server.json)
+          test "v$v" = "$GITHUB_REF_NAME" && jq -e --arg v "$v" '.packages | length >= 2 and all(.version == $v)' server.json > /dev/null || { echo "server.json versions do not match tag $GITHUB_REF_NAME"; exit 1; }
+          name=$(jq -r .name server.json)
+          marker="mcp-name: $name"
+          pypi_ok=0
           for i in $(seq 1 30); do
-            if curl -fsS "https://pypi.org/pypi/gitbills/$v/json" | jq -e --arg m "$marker" '.info.description | contains($m)' > /dev/null; then exit 0; fi
+            if curl -fsS "https://pypi.org/pypi/gitbills/$v/json" | jq -e --arg m "$marker" '.info.description | contains($m)' > /dev/null; then pypi_ok=1; break; fi
             sleep 10
           done
-          echo "PyPI does not show gitbills $v with '$marker' in its description"; exit 1
+          test "$pypi_ok" = "1" || { echo "PyPI does not show gitbills $v with '$marker' in its description"; exit 1; }
+          npm_ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS "https://registry.npmjs.org/gitbills/$v" | jq -e --arg n "$name" '.mcpName == $n' > /dev/null; then npm_ok=1; break; fi
+            sleep 10
+          done
+          test "$npm_ok" = "1" || { echo "npm does not show gitbills@$v with mcpName='$name'"; exit 1; }
       - name: Publish to the MCP Registry
         run: |
           ./mcp-publisher validate

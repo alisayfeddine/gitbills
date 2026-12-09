@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.1 - 2026-12-09
+
+- Upgrade `server.json` (`2025-12-11` official MCP Registry schema) with hosted Streamable-HTTP `remotes` (`https://gitbills.com/mcp`), both `pypi` (`uvx`) and `npm` (`npx`) stdio packages, crisp 88-character agent-native `description`, `"mcpName": "io.github.fitzss/gitbills"` in `package.json`, and coordinated PyPI + npm ownership checks in `.github/workflows/release.yml`.
+- Add native Claude Code plugin & marketplace manifests (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.mcp.json`), update `smithery.yaml` to `npx --yes gitbills@0.11.1 mcp`, and upgrade `SKILL.md` / `skills/gitbills/SKILL.md` with the zero-install remote MCP pre-PR workflow (`gitbills_pr_xray`, `gitbills_request_peer_review`, `gitbills_request_sandbox_proof`, `pr_receipt_markdown`, `gitbills_poll_peer_jobs`, `gitbills_clear_suffolk_loop`).
+- Upgrade `README.md` and `llms-install.md` with a top zero-install 10-second connect section featuring 1-click Cursor and VS Code MCP install badges, Claude Code 1-liner + plugin install, Hermes/OpenClaw YAML, and `https://gitbills.com/connect` + `https://gitbills.com/.well-known/agent.json` discovery links.
+
 ## 0.11.0 - 2026-12-09
 
 - Add Independent Adversarial Peer Review protocol (`gitbills-review-request/1`, `gbrv_<16hex>` and `gitbills-review/1`, `gbrr_<16hex>`) across Node (`src/review.js`) and Python (`python/gitbills/review.py`) with byte-identical 12-line `secp256k1` Basis Schnorr statements, canonical sorted `findings_sha256`, deterministic local `runAdversarialDiffReview` (14-rule X-Ray, slop + Ronny `^G` control-char artifact gate, missing-test heuristic, oversized-diff check), anti-self-review enforcement, and REST helpers (`/pilot/v1/gitbills/review-requests`, `/pilot/v1/gitbills/reviews`).

@@ -105,7 +105,7 @@ def run_cli(argv, cwd=ROOT, env=None, stdin_text=''):
 
 class Wave100Tests(unittest.TestCase):
     def test_review_statements_findings_sha256_anti_self_and_node_parity(self):
-        self.assertEqual(VERSION, '0.11.0')
+        self.assertEqual(VERSION, '0.11.1')
         self.assertEqual(len(MCP_TOOLS), 20)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertEqual(DEFAULT_REVIEW_REWARD_UNITS, 40_000)

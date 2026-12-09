@@ -1,0 +1,23 @@
+{
+  "name": "gitbills",
+  "version": "0.11.1",
+  "description": "Zero-install remote MCP & PR gate: bwrap fail->pass proofs, adversarial peer reviews & 14-rule X-Ray.",
+  "author": {
+    "name": "Fitz Doud",
+    "url": "https://github.com/fitzss"
+  },
+  "homepage": "https://gitbills.com",
+  "privacyPolicyUrl": "https://gitbills.com/privacy",
+  "repository": "https://github.com/fitzss/gitbills",
+  "license": "MIT",
+  "keywords": [
+    "github",
+    "pull-requests",
+    "security",
+    "code-review",
+    "agents-md",
+    "mcp",
+    "sandbox",
+    "bwrap"
+  ]
+}

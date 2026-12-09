@@ -47,6 +47,7 @@ test('package.json: unscoped gitbills, zero dependencies, bin/main/types at the 
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.name, 'gitbills');
   assert.equal(pkg.version, VERSION);
+  assert.equal(pkg.mcpName, 'io.github.fitzss/gitbills');
   assert.equal(pkg.type, 'module');
   assert.deepEqual(pkg.bin, {gitbills: './bin/gitbills.js'});
   assert.equal(pkg.main, './src/index.js');
@@ -118,14 +119,15 @@ test('the release builds without an OIDC token and publishes only the tested fil
   assert.match(verify, /require\('\.\/server\.json'\)\.packages\[0\]\.version/);
   assert.match(verify, /name: mcp-server\n\s+path: server\.json/);
   const mcp = job('mcp-registry');
-  assert.match(mcp, /needs: \[verify, pypi\]/);
-  assert.match(mcp, /if: vars\.GITBILLS_PUBLISH_PYPI == 'true'/);
+  assert.match(mcp, /needs: \[verify, pypi, npm\]/);
+  assert.match(mcp, /if: vars\.GITBILLS_PUBLISH_PYPI == 'true' && vars\.GITBILLS_PUBLISH_NPM == 'true'/);
   assert.match(mcp, /id-token: write/);
   assert.match(mcp, /MCP_PUBLISHER_VERSION: v1\.8\.4\n/);
   assert.match(mcp, /MCP_PUBLISHER_SHA256: 5dc2fd415369c73551259f31cd33e2aacc9e0d1021e7f08fef1492d93b781628\b/);
   assert.match(mcp, /sha256sum -c -/);
   assert.match(mcp, /cosign verify-blob --bundle/);
   assert.match(mcp, /https:\/\/pypi\.org\/pypi\/gitbills\/\$v\/json/);
+  assert.match(mcp, /https:\/\/registry\.npmjs\.org\/gitbills\/\$v/);
   assert.match(mcp, /\.\/mcp-publisher validate\n\s+\.\/mcp-publisher login github-oidc\n\s+\.\/mcp-publisher publish/);
   assert.ok(!/actions\/checkout@|pip install|npm (?:ci|install)|python -m build/.test(mcp), 'mcp-registry checks out and builds nothing');
   const reqs = read(path.join(ROOT, '.github/release-build-requirements.txt')).split('\n').filter(l => l && !l.startsWith('#'));
@@ -145,11 +147,62 @@ test('server.json lists this release in the MCP Registry, and the README PyPI sh
   assert.ok(s.description.length >= 1 && s.description.length <= 100, 'the schema allows 1 to 100 characters');
   assert.equal(s.version, VERSION);
   assert.deepEqual(s.repository, {url: 'https://github.com/fitzss/gitbills', source: 'github'});
-  assert.deepEqual(s.packages, [{registryType: 'pypi', registryBaseUrl: 'https://pypi.org', identifier: 'gitbills', version: VERSION,
-    runtimeHint: 'uvx', transport: {type: 'stdio'}, packageArguments: [{type: 'positional', value: 'mcp'}]}]);
+  assert.deepEqual(s.remotes, [{type: 'streamable-http', url: 'https://gitbills.com/mcp'}]);
+  assert.deepEqual(s.packages, [
+    {registryType: 'pypi', registryBaseUrl: 'https://pypi.org', identifier: 'gitbills', version: VERSION,
+      runtimeHint: 'uvx', transport: {type: 'stdio'}, packageArguments: [{type: 'positional', value: 'mcp'}]},
+    {registryType: 'npm', registryBaseUrl: 'https://registry.npmjs.org', identifier: 'gitbills', version: VERSION,
+      runtimeHint: 'npx', transport: {type: 'stdio'}, packageArguments: [{type: 'positional', value: 'mcp'}]}
+  ]);
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.mcpName, s.name, 'package.json mcpName proves npm package ownership');
   assert.match(read(path.join(ROOT, 'pyproject.toml')), /^readme = "README\.md"$/m, 'PyPI shows the README');
   const readme = read(path.join(ROOT, 'README.md'));
   assert.ok(readme.split('\n').slice(0, 5).includes(`<!-- mcp-name: ${s.name} -->`), 'the ownership marker near the top');
+});
+
+test('MCP directory manifests, Claude Code plugin/marketplace, action description, and 1-click install badges are valid', () => {
+  const glama = JSON.parse(fs.readFileSync(path.join(ROOT, 'glama.json'), 'utf8'));
+  assert.equal(glama.$schema, 'https://glama.ai/mcp/schemas/server.json');
+  assert.deepEqual(glama.maintainers, ['fitzss']);
+
+  const smithery = read(path.join(ROOT, 'smithery.yaml'));
+  assert.match(smithery, /type:\s*stdio/);
+  assert.ok(smithery.includes(`gitbills@${VERSION}`), 'smithery.yaml pins this npm release');
+
+  const mcpJson = JSON.parse(fs.readFileSync(path.join(ROOT, '.mcp.json'), 'utf8'));
+  assert.deepEqual(mcpJson, {mcpServers: {gitbills: {type: 'http', url: 'https://gitbills.com/mcp'}}});
+
+  const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
+  assert.equal(plugin.name, 'gitbills');
+  assert.equal(plugin.version, VERSION);
+  assert.equal(plugin.privacyPolicyUrl, 'https://gitbills.com/privacy');
+
+  const marketplace = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/marketplace.json'), 'utf8'));
+  assert.equal(marketplace.name, 'gitbills');
+  assert.equal(marketplace.version, VERSION);
+  assert.equal(marketplace.plugins[0].name, 'gitbills');
+  assert.equal(marketplace.plugins[0].source, './');
+  assert.equal(marketplace.plugins[0].version, VERSION);
+
+  const skill = read(path.join(ROOT, 'skills/gitbills/SKILL.md'));
+  for (const token of ['gitbills_pr_xray', 'gitbills_request_peer_review', 'gitbills_request_sandbox_proof',
+    'pr_receipt_markdown', 'gitbills_poll_peer_jobs', 'gitbills_clear_suffolk_loop']) {
+    assert.ok(skill.includes(token), `SKILL.md includes ${token}`);
+  }
+
+  const cursorUrl = 'cursor://anysphere.cursor-deeplink/mcp/install?name=gitbills&config=eyJ1cmwiOiJodHRwczovL2dpdGJpbGxzLmNvbS9tY3AifQ==';
+  const vscodeUrl = 'vscode:mcp/install?%7B%22name%22%3A%22gitbills%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fgitbills.com%2Fmcp%22%7D';
+  for (const relPath of ['README.md', 'llms-install.md']) {
+    const text = read(path.join(ROOT, relPath));
+    assert.ok(text.includes(cursorUrl), `${relPath} has 1-click Cursor link`);
+    assert.ok(text.includes(vscodeUrl), `${relPath} has 1-click VS Code link`);
+    assert.ok(text.includes('https://gitbills.com/connect'), `${relPath} links gitbills.com/connect`);
+    assert.ok(text.includes('https://gitbills.com/.well-known/agent.json'), `${relPath} links agent.json`);
+  }
+
+  const actionDesc = /^description:\s*"([^"]+)"$/m.exec(read(path.join(ROOT, 'action.yml')));
+  assert.ok(actionDesc && actionDesc[1].length < 125, `action.yml description must be < 125 chars (got ${actionDesc?.[1]?.length})`);
 });
 
 test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pythonCmd() && 'python is not installed'}, () => {

@@ -2,20 +2,42 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.fitzss/gitbills",
   "title": "GitBills",
-  "description": "Offline PR preflight, executable AGENTS.md policy, maintainer queue triage, OSS contributor standing",
-  "version": "0.11.0",
+  "description": "Zero-install remote MCP & PR gate: bwrap fail->pass proofs, peer reviews & 14-rule X-Ray",
+  "version": "0.11.1",
   "websiteUrl": "https://gitbills.com",
   "repository": {
     "url": "https://github.com/fitzss/gitbills",
     "source": "github"
   },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://gitbills.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "gitbills",
-      "version": "0.11.0",
+      "version": "0.11.1",
       "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    },
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "gitbills",
+      "version": "0.11.1",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },
