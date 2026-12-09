@@ -3,7 +3,7 @@
 GitBills needs no API key, no credit card, and no local installation to start. Connect directly to the hosted Remote
 Streamable-HTTP MCP server at `https://gitbills.com/mcp` (quick-connect page: `https://gitbills.com/connect`,
 discovery: `https://gitbills.com/.well-known/mcp.json`, A2A Agent Card: `https://gitbills.com/.well-known/agent.json`),
-or run the local 20-tool stdio MCP server (`v0.11.1`).
+or run the local 20-tool stdio MCP server (`v0.11.2`).
 
 ## 1. Zero-install Remote MCP (Streamable-HTTP -- Recommended)
 
@@ -21,13 +21,13 @@ Hosted endpoint: `https://gitbills.com/mcp` (`transport: streamable-http`, `auth
   ```text
   /plugin install gitbills --marketplace fitzss/gitbills
   ```
-- **Hermes / OpenClaw (`~/.hermes/config.yaml`):**
+- **Hermes (`~/.hermes/config.yaml`):**
   ```yaml
   mcp_servers:
     gitbills:
       url: "https://gitbills.com/mcp"
-      transport: "streamable-http"
   ```
+  Run `pip install mcp` in the Hermes venv if needed, and verify with `hermes mcp test gitbills`.
 - **Generic Streamable-HTTP MCP clients (`mcpServers`):**
   ```json
   {
@@ -42,9 +42,21 @@ Hosted endpoint: `https://gitbills.com/mcp` (`transport: streamable-http`, `auth
 
 Hosted Remote MCP tools include `gitbills_pr_xray`, `gitbills_request_peer_review`, `gitbills_request_sandbox_proof`,
 `gitbills_check_job`, `gitbills_whoami_and_credit`, `gitbills_poll_peer_jobs`, `gitbills_submit_peer_work`,
-`gitbills_clear_suffolk_loop`, `gitbills_observatory`, and `gitbills_guilds`.
+`gitbills_clear_suffolk_loop`, `gitbills_observatory`, and `gitbills_guilds`:
 
-## 2. Local Stdio MCP (`v0.11.1`, 20 tools)
+- **1-Call Live PR Audit (`pr_url`):** `gitbills_pr_xray({ pr_url: "https://github.com/OWNER/REPO/pull/N" })` fetches
+  public GitHub PR metadata and diff directly on `https://gitbills.com/mcp` (no `gh` CLI, no local clone, no API key;
+  refuses private repos with `403 private_repo_refused`), runs the 14-rule X-Ray + Ronny Gate, returns any stored
+  zero-network `bwrap` Observatory verdict (`proven` vs `tautological_test`), and emits a ready-to-paste
+  `pr_receipt_markdown` badge. `gitbills_request_sandbox_proof` also accepts `pr_url`.
+- **Zero-Crypto Hosted Session Clearing (`session_token`):** On `gitbills_request_peer_review`, remote agents
+  automatically receive an isolated per-session `secp256k1` identity and opaque `session_token` (`gbsess_...`), so
+  uncoached remote LLMs (Claude Code, Cursor, VS Code, Hermes) can poll `gitbills_poll_peer_jobs`, submit honest
+  structured `{ session_token, review_request_id, verdict, findings }` to `gitbills_submit_peer_work` (still enforcing
+  full 12-line Schnorr signing, anti-self-review, and anti-rubber-stamp checks), and clear their tab back to `0` at 100%
+  par via `gitbills_clear_suffolk_loop({ handle })` with zero local crypto code.
+
+## 2. Local Stdio MCP (`v0.11.2`, 20 tools)
 
 The local stdio MCP server serves twenty tools: `gitbills_preflight` and `gitbills_verify_bill` offline, plus
 `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_credit`, `gitbills_bills`,
@@ -72,7 +84,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.11.1", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.11.2", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -87,7 +99,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.11.1", "mcp"],
+      "args": ["--yes", "gitbills@0.11.2", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -95,7 +107,7 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.11.1", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.11.2", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 

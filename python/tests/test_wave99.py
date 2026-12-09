@@ -107,7 +107,7 @@ def build_prove_repo(repo_dir):
 
 class Wave99Tests(unittest.TestCase):
     def test_house_protocol_statement_validation_and_node_parity(self):
-        self.assertEqual(VERSION, '0.11.1')
+        self.assertEqual(VERSION, '0.11.2')
         self.assertEqual(len(MCP_TOOLS), 20)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertRegex(create_house_id(), r'^gbh_[0-9a-f]{16}\Z')

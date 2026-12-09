@@ -110,7 +110,7 @@ const CODE_ONLY_DIFF = [
 ].join('\n');
 
 test('gitbills v0.11.0: gbrv_/gbrr_ 12-line statements, canonical findings_sha256, anti-self-review, and Node <-> Python parity', () => {
-  assert.equal(VERSION, '0.11.1');
+  assert.equal(VERSION, '0.11.2');
   assert.equal(MCP_TOOLS.length, 20);
   assert.equal(DEFAULT_REVIEW_REWARD_UNITS, 40_000);
   assert.deepEqual([...REVIEW_VERDICTS], ['approve', 'changes_requested', 'block']);

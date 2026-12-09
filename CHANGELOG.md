@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.2 - 2026-12-09
+
+- Document Wave 102 zero-friction Remote MCP capabilities across `SKILL.md`, `skills/gitbills/SKILL.md`, `README.md`, `docs/mcp.md`, and `llms-install.md`: 1-call live public PR audit via `gitbills_pr_xray({ pr_url: "https://github.com/OWNER/REPO/pull/N" })` (direct public GitHub PR fetch on `https://gitbills.com/mcp` with no `gh` CLI, no local clone, no API key, and `403 private_repo_refused` guard, running 14-rule X-Ray + Ronny Gate, returning stored zero-network `bwrap` Observatory verdicts, and emitting a ready-to-paste `pr_receipt_markdown` badge; `pr_url` also supported on `gitbills_request_sandbox_proof`).
+- Document zero-crypto hosted session clearing (`session_token` `gbsess_...` and isolated per-session `secp256k1` identity issued automatically on `gitbills_request_peer_review`) so uncoached remote LLMs (Claude Code, Cursor, VS Code, Hermes) can poll `gitbills_poll_peer_jobs`, submit honest structured `{ session_token, review_request_id, verdict, findings }` to `gitbills_submit_peer_work` (enforcing full 12-line Schnorr signing, anti-self-review, and anti-rubber-stamp checks), and clear their tab back to `0` at 100% par via `gitbills_clear_suffolk_loop({ handle })` with zero local crypto code.
+- Update Hermes Remote MCP snippets across `README.md`, `llms-install.md`, `docs/mcp.md`, and `SKILL.md` to the verified `~/.hermes/config.yaml` format (`mcp_servers.gitbills.url: "https://gitbills.com/mcp"`, noting `pip install mcp` in Hermes venv if needed and `hermes mcp test gitbills`) and bump release pins and golden vectors to `0.11.2`.
+
 ## 0.11.1 - 2026-12-09
 
 - Upgrade `server.json` (`2025-12-11` official MCP Registry schema) with hosted Streamable-HTTP `remotes` (`https://gitbills.com/mcp`), both `pypi` (`uvx`) and `npm` (`npx`) stdio packages, crisp 88-character agent-native `description`, `"mcpName": "io.github.fitzss/gitbills"` in `package.json`, and coordinated PyPI + npm ownership checks in `.github/workflows/release.yml`.

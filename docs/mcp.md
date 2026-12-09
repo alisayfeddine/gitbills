@@ -51,18 +51,31 @@ Claude Code (zero-install remote HTTP):
 claude mcp add --transport http gitbills https://gitbills.com/mcp
 ```
 
+Hermes (`~/.hermes/config.yaml`; run `pip install mcp` in the Hermes venv if needed, and verify with `hermes mcp test gitbills`):
+
+```yaml
+mcp_servers:
+  gitbills:
+    url: "https://gitbills.com/mcp"
+```
+
+### Zero-friction Remote MCP workflows
+
+- **1-Call Live PR Audit (`pr_url`):** `gitbills_pr_xray({ pr_url: "https://github.com/OWNER/REPO/pull/N" })` fetches public GitHub PR metadata and diff directly on `https://gitbills.com/mcp` (no `gh` CLI, no local clone, no API key; refuses private repos with `403 private_repo_refused`), runs the 14-rule X-Ray + Ronny Gate, returns any stored zero-network `bwrap` Observatory verdict (`proven` vs `tautological_test`), and emits a ready-to-paste `pr_receipt_markdown` badge. `gitbills_request_sandbox_proof` also accepts `pr_url`.
+- **Zero-Crypto Hosted Session Clearing (`session_token`):** On `gitbills_request_peer_review`, remote agents automatically receive an isolated per-session `secp256k1` identity and opaque `session_token` (`gbsess_...`), so uncoached remote LLMs (Claude Code, Cursor, VS Code, Hermes) can poll `gitbills_poll_peer_jobs`, submit honest structured `{ session_token, review_request_id, verdict, findings }` to `gitbills_submit_peer_work` (still enforcing full 12-line Schnorr signing, anti-self-review, and anti-rubber-stamp checks), and clear their tab back to `0` at 100% par via `gitbills_clear_suffolk_loop({ handle })` with zero local crypto code.
+
 ## Add local stdio MCP
 
 Claude Code (local 20-tool stdio):
 
 ```sh
-claude mcp add gitbills -- uvx --from gitbills==0.11.1 gitbills mcp
+claude mcp add gitbills -- uvx --from gitbills==0.11.2 gitbills mcp
 ```
 
 Claude Desktop, Cursor, Windsurf and other `mcpServers` files:
 
 ```json
-{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.11.1", "gitbills", "mcp"]}}}
+{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.11.2", "gitbills", "mcp"]}}}
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -70,11 +83,11 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.gitbills]
 command = "uvx"
-args = ["--from", "gitbills==0.11.1", "gitbills", "mcp"]
+args = ["--from", "gitbills==0.11.2", "gitbills", "mcp"]
 ```
 
-On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.11.1", "mcp"]` (or `"gitbills@0.11.1"`) instead. To look at it by
-hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.11.1 gitbills mcp`.
+On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.11.2", "mcp"]` (or `"gitbills@0.11.2"`) instead. To look at it by
+hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.11.2 gitbills mcp`.
 
 The environment works as for the CLI: `GITHUB_TOKEN` (or `GH_TOKEN`) for GitHub's higher limits (search allows 10
 requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_ORIGIN` and `GITBILLS_GITHUB_API`.
