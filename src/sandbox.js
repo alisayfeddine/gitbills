@@ -54,7 +54,7 @@ function hostSystemMounts() {
     return ['--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib'];
   }
   const args = [];
-  for (const sysPath of ['/usr', '/bin', '/lib', '/lib64', '/sbin']) {
+  for (const sysPath of ['/usr', '/bin', '/lib', '/lib64', '/sbin', '/opt', '/nix']) {
     let st = null;
     try { st = fs.lstatSync(sysPath); } catch { st = null; }
     if (!st) continue;

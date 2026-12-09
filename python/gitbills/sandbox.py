@@ -54,7 +54,7 @@ def _host_system_mounts() -> list[str]:
     if not has_host_usr:
         return ['--ro-bind', '/usr', '/usr', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib']
     args: list[str] = []
-    for sys_path in ('/usr', '/bin', '/lib', '/lib64', '/sbin'):
+    for sys_path in ('/usr', '/bin', '/lib', '/lib64', '/sbin', '/opt', '/nix'):
         try:
             if os.path.islink(sys_path):
                 target = os.readlink(sys_path)
