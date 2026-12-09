@@ -104,7 +104,7 @@ test('the release builds without an OIDC token and publishes only the tested fil
   assert.match(verify, /--require-hashes/);
   assert.match(verify, /build --no-isolation/);
   assert.match(verify, /npm pack --ignore-scripts/);
-  assert.match(verify, /test "\$size" -lt 115000/);
+  assert.match(verify, /test "\$size" -lt 155000/);
   for (const [name, body, gate] of [['pypi', pypi, 'GITBILLS_PUBLISH_PYPI'], ['npm', npm, 'GITBILLS_PUBLISH_NPM']]) {
     assert.match(body, new RegExp(`if: vars\\.${gate} == 'true'`), name);
     assert.match(body, /id-token: write/, name);
@@ -160,7 +160,8 @@ test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pyt
     [['gitbills_preflight', true, false, false], ['gitbills_policy', true, false, true], ['gitbills_triage', true, false, true],
       ['gitbills_standing', true, false, true], ['gitbills_prove', false, false, false],
       ['gitbills_verify_bill', true, false, false], ['gitbills_credit', true, false, true],
-      ['gitbills_bills', true, false, true]]);
+      ['gitbills_bills', true, false, true], ['gitbills_attest', true, false, true],
+      ['gitbills_clear', true, false, true]]);
 });
 
 test('the skill: SKILL.md at the root and in skills/gitbills are identical, with the agreed frontmatter', () => {
@@ -206,7 +207,7 @@ test('workflows pin every action to a full commit SHA', () => {
   }
 });
 
-test('the npm package stays small: gzip of the packed files is under 115 KB', () => {
+test('the npm package stays small: gzip of the packed files is under 155 KB', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const packed = new Set(['package.json', 'README.md', 'LICENSE']);
   for (const entry of pkg.files) {
@@ -237,7 +238,7 @@ test('the npm package stays small: gzip of the packed files is under 115 KB', ()
   }
   parts.push(Buffer.alloc(1024));
   const gz = zlib.gzipSync(Buffer.concat(parts), {level: 9}).length;
-  assert.ok(gz < 115_000, `about ${gz} bytes gzipped`);
+  assert.ok(gz < 155_000, `about ${gz} bytes gzipped`);
 });
 
 test('dogfood: every file in this repository passes its own 14 rules (nothing critical or high)', () => {

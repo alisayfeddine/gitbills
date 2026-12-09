@@ -8,7 +8,9 @@ import {preflightCheckout} from './local.js';
 import {proveCheckout} from './prove.js';
 import {verifyEndorsementChain} from './endorse.js';
 import {fetchCredit} from './credit.js';
-import {fetchBills} from './bill.js';
+import {fetchBills, fetchScoutBills} from './bill.js';
+import {fetchAttestations, verifyAttestation} from './attest.js';
+import {fetchClearing, solveMultilateralClearing, verifyClearingBatch} from './clear.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
@@ -42,9 +44,27 @@ export const MCP_TOOLS = [
   tool('gitbills_credit', 'Read live circulating signed GitBills, closed par set-off loops, Acceptance House underwriter scorecard '
     + '(22% circuit breaker), and Proof-of-Work reserve locks from gitbills.com.',
   {handle: str('Optional contributor or Acceptance House handle (3 to 24 chars)')}, null, true),
-  tool('gitbills_bills', 'Query live open and merge-settled signed GitBills (gitbills-bill/1) on GitHub issues from gitbills.com.',
-    {repo: str('Optional OWNER/REPO filter'),
-      status: {type: 'string', enum: ['open', 'claimed_merged'], description: 'Optional bill status filter'}}, null, true),
+  tool('gitbills_bills', 'Query live open and settled signed GitBills (gitbills-bill/1 on issues or gitbills-scout-bill/1 on pull requests) '
+    + 'from gitbills.com.',
+  {repo: str('Optional OWNER/REPO filter'),
+    status: {type: 'string', enum: ['open', 'claimed_merged', 'claimed_attested'], description: 'Optional bill status filter'},
+    kind: {type: 'string', enum: ['issue', 'scout'], description: 'Optional bill kind (issue or scout, default issue)'},
+    pr: {type: 'integer', minimum: 1, description: 'Optional PR number filter (when kind is scout)'}}, null, true),
+  tool('gitbills_attest', 'Verify a cryptographic diff-bound execution attestation offline (gitbills-attestation/1 JSON or '
+    + 'GitBills-Attestation commit trailer) or query live attestations from gitbills.com.',
+  {action: {type: 'string', enum: ['list', 'verify'], description: 'list live attestations or verify an attestation offline'},
+    attestation: {anyOf: [{type: 'object'}, {type: 'string'}],
+      description: 'For verify: signed gitbills-attestation/1 object, JSON string, or commit message with GitBills-Attestation trailer'},
+    repo: str('For list: optional OWNER/REPO filter'),
+    pr: {type: 'integer', minimum: 1, description: 'For list: optional pull request number filter'},
+    attester: str('For list: optional attester handle filter')}, null, true),
+  tool('gitbills_clear', 'Solve or verify multilateral graph cycle-canceling par set-off clearing batches offline '
+    + '(gitbills-clearing-batch/1) or read live clearing status from gitbills.com.',
+  {action: {type: 'string', enum: ['live', 'solve', 'verify'], description: 'live clearing status, offline solve, or offline verify'},
+    obligations: {type: 'array', items: {type: 'object'},
+      description: 'For solve: obligation objects ({obligation_id, kind, debtor_handle, creditor_handle, amount_units, ref})'},
+    batch: {type: 'object', description: 'For verify: gitbills-clearing-batch/1 object to verify offline'},
+    network: str('For solve: network identifier (default valun-testnet-1)')}, null, true),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -77,8 +97,68 @@ async function callTool(t, a, env, fetchImpl) {
     const repo = v('repo');
     if (repo !== null && typeof repo !== 'string') fail('invalid_field', 'repo must be a string.');
     const status = v('status');
-    if (status !== null && typeof status !== 'string') fail('invalid_field', 'status must be open or claimed_merged.');
-    return fetchBills({repo, status, origin: o.origin, fetchImpl: o.fetchImpl});
+    if (status !== null && typeof status !== 'string') fail('invalid_field', 'status must be a string.');
+    const kind = v('kind') ?? 'issue';
+    if (kind !== 'issue' && kind !== 'scout') fail('invalid_field', 'kind must be issue or scout.');
+    const pr = v('pr');
+    if (pr !== null) {
+      if (kind !== 'scout') fail('invalid_field', 'pr goes with kind="scout".');
+      if (!Number.isSafeInteger(pr) || pr < 1 || pr > 10_000_000) {
+        fail('invalid_pr', 'PR number must be a whole number from 1 to 10000000.');
+      }
+    }
+    return kind === 'scout'
+      ? fetchScoutBills({repo, pr, status, origin: o.origin, fetchImpl: o.fetchImpl})
+      : fetchBills({repo, status, origin: o.origin, fetchImpl: o.fetchImpl});
+  }
+  if (t.name === 'gitbills_attest') {
+    const att = v('attestation');
+    const action = v('action') ?? (att !== null ? 'verify' : 'list');
+    if (action === 'verify') {
+      if (att === null) fail('invalid_field', 'verify requires attestation.');
+      if (typeof att !== 'string' && !isObj(att)) fail('invalid_field', 'attestation must be an object or string.');
+      if (v('repo') !== null || v('pr') !== null || v('attester') !== null) {
+        fail('invalid_field', 'repo, pr and attester go with action="list".');
+      }
+      return verifyAttestation(att);
+    }
+    if (action === 'list') {
+      if (att !== null) fail('invalid_field', 'attestation goes with action="verify".');
+      const repo = v('repo');
+      if (repo !== null && typeof repo !== 'string') fail('invalid_field', 'repo must be a string.');
+      const pr = v('pr');
+      if (pr !== null && (!Number.isSafeInteger(pr) || pr < 1 || pr > 10_000_000)) {
+        fail('invalid_pr', 'PR number must be a whole number from 1 to 10000000.');
+      }
+      const attester = v('attester');
+      if (attester !== null && typeof attester !== 'string') fail('invalid_field', 'attester must be a string.');
+      return fetchAttestations({repo, pr, attester, origin: o.origin, fetchImpl: o.fetchImpl});
+    }
+    return fail('invalid_field', 'action must be list or verify.');
+  }
+  if (t.name === 'gitbills_clear') {
+    const obs = v('obligations');
+    const batch = v('batch');
+    const net = v('network');
+    const action = v('action') ?? (obs !== null ? 'solve' : batch !== null ? 'verify' : 'live');
+    if (action === 'solve') {
+      if (!Array.isArray(obs)) fail('invalid_field', 'solve requires obligations array.');
+      if (batch !== null) fail('invalid_field', 'batch goes with action="verify".');
+      if (net !== null && typeof net !== 'string') fail('invalid_field', 'network must be a string.');
+      return solveMultilateralClearing(obs, net === null ? {} : {network: net});
+    }
+    if (action === 'verify') {
+      if (!isObj(batch)) fail('invalid_field', 'verify requires batch object.');
+      if (obs !== null || net !== null) fail('invalid_field', 'obligations and network go with action="solve".');
+      return verifyClearingBatch(batch);
+    }
+    if (action === 'live') {
+      if (obs !== null || batch !== null || net !== null) {
+        fail('invalid_field', 'live takes no obligations, batch or network.');
+      }
+      return fetchClearing({origin: o.origin, fetchImpl: o.fetchImpl});
+    }
+    return fail('invalid_field', 'action must be live, solve or verify.');
   }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,

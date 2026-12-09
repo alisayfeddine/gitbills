@@ -53,13 +53,13 @@ jobs:
         run: |
           node --test test/
           python -B -m unittest discover -s python/tests
-      - name: npm tarball (no lifecycle scripts, under 115 KB)
+      - name: npm tarball (no lifecycle scripts, under 155 KB)
         run: |
           mkdir -p out/npm
           npm pack --ignore-scripts --pack-destination out/npm
           size="$(stat -c %s out/npm/gitbills-*.tgz)"
           echo "package size: $size bytes"
-          test "$size" -lt 115000
+          test "$size" -lt 155000
       - name: Wheel and sdist from hash-pinned build tools (no build isolation, nothing else downloaded)
         run: |
           python -m venv /tmp/build

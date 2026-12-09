@@ -8,7 +8,8 @@ import {Readable} from 'node:stream';
 import {execFileSync, spawn} from 'node:child_process';
 import {ROOT} from './helpers.js';
 import {serveMcp, handleMcpMessage, MCP_TOOLS, MCP_VERSIONS, asciiJson, VERSION, signEndorsementHop, endorseHopDigest,
-  signBillPost, signBillClaim} from '../src/index.js';
+  signBillPost, signBillClaim, signScoutBillPost, signAttestation, formatAttestationTrailer,
+  solveMultilateralClearing} from '../src/index.js';
 
 const MAX = 8_388_608;
 const DIFF = ['diff --git a/src/x.js b/src/x.js', 'new file mode 100644', '--- /dev/null', '+++ b/src/x.js', '@@ -0,0 +1,1 @@',
@@ -57,7 +58,7 @@ test('newline JSON-RPC: initialize, notifications, ping, tools/list and protocol
     serverInfo: {name: 'gitbills', title: 'GitBills', version: VERSION}, instructions: r[0].result.instructions}});
   assert.deepEqual(r[1], {jsonrpc: '2.0', id: 'a', result: {}});
   assert.deepEqual(r[2].result.tools.map(t => t.name), ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing',
-    'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills']);
+    'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills', 'gitbills_attest', 'gitbills_clear']);
   for (const t of r[2].result.tools) {
     assert.equal(t.inputSchema.type, 'object');
     assert.equal(t.inputSchema.additionalProperties, false);
@@ -188,7 +189,7 @@ test('handleMcpMessage leaves notifications and client responses unanswered, and
   assert.equal(await handleMcpMessage({jsonrpc: '2.0', id: 1, error: {code: 1}}), null);
   assert.deepEqual(await handleMcpMessage(null), {jsonrpc: '2.0', id: null, error: {code: -32600, message: 'Invalid Request'}});
   assert.deepEqual(await handleMcpMessage({jsonrpc: '1.0', id: 1, method: 'ping'}), {jsonrpc: '2.0', id: 1, error: {code: -32600, message: 'Invalid Request'}});
-  assert.equal(MCP_TOOLS.length, 8);
+  assert.equal(MCP_TOOLS.length, 10);
 });
 
 test('gitbills_preflight with cwd checks a git checkout offline, against its base, as preflight does', {skip: !hasGit && 'git is not installed'}, async () => {
@@ -293,6 +294,29 @@ test('the Node and Python servers answer the same session byte for byte, network
       const st = u.searchParams.get('status');
       return json(200, {protocol: 'gitbills-bill/1', bills: st ? all.filter(x => x.status === st) : all});
     }
+    if (u.pathname === '/pilot/v1/gitbills/scout-bills') {
+      const skSb = '0000000000000000000000000000000000000000000000000000000000000011';
+      const sb = signScoutBillPost({network: 'valun-testnet-1', scout_bill_id: 'gbs_0102030405060708', issuer_handle: 'alice',
+        repo: 'octo/repo', pr_number: 7, target_head_sha: sha, amount_units: 75000, backing_tier: 'credit',
+        created_at: '2026-12-08T00:00:00.000Z', expires_at: '2027-01-07T00:00:00.000Z'}, skSb, {deterministic: true});
+      return json(200, {protocol: 'gitbills-scout-bill/1', scout_bills: [{...sb, status: 'open', attestation: null}]});
+    }
+    if (u.pathname === '/pilot/v1/gitbills/attestations') {
+      const skAtt = '0000000000000000000000000000000000000000000000000000000000000022';
+      const att = signAttestation({network: 'valun-testnet-1', attestation_id: 'gba_0102030405060708', attester_handle: 'bob',
+        repo: 'octo/repo', pr_number: 7, base_sha: 'a'.repeat(40), head_sha: sha, diff_sha256: 'd'.repeat(64),
+        test_files: ['test/fix.test.js'], test_command: 'node --test test/fix.test.js', fail_before_exit: 1,
+        pass_after_exit: 0, risk_grade: 'A', created_at: '2026-12-09T00:00:00.000Z'}, skAtt, {deterministic: true});
+      return json(200, {protocol: 'gitbills-attestation/1', attestations: [att]});
+    }
+    if (u.pathname === '/pilot/v1/gitbills/clearing') {
+      const liveBatch = solveMultilateralClearing([
+        {obligation_id: 'ob-1', kind: 'issue_bill', debtor_handle: 'alice', creditor_handle: 'bob', amount_units: 100000, ref: 'octo/repo#1'},
+        {obligation_id: 'ob-2', kind: 'scout_bill', debtor_handle: 'bob', creditor_handle: 'carol', amount_units: 100000, ref: 'octo/repo#2'},
+        {obligation_id: 'ob-3', kind: 'endorsement', debtor_handle: 'carol', creditor_handle: 'alice', amount_units: 100000, ref: 'octo/repo#3'},
+      ]);
+      return json(200, liveBatch);
+    }
     return json(404, {});
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -321,7 +345,22 @@ test('the Node and Python servers answer the same session byte for byte, network
       call(13, 'gitbills_credit', {}),
       call(14, 'gitbills_bills', {repo: 'Octo/Repo', status: 'open'}),
       call(15, 'gitbills_bills', {}),
-      call(16, 'gitbills_bills', {status: 'bogus'})].join('\n') + '\n';
+      call(16, 'gitbills_bills', {status: 'bogus'}),
+      call(17, 'gitbills_bills', {kind: 'scout', repo: 'octo/repo', pr: 7}),
+      call(18, 'gitbills_attest', {action: 'list', repo: 'octo/repo', pr: 7}),
+      call(19, 'gitbills_attest', {action: 'verify', attestation: formatAttestationTrailer(signAttestation({
+        network: 'valun-testnet-1', attestation_id: 'gba_0102030405060708', attester_handle: 'bob',
+        repo: 'octo/repo', pr_number: 7, base_sha: 'a'.repeat(40), head_sha: sha, diff_sha256: 'd'.repeat(64),
+        test_files: ['test/fix.test.js'], test_command: 'node --test test/fix.test.js', fail_before_exit: 1,
+        pass_after_exit: 0, risk_grade: 'A', created_at: '2026-12-09T00:00:00.000Z'}, skB, {deterministic: true}))}),
+      call(20, 'gitbills_clear', {action: 'solve', obligations: [
+        {obligation_id: 'ob-2', kind: 'scout_bill', debtor_handle: 'bob', creditor_handle: 'alice', amount_units: 40000, ref: 'octo/repo#7'},
+        {obligation_id: 'ob-1', kind: 'issue_bill', debtor_handle: 'alice', creditor_handle: 'bob', amount_units: 100000, ref: 'octo/repo#5'},
+      ]}),
+      call(21, 'gitbills_clear', {action: 'verify', batch: solveMultilateralClearing([
+        {obligation_id: 'ob-1', kind: 'issue_bill', debtor_handle: 'alice', creditor_handle: 'bob', amount_units: 50000, ref: 'octo/repo#5'},
+      ])}),
+      call(22, 'gitbills_clear', {action: 'live'})].join('\n') + '\n';
     const py = ['-B', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); from gitbills.cli import main; raise SystemExit(main(sys.argv[2:]))',
       path.join(ROOT, 'python'), 'mcp'];
     const [n, p] = await Promise.all([runServer(process.execPath, [path.join(ROOT, 'bin/gitbills.js'), 'mcp'], session, env),
@@ -331,7 +370,7 @@ test('the Node and Python servers answer the same session byte for byte, network
     const timeless = s => s.replace(/(\\?"elapsed_ms\\?":)[0-9.e+-]+/g, '$1X');
     assert.equal(timeless(p.out), timeless(n.out));
     const answers = lines(n.out);
-    assert.equal(answers.length, 19);
+    assert.equal(answers.length, 25);
     assert.equal(answers[6].result.structuredContent.top_repos[0].repo, 'x/y');
     assert.equal(answers[6].result.structuredContent.passport.merged_prs, 1);
     assert.equal(answers[14].result.structuredContent.ok, true);
@@ -345,6 +384,13 @@ test('the Node and Python servers answer the same session byte for byte, network
     assert.equal(answers[17].result.structuredContent.bills[1].claim.signature_valid, true);
     assert.equal(answers[18].result.isError, true);
     assert.equal(answers[18].result.structuredContent.error, 'invalid_field');
+    assert.equal(answers[19].result.structuredContent.summary.open_count, 1);
+    assert.equal(answers[19].result.structuredContent.scout_bills[0].signature_valid, true);
+    assert.equal(answers[20].result.structuredContent.summary.valid_count, 1);
+    assert.equal(answers[21].result.structuredContent.ok, true);
+    assert.equal(answers[22].result.structuredContent.bilateral_extinguished_units, 80000);
+    assert.equal(answers[23].result.structuredContent.ok, true);
+    assert.equal(answers[24].result.structuredContent.clearing_efficiency_bps, 10000);
   } finally {
     server.closeAllConnections?.();
     server.close();

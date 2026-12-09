@@ -37,16 +37,16 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.5.0');
+  assert.equal((await run(['--version'])).out, '0.6.0');
   const help = await run([]);
   assert.equal(help.code, 0);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'bill', 'credit']) {
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'attest', 'hook', 'id', 'endorse', 'bill', 'clear', 'credit']) {
     assert.match(help.out, new RegExp(`gitbills ${c}`));
   }
   const bad = await run(['frobnicate']);
   assert.equal(bad.code, 2);
   assert.match(bad.err, /unknown command/);
-  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'bill', 'credit']) {
+  for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'attest', 'hook', 'id', 'endorse', 'bill', 'clear', 'credit']) {
     assert.equal((await run([c, '--help'])).code, 0, c);
   }
 });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 - 2026-12-09
+
+- Add cryptographic diff-bound execution attestations (`gitbills-attestation/1`, `src/attest.js`, `python/gitbills/attest.py`, `gitbills attest [run | verify | list]`) binding proven worktree fail-before/pass-after runs (`test_files_sha256`, `command_sha256`, `diff_sha256`, `head_sha`, `risk_grade`) under `secp256k1` Basis Schnorr signatures and `GitBills-Attestation` git commit trailers.
+- Add Scout Verification Bills (`gitbills-scout-bill/1`, `gitbills-scout-post/1`, `gitbills bill scout-post | scout-claim | scout-list`) and Atomic HTLC Preimage Reveals (`gitbills-htlc-reveal/1`, `gitbills bill reveal-preimage`, offline `sha256(preimage) == payment_hash` + Schnorr verification) to `src/bill.js` and `python/gitbills/bill.py`.
+- Add deterministic multilateral graph cycle-canceling par set-off engine (`gitbills-clearing-batch/1`, `src/clear.js`, `python/gitbills/clear.py`, `gitbills clear [status | solve | verify]`) with bilateral 2-cycle netting, bounded canonical DFS elementary 3..8-cycle cancellation, net-equity conservation checks, and byte-identical `batch_sha256` digests across Node.js and Python.
+- Expand MCP server to 10 byte-identical tools across Node and Python (`gitbills_attest`, `gitbills_clear`, and `kind: 'issue' | 'scout'` on `gitbills_bills`).
+
 ## 0.5.0 - 2026-12-08
 
 - Add `gitbills bill [post | claim | list | verify]` (`gitbills-bill/1`, `gitbills-bill-post/1`, `gitbills-bill-claim/1`) across Node (`src/bill.js`) and Python (`python/gitbills/bill.py`) for atomic issue-to-merge signed GitBills (`credit`, `portable_cover`, `pow_htlc` backing tiers), commit-pinned 40-hex PR merge claims, live discovery (`/pilot/v1/gitbills/bills`), and offline `secp256k1` Basis Schnorr verification of bills, claims, and `{bill, claim}` receipt bundles.

@@ -15,7 +15,7 @@ Notes for coding agents working on gitbills.
   `extension/manifest.json`.
 
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.5.0 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.6.0 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 40
 - Max lines changed: 1500
 - Tests: required for code changes

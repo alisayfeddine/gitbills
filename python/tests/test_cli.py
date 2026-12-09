@@ -93,10 +93,10 @@ class CliTests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_help_version_unknown(self):
-        self.assertEqual(run(['--version'])[1], '0.5.0')
+        self.assertEqual(run(['--version'])[1], '0.6.0')
         code, out, _ = run([])
         self.assertEqual(code, 0)
-        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'hook', 'id', 'endorse', 'bill', 'credit'):
+        for c in ('preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'attest', 'hook', 'id', 'endorse', 'bill', 'clear', 'credit'):
             self.assertIn('gitbills ' + c, out)
             self.assertEqual(run([c, '--help'])[0], 0)
         self.assertEqual(run(['frobnicate'])[0], 2)

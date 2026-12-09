@@ -59,8 +59,16 @@ export const CREDIT_PROTOCOL: 'gitbills-credit/1';
 export const BILL_PROTOCOL: 'gitbills-bill/1';
 export const BILL_POST_STATEMENT_PROTOCOL: 'gitbills-bill-post/1';
 export const BILL_CLAIM_PROTOCOL: 'gitbills-bill-claim/1';
+export const SCOUT_BILL_PROTOCOL: 'gitbills-scout-bill/1';
+export const SCOUT_POST_STATEMENT_PROTOCOL: 'gitbills-scout-post/1';
+export const HTLC_REVEAL_PROTOCOL: 'gitbills-htlc-reveal/1';
+export const ATTESTATION_PROTOCOL: 'gitbills-attestation/1';
+export const ATTESTATION_RISK_GRADES: readonly ['A', 'B', 'C', 'D', 'F'];
+export const CLEARING_BATCH_PROTOCOL: 'gitbills-clearing-batch/1';
+export const OBLIGATION_KINDS: readonly ['issue_bill', 'scout_bill', 'endorsement'];
 export const BILL_BACKING_TIERS: readonly ['credit', 'portable_cover', 'pow_htlc'];
 export const BILL_STATUSES: readonly ['open', 'claimed_merged'];
+export const SCOUT_BILL_STATUSES: readonly ['open', 'claimed_attested', 'claimed'];
 export const ENDORSE_PURPOSES: readonly ['relay_bounty', 'vouch_pr', 'pay_peer', 'redeem_compute'];
 export function blake2b256(...parts: Uint8Array[]): Uint8Array;
 export function generateSecretKey(randomBytes?: (n: number) => Uint8Array): string;
@@ -119,5 +127,62 @@ export function postBill(bill: Record<string, unknown>, options?: {origin?: stri
 export function postBillClaim(claim: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
 export function fetchBills(options?: {repo?: string | null; status?: 'open' | 'claimed_merged' | null; origin?: string}):
   Promise<Record<string, unknown>>;
+export interface ExecutionAttestation {protocol: 'gitbills-attestation/1'; network: string; attestation_id: string;
+  attester_handle: string; attester_pubkey: string; repo: string | null; pr_number: number; base_sha: string;
+  head_sha: string; diff_sha256: string; test_files: string[]; test_files_sha256: string; test_command: string;
+  command_sha256: string; fail_before_exit: number; pass_after_exit: 0; risk_grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  created_at: string; signature: string}
+export function createAttestationId(): string;
+export function computeTestFilesSha256(testFiles: string[]): string;
+export function computeCommandSha256(testCommand: string): string;
+export function attestationStatement(att: Record<string, unknown>): string;
+export function signAttestation(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): ExecutionAttestation;
+export function signProofAttestation(proofResult: Record<string, unknown>, identity: Record<string, unknown> | string | Uint8Array,
+  options?: {repo?: string | null; pr_number?: number; prNumber?: number; network?: string; attestation_id?: string;
+    attestationId?: string; created_at?: string; createdAt?: string; deterministic?: boolean}): ExecutionAttestation;
+export function verifyAttestation(input: unknown): Record<string, unknown>;
+export function formatAttestationTrailer(att: Record<string, unknown>): string;
+export function parseAttestationTrailer(text: string): Record<string, unknown> | null;
+export function postAttestation(att: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchAttestations(options?: {repo?: string | null; pr?: number | null; attester?: string | null;
+  origin?: string}): Promise<Record<string, unknown>>;
+export interface ScoutBillPost {protocol: 'gitbills-scout-bill/1'; network: string; scout_bill_id: string;
+  issuer_handle: string; issuer_pubkey: string; repo: string; pr_number: number; target_head_sha: string;
+  target_diff_sha256: string; amount_units: number; backing_tier: 'credit' | 'portable_cover' | 'pow_htlc';
+  payment_hash: string; created_at: string; expires_at: string; signature: string}
+export interface HtlcPreimageReveal {protocol: 'gitbills-htlc-reveal/1'; network: string; bill_id: string;
+  revealer_handle: string; revealer_pubkey: string; payment_hash: string; preimage: string; revealed_at: string;
+  signature: string}
+export function createScoutBillId(): string;
+export function scoutBillPostStatement(scoutBill: Record<string, unknown>): string;
+export function signScoutBillPost(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): ScoutBillPost;
+export function verifyScoutBillPost(scoutBill: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function verifyScoutBundle(bundle: {scout_bill?: unknown; attestation?: unknown},
+  options?: {nowMs?: number | null}): Record<string, unknown>;
+export function postScoutBill(scoutBill: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function claimScoutBill(payload: {scout_bill_id: string; attestation: unknown},
+  options?: {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchScoutBills(options?: {repo?: string | null; pr?: number | null;
+  status?: 'open' | 'claimed_attested' | 'claimed' | null; origin?: string}): Promise<Record<string, unknown>>;
+export function htlcRevealStatement(reveal: Record<string, unknown>): string;
+export function signHtlcReveal(fields: Record<string, unknown>, secretKey?: string | Uint8Array,
+  signOptions?: {deterministic?: boolean}): HtlcPreimageReveal;
+export function verifyHtlcReveal(reveal: unknown): Record<string, unknown>;
+export function postHtlcReveal(reveal: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
+export interface ClearingObligation {obligation_id: string; kind: 'issue_bill' | 'scout_bill' | 'endorsement';
+  debtor_handle: string; creditor_handle: string; amount_units: number; ref: string}
+export interface ClearingCycle {cycle_index: number; length: number; participants: string[];
+  bottleneck_units: number; gross_extinguished_units: number}
+export interface ClearingResidual {debtor_handle: string; creditor_handle: string; amount_units: number}
+export interface ClearingBatch {protocol: 'gitbills-clearing-batch/1'; network: string; obligation_count: number;
+  participant_count: number; cycle_count: number; residual_count: number; gross_obligations_units: number;
+  bilateral_extinguished_units: number; multilateral_cycle_extinguished_units: number;
+  total_extinguished_units: number; net_residual_units: number; clearing_efficiency_bps: number;
+  obligations: ClearingObligation[]; cycles: ClearingCycle[]; residuals: ClearingResidual[]; batch_sha256: string}
+export function solveMultilateralClearing(obligations: ClearingObligation[], options?: {network?: string}): ClearingBatch;
+export function verifyClearingBatch(batch: unknown): Record<string, unknown>;
+export function fetchClearing(options?: {origin?: string}): Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

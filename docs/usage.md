@@ -3,9 +3,9 @@
 ## Install
 
 Every command names one release. Python takes it from PyPI, where this project publishes `gitbills`:
-`uvx --from gitbills==0.5.0 gitbills` runs it once and `pipx install gitbills==0.5.0` keeps it installed. The npm name
-is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.5.0`
-runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.5.0` keeps it. Never install
+`uvx --from gitbills==0.6.0 gitbills` runs it once and `pipx install gitbills==0.6.0` keeps it installed. The npm name
+is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.6.0`
+runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.6.0` keeps it. Never install
 `gitbills` from npm by name.
 
 ## preflight
@@ -102,23 +102,34 @@ underwriting (`22%` circuit breaker) and Proof-of-Work reserve locks from gitbil
 signs an atomic issue-to-merge `gitbills-bill/1` (`gitbills-bill-post/1`) bill (`--post` submits to `/pilot/v1/gitbills/bills`);
 `gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA> [--post]` signs a commit-pinned
 `gitbills-bill-claim/1` merge claim (`/pilot/v1/gitbills/bills/claim`); `gitbills bill [list] [--repo OWNER/REPO] [--status open|claimed_merged]`
-lists active and merge-settled bills; and `gitbills bill verify [FILE|-]` verifies bills, claims and `{bill, claim}` bundles offline.
+lists active and merge-settled bills; `gitbills bill scout-post | scout-claim | scout-list` posts, claims with a
+`gitbills-attestation/1` proof, and lists Scout Verification Bills (`gitbills-scout-bill/1`);
+`gitbills bill reveal-preimage <BILL_ID> --preimage <HEX64> [--post]` signs and verifies HTLC preimages
+(`gitbills-htlc-reveal/1`, `sha256(preimage) == payment_hash`); and `gitbills bill verify [FILE|-]` verifies bills,
+claims, scout bills, `{bill, claim}` and `{scout_bill, attestation}` bundles, and HTLC preimage reveals offline.
+
+`gitbills attest [run] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--claim-scout gbs_...] -- PROGRAM [ARGS...]` runs
+`prove` and signs a diff-bound `gitbills-attestation/1` execution attestation and `GitBills-Attestation` git trailer;
+`gitbills attest verify [FILE|-]` verifies JSON or commit trailer text offline; `gitbills attest list` queries live attestations.
+
+`gitbills clear [status | solve <FILE|-> | verify <FILE|->] [--json]` solves and verifies deterministic multilateral
+cycle-canceling par set-off batches (`gitbills-clearing-batch/1`) offline or reads live clearing status from gitbills.com.
 
 ## For agents, editors and containers
 
 - [SKILL.md](../SKILL.md): `hermes skills install fitzss/gitbills`.
-- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing, prove, verify_bill, credit and bills as tools.
+- [An MCP server](mcp.md): `gitbills mcp` serves preflight, policy, triage, standing, prove, verify_bill, credit, bills, attest and clear as tools.
 - `gitbills preflight --claude-rule` prints a rule for `CLAUDE.md` or `AGENTS.md`.
 - A [Claude Code hook](../integrations/claude-code/gitbills-preflight.md) denies opening a pull request unless the
   branch passes.
 - A [VS Code, Cursor and Windsurf extension](../integrations/vscode/README.md) shows the branch's verdict in the
   status bar and copies the receipt.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.5.0"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.6.0"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.5.0`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.5.0`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.6.0`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.6.0`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both, and `proveCheckout({cwd, base, command})` /
 `prove_checkout(cwd, base, command)` return the same `gitbills-proof/1` proof. How git, files and the network are handled:

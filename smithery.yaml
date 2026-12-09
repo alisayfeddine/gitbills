@@ -10,5 +10,5 @@ startCommand:
   commandFunction:
     # A JS function that turns the (empty) config into the command that starts the MCP server on stdio.
     |-
-    (config) => ({ command: 'uvx', args: ['--from', 'gitbills==0.5.0', 'gitbills', 'mcp'] })
+    (config) => ({ command: 'uvx', args: ['--from', 'gitbills==0.6.0', 'gitbills', 'mcp'] })
   exampleConfig: {}

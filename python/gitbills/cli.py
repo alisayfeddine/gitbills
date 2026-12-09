@@ -10,10 +10,18 @@ import re
 import subprocess
 import sys
 
-from .bill import (BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_PROTOCOL, clean_bill_repo, fetch_bills,
-                   format_bill_claim_terminal, format_bill_post_terminal, format_bill_verify_terminal,
-                   format_bills_list_terminal, parse_bill_pr_option, post_bill, post_bill_claim, sign_bill_claim,
-                   sign_bill_post, verify_bill_payload)
+from .bill import (ANY_BILL_ID_RE, BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_PROTOCOL,
+                   HTLC_REVEAL_PROTOCOL, SCOUT_BILL_ID_RE, SCOUT_BILL_PROTOCOL, claim_scout_bill, clean_bill_repo,
+                   fetch_bills, fetch_scout_bills, format_bill_claim_terminal, format_bill_post_terminal,
+                   format_bill_verify_terminal, format_bills_list_terminal, format_htlc_reveal_terminal,
+                   format_scout_bill_claim_terminal, format_scout_bill_post_terminal, format_scout_bills_list_terminal,
+                   parse_bill_pr_option, post_bill, post_bill_claim, post_htlc_reveal, post_scout_bill,
+                   sign_bill_claim, sign_bill_post, sign_htlc_reveal, sign_scout_bill_post, verify_bill_payload)
+from .attest import (ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, extract_attestation_object, fetch_attestations,
+                     format_attest_list_terminal, format_attest_run_terminal, format_attest_verify_terminal,
+                     format_attestation_trailer, post_attestation, sign_proof_attestation, verify_attestation)
+from .clear import (fetch_clearing, format_clearing_batch_terminal, format_clearing_verify_terminal,
+                    solve_multilateral_clearing, verify_clearing_batch)
 from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
@@ -49,9 +57,11 @@ Usage:
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
-  gitbills bill [post | claim <BILL_ID> | list | verify [FILE|-]] [--repo OWNER/REPO] [--post] [--json]
+  gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
+  gitbills clear [status | solve <FILE|-> | verify <FILE|->] [--network NET] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -89,6 +99,14 @@ Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7
     'prove': """Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
 In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
 the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
+    'attest': """Usage: gitbills attest [run] [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO]
+                           [--pr N|OWNER/REPO#N] [--id PATH] [--trailer] [--post] [--claim-scout gbs_...]
+                           [--json] -- PROGRAM [ARGS...]
+       gitbills attest verify [FILE|-] [--json]
+       gitbills attest list [--repo OWNER/REPO] [--pr N] [--attester HANDLE] [--json]
+Sign a cryptographic diff-bound execution attestation (gitbills-attestation/1) from a proven worktree run, emit or
+offline-verify GitBills-Attestation commit trailers, list live attestations, and optionally claim a Scout Verification Bill.
+Exit 0: attested, listed or valid; 1: proof not proven, missing identity, invalid attestation or remote failure; 2: bad usage.""",
     'hook': """Usage: gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--cwd DIR] [--json]
 Install, remove or inspect the local GitBills git hook (# gitbills-managed-hook/1, default pre-push).
 Exit 0: done; 1: unmanaged hook already exists (pass --force on install); 2: invalid flags, not a git repo, or symlinked hooks.""",
@@ -114,12 +132,27 @@ and Proof-of-Work reserve locks on gitbills.com.""",
     'bill': """Usage: gitbills bill [list] [--repo OWNER/REPO] [--status open|claimed_merged] [--json]
        gitbills bill post --repo OWNER/REPO --issue N [--amount INT] [--backing credit|portable_cover|pow_htlc]
                           [--payment-hash HEX64] [--title TEXT] [--expires-days INT] [--bill-id gbb_...]
-                          [--network NET] [--identity FILE] [--post] [--json]
+                          [--network NET] [--id PATH] [--post] [--json]
        gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA> [--repo OWNER/REPO]
-                           [--network NET] [--identity FILE] [--post] [--json]
+                           [--network NET] [--id PATH] [--post] [--json]
+       gitbills bill scout-post --pr <OWNER/REPO#N | PR_URL | N> --head <40_HEX_SHA> [--repo OWNER/REPO]
+                                [--diff-sha256 HEX64] [--amount INT] [--backing credit|portable_cover|pow_htlc]
+                                [--payment-hash HEX64] [--expires-days INT] [--scout-bill-id gbs_...]
+                                [--network NET] [--id PATH] [--post] [--json]
+       gitbills bill scout-claim <SCOUT_BILL_ID> [--attestation FILE|-] [--post] [--json]
+       gitbills bill scout-list [--repo OWNER/REPO] [--pr N] [--status open|claimed_attested|claimed] [--json]
+       gitbills bill reveal-preimage <BILL_ID> --preimage <HEX64> [--payment-hash HEX64] [--network NET]
+                                     [--id PATH] [--post] [--json]
        gitbills bill verify [FILE|-] [--json]
-Sign, claim, list or offline-verify atomic issue-to-merge GitBills (gitbills-bill/1, gitbills-bill-claim/1).
+Sign, claim, reveal HTLC preimages, list or offline-verify atomic issue-to-merge GitBills (gitbills-bill/1),
+Scout Verification Bills (gitbills-scout-bill/1), and HTLC preimage reveals (gitbills-htlc-reveal/1).
 Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.""",
+    'clear': """Usage: gitbills clear [status] [--json]
+       gitbills clear solve <FILE|-> [--network NET] [--json]
+       gitbills clear verify <FILE|-> [--json]
+Solve or offline-verify deterministic multilateral cycle-canceling par set-off batches (gitbills-clearing-batch/1),
+or read live clearing status from gitbills.com.
+Exit 0: solved, fetched or valid batch; 1: invalid clearing batch or remote failure; 2: bad usage.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -469,6 +502,184 @@ def _cmd_prove(args, ctx):
     return r['exit_code']
 
 
+def _cmd_attest(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['attest'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['attest'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills attest verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'attestation input')
+        res = verify_attestation(raw)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_attest_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'list':
+        opts, pos = _parse_args(args[1:], ['--repo', '--pr', '--attester'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['attest'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        repo = opts.get('--repo')
+        pr = None
+        if '--pr' in opts:
+            if re.match(r'^[1-9][0-9]{0,7}\Z', opts['--pr'], re.ASCII) and int(opts['--pr']) <= 10_000_000:
+                pr = int(opts['--pr'])
+            else:
+                parsed_pr = parse_bill_pr_option(opts['--pr'], repo)
+                repo = parsed_pr['repo']
+                pr = parsed_pr['pr_number']
+        view = fetch_attestations(repo, pr, opts.get('--attester'), _remote_opts(ctx)['origin'], ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_attest_list_terminal(view))
+        return 0
+
+    run_args = args[1:] if head == 'run' else args
+    cut = run_args.index('--') if '--' in run_args else -1
+    opts, pos = _parse_args(
+        run_args if cut < 0 else run_args[:cut],
+        ['--base', '--test', '--timeout', '--repo', '--pr', '--id', '--identity', '--network',
+         '--attestation-id', '--claim-scout'],
+        ['--trailer', '--post', '--json'],
+        ['--test-file'],
+    )
+    if opts.get('--help'):
+        ctx['out'](HELP['attest'])
+        return 0
+    if pos:
+        _usage('unknown attest action %s (expected run, verify or list)' % display_text(pos[0], 60))
+    _exclusive(opts, ['--id', '--identity'])
+    if (cut < 0) == ('--test' not in opts):
+        _usage('name the test command once: -- PROGRAM [ARGS...], or --test "COMMAND"')
+    if not re.match(r'^[0-9]{1,3}\Z', opts.get('--timeout', '0'), re.ASCII):
+        _usage('--timeout must be 1 to 600 seconds')
+    resolved_repo = clean_bill_repo(opts['--repo']) if '--repo' in opts else None
+    pr_number = 0
+    if '--pr' in opts:
+        raw_pr = opts['--pr'].strip()
+        if re.match(r'^[1-9][0-9]{0,7}\Z', raw_pr, re.ASCII) and int(raw_pr) <= 10_000_000:
+            pr_number = int(raw_pr)
+        else:
+            parsed_pr = parse_bill_pr_option(raw_pr, resolved_repo)
+            resolved_repo = parsed_pr['repo']
+            pr_number = parsed_pr['pr_number']
+    claim_scout_id = opts.get('--claim-scout')
+    if claim_scout_id is not None and not SCOUT_BILL_ID_RE.match(claim_scout_id):
+        fail('invalid_field', '--claim-scout must match gbs_<16 lowercase hex>')
+    attestation_id = opts.get('--attestation-id')
+    if attestation_id is not None and not ATTESTATION_ID_RE.match(attestation_id):
+        fail('invalid_field', '--attestation-id must match gba_<16 lowercase hex>')
+    if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
+        fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
+
+    r = prove_checkout(
+        ctx['cwd'],
+        opts.get('--base'),
+        None if cut < 0 else run_args[cut + 1:],
+        opts.get('--test'),
+        opts.get('--test-file'),
+        int(opts.get('--timeout', '120')),
+        resolved_repo,
+        ctx['env'],
+    )
+    if r['verdict'] != 'proven':
+        ctx['out'](ascii_json(r) if opts.get('--json') else format_proof_terminal(r))
+        if r['verdict'] == 'no_test_changes':
+            ctx['err']('gitbills attest: add a regression test, or name one with --test-file PATH')
+        return r['exit_code']
+
+    identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+    ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+    network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+    att = sign_proof_attestation(
+        r,
+        ident,
+        network=network,
+        attestation_id=attestation_id,
+        repo=resolved_repo if resolved_repo is not None else r['repo'],
+        pr_number=pr_number,
+    )
+    trailer = format_attestation_trailer(att)
+    result = {
+        'protocol': ATTESTATION_PROTOCOL,
+        'attestation': att,
+        'trailer': trailer,
+        'posted': False,
+    }
+    if opts.get('--post'):
+        server_receipt = post_attestation(att, _remote_opts(ctx)['origin'], ctx['opener'])
+        result['posted'] = True
+        result['server_receipt'] = server_receipt
+    if claim_scout_id is not None:
+        claim_receipt = claim_scout_bill(
+            {'scout_bill_id': claim_scout_id, 'attestation': att},
+            _remote_opts(ctx)['origin'],
+            ctx['opener'],
+        )
+        result['claimed_scout_bill_id'] = claim_scout_id
+        result['scout_claim_receipt'] = claim_receipt
+    ctx['out'](ascii_json(result) if opts.get('--json') else trailer if opts.get('--trailer') else format_attest_run_terminal(result))
+    return 0
+
+
+def _cmd_clear(args, ctx):
+    head = args[0] if args else None
+    if head == 'solve':
+        opts, pos = _parse_args(args[1:], ['--network'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills clear solve <FILE|-> [--network NET] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 4_194_304, 'obligations JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'obligations input is not valid JSON')
+        if isinstance(parsed, list):
+            obligations = parsed
+            net = opts.get('--network', 'valun-testnet-1')
+        elif isinstance(parsed, dict) and isinstance(parsed.get('obligations'), list):
+            obligations = parsed['obligations']
+            net = opts.get('--network') or (parsed['network'] if isinstance(parsed.get('network'), str) else 'valun-testnet-1')
+        else:
+            fail('invalid_field', 'obligations input must be a JSON array or {obligations: [...]}')
+        batch = solve_multilateral_clearing(obligations, network=net)
+        ctx['out'](ascii_json(batch) if opts.get('--json') else format_clearing_batch_terminal(batch))
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills clear verify <FILE|-> [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 4_194_304, 'clearing batch JSON')
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, RecursionError):
+            fail('invalid_field', 'clearing batch input is not valid JSON')
+        res = verify_clearing_batch(parsed)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_clearing_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head is None or head == 'status' or head.startswith('-'):
+        status_args = args[1:] if head == 'status' else args
+        opts, pos = _parse_args(status_args, (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        view = fetch_clearing(_remote_opts(ctx)['origin'], ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_clearing_batch_terminal(view))
+        return 0
+    _usage('unknown clear action %s (expected status, solve or verify)' % display_text(head, 60))
+
+
 def _cmd_hook(args, ctx):
     opts, pos = _parse_args(args, ['--hook', '--cwd'], ['--force', '--json'])
     if opts.get('--help'):
@@ -684,7 +895,7 @@ def _cmd_bill(args, ctx):
         opts, pos = _parse_args(
             args[1:],
             ['--repo', '--issue', '--amount', '--backing', '--payment-hash', '--title', '--expires-days',
-             '--bill-id', '--network', '--identity'],
+             '--bill-id', '--network', '--id', '--identity'],
             ['--post', '--json'],
         )
         if opts.get('--help'):
@@ -692,6 +903,7 @@ def _cmd_bill(args, ctx):
             return 0
         if pos:
             _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
         if '--repo' not in opts or '--issue' not in opts:
             _usage('bill post requires --repo OWNER/REPO and --issue N')
         repo = clean_bill_repo(opts['--repo'])
@@ -729,7 +941,8 @@ def _cmd_bill(args, ctx):
             fail('invalid_field', '--title must be 1 to 140 single-line printable ASCII characters')
         if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
             fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
-        ident = load_identity(ctx['cwd'], ctx['env'], opts.get('--identity'))['record']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
         network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
         bill = sign_bill_post({
             'network': network,
@@ -753,12 +966,13 @@ def _cmd_bill(args, ctx):
     if head == 'claim':
         opts, pos = _parse_args(
             args[1:],
-            ['--pr', '--commit', '--repo', '--network', '--identity'],
+            ['--pr', '--commit', '--repo', '--network', '--id', '--identity'],
             ['--post', '--json'],
         )
         if opts.get('--help'):
             ctx['out'](HELP['bill'])
             return 0
+        _exclusive(opts, ['--id', '--identity'])
         if len(pos) != 1:
             _usage('usage: gitbills bill claim <BILL_ID> --pr <OWNER/REPO#N | PR_URL | N> --commit <40_HEX_SHA>')
         if '--pr' not in opts or '--commit' not in opts:
@@ -770,7 +984,8 @@ def _cmd_bill(args, ctx):
         merge_commit_sha = clean_sha(opts['--commit'])
         if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
             fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
-        ident = load_identity(ctx['cwd'], ctx['env'], opts.get('--identity'))['record']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
         network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
         claim = sign_bill_claim({
             'network': network,
@@ -786,6 +1001,172 @@ def _cmd_bill(args, ctx):
         else:
             result = {'protocol': BILL_CLAIM_PROTOCOL, 'claim': claim, 'posted': False}
         ctx['out'](ascii_json(result) if opts.get('--json') else format_bill_claim_terminal(result))
+        return 0
+    if head == 'scout-post':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--pr', '--repo', '--head', '--commit', '--diff-sha256', '--target-diff-sha256', '--amount',
+             '--backing', '--payment-hash', '--expires-days', '--scout-bill-id', '--bill-id', '--network',
+             '--id', '--identity'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--head', '--commit'])
+        _exclusive(opts, ['--diff-sha256', '--target-diff-sha256'])
+        _exclusive(opts, ['--scout-bill-id', '--bill-id'])
+        _exclusive(opts, ['--id', '--identity'])
+        raw_head_sha = opts.get('--head') if '--head' in opts else opts.get('--commit')
+        if '--pr' not in opts or raw_head_sha is None:
+            _usage('bill scout-post requires --pr <OWNER/REPO#N | PR_URL | N> and --head <40_HEX_SHA>')
+        pr_info = parse_bill_pr_option(opts['--pr'], opts.get('--repo'))
+        target_head_sha = clean_sha(raw_head_sha)
+        raw_diff = opts.get('--diff-sha256') if '--diff-sha256' in opts else opts.get('--target-diff-sha256')
+        target_diff_sha256 = None
+        if raw_diff is not None:
+            trimmed_diff = raw_diff.strip()
+            if not re.match(r'^[0-9a-fA-F]{64}\Z', trimmed_diff, re.ASCII):
+                fail('invalid_field', '--diff-sha256 must be 64 hex characters')
+            target_diff_sha256 = trimmed_diff.lower()
+        if '--amount' not in opts:
+            amount_units = 100_000
+        elif re.match(r'^[1-9][0-9]{0,12}\Z', opts['--amount'], re.ASCII) and int(opts['--amount']) <= 1_000_000_000_000:
+            amount_units = int(opts['--amount'])
+        else:
+            fail('invalid_field', '--amount must be a whole number from 1 to 1000000000000')
+        backing_tier = opts.get('--backing', 'credit')
+        if backing_tier not in BILL_BACKING_TIERS:
+            fail('invalid_field', '--backing must be one of %s' % ', '.join(BILL_BACKING_TIERS))
+        payment_hash = None
+        if '--payment-hash' in opts:
+            trimmed_hash = opts['--payment-hash'].strip()
+            if not re.match(r'^[0-9a-fA-F]{64}\Z', trimmed_hash, re.ASCII):
+                fail('invalid_field', '--payment-hash must be 64 hex characters')
+            payment_hash = trimmed_hash.lower()
+        if backing_tier == 'pow_htlc' and (payment_hash is None or payment_hash == ZERO_HASH):
+            fail('invalid_field', '--backing pow_htlc requires a non-zero 64-hex --payment-hash')
+        if backing_tier != 'pow_htlc' and payment_hash is not None and payment_hash != ZERO_HASH:
+            fail('invalid_field', '--payment-hash must be 64 zeros unless --backing is pow_htlc')
+        if '--expires-days' not in opts:
+            expires_days = 30
+        elif re.match(r'^[1-9][0-9]?\Z', opts['--expires-days'], re.ASCII) and int(opts['--expires-days']) <= 90:
+            expires_days = int(opts['--expires-days'])
+        else:
+            fail('invalid_field', '--expires-days must be a whole number from 1 to 90')
+        scout_bill_id = opts.get('--scout-bill-id') if '--scout-bill-id' in opts else opts.get('--bill-id')
+        if scout_bill_id is not None and not SCOUT_BILL_ID_RE.match(scout_bill_id):
+            fail('invalid_field', '--scout-bill-id must match gbs_<16 lowercase hex>')
+        if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
+            fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+        scout_bill = sign_scout_bill_post({
+            'network': network,
+            'scout_bill_id': scout_bill_id,
+            'issuer_handle': ident['handle'],
+            'repo': pr_info['repo'],
+            'pr_number': pr_info['pr_number'],
+            'target_head_sha': target_head_sha,
+            'target_diff_sha256': target_diff_sha256,
+            'amount_units': amount_units,
+            'backing_tier': backing_tier,
+            'payment_hash': payment_hash,
+            'expires_days': expires_days,
+        }, ident['secret_key'])
+        if opts.get('--post'):
+            server_receipt = post_scout_bill(scout_bill, _remote_opts(ctx)['origin'], ctx['opener'])
+            result = {'protocol': SCOUT_BILL_PROTOCOL, 'scout_bill': scout_bill, 'posted': True,
+                      'server_receipt': server_receipt}
+        else:
+            result = {'protocol': SCOUT_BILL_PROTOCOL, 'scout_bill': scout_bill, 'posted': False}
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_scout_bill_post_terminal(result))
+        return 0
+    if head == 'scout-claim':
+        opts, pos = _parse_args(args[1:], ['--attestation'], ['--post', '--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if len(pos) < 1 or len(pos) > 2 or (len(pos) == 2 and '--attestation' in opts):
+            _usage('usage: gitbills bill scout-claim <SCOUT_BILL_ID> [--attestation FILE|-] [--post] [--json]')
+        scout_bill_id = pos[0]
+        if not SCOUT_BILL_ID_RE.match(scout_bill_id):
+            fail('invalid_field', 'SCOUT_BILL_ID must match gbs_<16 lowercase hex>')
+        att_src = opts['--attestation'] if '--attestation' in opts else (pos[1] if len(pos) > 1 else '-')
+        raw_att = _read_input(att_src, ctx, 1_048_576, 'attestation input')
+        att_obj = extract_attestation_object(raw_att)
+        v_res = verify_attestation(att_obj)
+        if not v_res.get('ok'):
+            fail('invalid_attestation', 'attestation verification failed (%s)' % v_res.get('reason'))
+        if opts.get('--post'):
+            server_receipt = claim_scout_bill(
+                {'scout_bill_id': scout_bill_id, 'attestation': att_obj},
+                _remote_opts(ctx)['origin'],
+                ctx['opener'],
+            )
+            result = {'protocol': SCOUT_BILL_PROTOCOL, 'scout_bill_id': scout_bill_id, 'attestation': att_obj,
+                      'posted': True, 'server_receipt': server_receipt}
+        else:
+            result = {'protocol': SCOUT_BILL_PROTOCOL, 'scout_bill_id': scout_bill_id, 'attestation': att_obj,
+                      'posted': False}
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_scout_bill_claim_terminal(result))
+        return 0
+    if head == 'scout-list':
+        opts, pos = _parse_args(args[1:], ['--repo', '--pr', '--status'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        repo = opts.get('--repo')
+        pr = None
+        if '--pr' in opts:
+            if re.match(r'^[1-9][0-9]{0,7}\Z', opts['--pr'], re.ASCII) and int(opts['--pr']) <= 10_000_000:
+                pr = int(opts['--pr'])
+            else:
+                parsed_pr = parse_bill_pr_option(opts['--pr'], repo)
+                repo = parsed_pr['repo']
+                pr = parsed_pr['pr_number']
+        view = fetch_scout_bills(repo, pr, opts.get('--status'), _remote_opts(ctx)['origin'], ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_scout_bills_list_terminal(view))
+        return 0
+    if head == 'reveal-preimage':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--preimage', '--payment-hash', '--network', '--id', '--identity'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['bill'])
+            return 0
+        _exclusive(opts, ['--id', '--identity'])
+        if len(pos) != 1 or '--preimage' not in opts:
+            _usage('usage: gitbills bill reveal-preimage <BILL_ID> --preimage <64_HEX> [--payment-hash <64_HEX>] [--id PATH] [--post] [--json]')
+        bill_id = pos[0]
+        if not ANY_BILL_ID_RE.match(bill_id):
+            fail('invalid_field', 'BILL_ID must match gbb_<16 lowercase hex> or gbs_<16 lowercase hex>')
+        if '--network' in opts and not re.match(r'^[A-Za-z0-9._-]{2,48}\Z', opts['--network'], re.ASCII):
+            fail('invalid_field', '--network must be 2 to 48 ASCII letters, digits, ., _ or -')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        network = opts.get('--network') or ident['network'] or 'valun-testnet-1'
+        reveal = sign_htlc_reveal({
+            'network': network,
+            'bill_id': bill_id,
+            'revealer_handle': ident['handle'],
+            'preimage': opts['--preimage'],
+            'payment_hash': opts.get('--payment-hash'),
+        }, ident['secret_key'])
+        if opts.get('--post'):
+            server_receipt = post_htlc_reveal(reveal, _remote_opts(ctx)['origin'], ctx['opener'])
+            result = {'protocol': HTLC_REVEAL_PROTOCOL, 'reveal': reveal, 'posted': True,
+                      'server_receipt': server_receipt}
+        else:
+            result = {'protocol': HTLC_REVEAL_PROTOCOL, 'reveal': reveal, 'posted': False}
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_htlc_reveal_terminal(result))
         return 0
     if head == 'verify':
         opts, pos = _parse_args(args[1:], (), ['--json'])
@@ -813,7 +1194,7 @@ def _cmd_bill(args, ctx):
         view = fetch_bills(opts.get('--repo'), opts.get('--status'), _remote_opts(ctx)['origin'], ctx['opener'])
         ctx['out'](ascii_json(view) if opts.get('--json') else format_bills_list_terminal(view))
         return 0
-    _usage('unknown bill action %s (expected post, claim, list or verify)' % display_text(head, 60))
+    _usage('unknown bill action %s (expected post, claim, list, verify, scout-post, scout-claim, scout-list or reveal-preimage)' % display_text(head, 60))
 
 
 def _cmd_mcp(args, ctx):
@@ -827,8 +1208,9 @@ def _cmd_mcp(args, ctx):
 
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
-             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'hook': _cmd_hook,
-             'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
+             'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
+             'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
+             'credit': _cmd_credit, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

@@ -27,12 +27,34 @@ from .endorse import (ENDORSE_ID_RE, ENDORSE_PROTOCOL, ENDORSE_PURPOSES, ZERO_HA
                       verify_endorsement_chain, verify_endorsement_hop)
 from .credit import (CREDIT_PROTOCOL, SCORECARD_GROUPS, clean_credit_handle, fetch_credit, format_credit_terminal,
                      normalize_credit)
-from .bill import (BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_POST_STATEMENT_PROTOCOL, BILL_PROTOCOL,
-                   BILL_STATUSES, bill_claim_statement, bill_post_statement, clean_bill_repo, clean_bill_status,
-                   create_bill_id, fetch_bills, format_bill_claim_terminal, format_bill_post_terminal,
-                   format_bill_verify_terminal, format_bills_list_terminal, is_valid_bill_repo, normalize_bills,
-                   parse_bill_pr_option, post_bill, post_bill_claim, sign_bill_claim, sign_bill_post,
-                   verify_bill_claim, verify_bill_payload, verify_bill_post)
+from .attest import (ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, ATTESTATION_RISK_GRADES, attestation_statement,
+                     compute_command_sha256, compute_test_files_sha256, create_attestation_id,
+                     extract_attestation_object, fetch_attestations, format_attest_list_terminal,
+                     format_attest_run_terminal, format_attest_verify_terminal, format_attestation_trailer,
+                     normalize_attestations, parse_attestation_trailer, post_attestation, sign_attestation,
+                     sign_proof_attestation, verify_attestation)
+
+createAttestationId = create_attestation_id
+attestationStatement = attestation_statement
+signAttestation = sign_attestation
+signProofAttestation = sign_proof_attestation
+verifyAttestation = verify_attestation
+formatAttestationTrailer = format_attestation_trailer
+parseAttestationTrailer = parse_attestation_trailer
+postAttestation = post_attestation
+fetchAttestations = fetch_attestations
+from .bill import (ANY_BILL_ID_RE, BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BILL_POST_STATEMENT_PROTOCOL,
+                   BILL_PROTOCOL, BILL_STATUSES, HTLC_REVEAL_PROTOCOL, SCOUT_BILL_ID_RE, SCOUT_BILL_PROTOCOL,
+                   SCOUT_BILL_STATUSES, SCOUT_POST_STATEMENT_PROTOCOL, bill_claim_statement, bill_post_statement,
+                   claim_scout_bill, clean_bill_repo, clean_bill_status, clean_scout_bill_status, create_bill_id,
+                   create_scout_bill_id, fetch_bills, fetch_scout_bills, format_bill_claim_terminal,
+                   format_bill_post_terminal, format_bill_verify_terminal, format_bills_list_terminal,
+                   format_htlc_reveal_terminal, format_scout_bill_claim_terminal, format_scout_bill_post_terminal,
+                   format_scout_bills_list_terminal, htlc_reveal_statement, is_valid_bill_repo, normalize_bills,
+                   normalize_scout_bills, parse_bill_pr_option, post_bill, post_bill_claim, post_htlc_reveal,
+                   post_scout_bill, scout_bill_post_statement, sign_bill_claim, sign_bill_post, sign_htlc_reveal,
+                   sign_scout_bill_post, verify_bill_claim, verify_bill_payload, verify_bill_post, verify_htlc_reveal,
+                   verify_scout_bill_post, verify_scout_bundle)
 
 billPostStatement = bill_post_statement
 billClaimStatement = bill_claim_statement
@@ -42,6 +64,26 @@ verifyBillPost = verify_bill_post
 verifyBillClaim = verify_bill_claim
 verifyBillPayload = verify_bill_payload
 fetchBills = fetch_bills
+createScoutBillId = create_scout_bill_id
+scoutBillPostStatement = scout_bill_post_statement
+signScoutBillPost = sign_scout_bill_post
+verifyScoutBillPost = verify_scout_bill_post
+verifyScoutBundle = verify_scout_bundle
+postScoutBill = post_scout_bill
+claimScoutBill = claim_scout_bill
+fetchScoutBills = fetch_scout_bills
+htlcRevealStatement = htlc_reveal_statement
+signHtlcReveal = sign_htlc_reveal
+verifyHtlcReveal = verify_htlc_reveal
+postHtlcReveal = post_htlc_reveal
+from .clear import (CLEARING_BATCH_PROTOCOL, MAX_CLEARING_OBLIGATIONS, MAX_DFS_EXPANSIONS, MAX_MULTILATERAL_CYCLES,
+                    OBLIGATION_KINDS, clearing_batch_digest, fetch_clearing, format_clearing_batch_terminal,
+                    format_clearing_verify_terminal, normalize_clearing, solve_multilateral_clearing,
+                    verify_clearing_batch)
+
+solveMultilateralClearing = solve_multilateral_clearing
+verifyClearingBatch = verify_clearing_batch
+fetchClearing = fetch_clearing
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
@@ -73,14 +115,36 @@ __all__ = [
     'format_endorse_verify_terminal', 'format_endorsement_terminal', 'post_endorsement_hop', 'sign_endorsement_hop',
     'verify_endorsement_chain', 'verify_endorsement_hop', 'CREDIT_PROTOCOL', 'SCORECARD_GROUPS',
     'clean_credit_handle', 'fetch_credit', 'format_credit_terminal', 'normalize_credit',
-    'BILL_BACKING_TIERS', 'BILL_CLAIM_PROTOCOL', 'BILL_ID_RE', 'BILL_POST_STATEMENT_PROTOCOL', 'BILL_PROTOCOL',
-    'BILL_STATUSES', 'bill_claim_statement', 'billClaimStatement', 'bill_post_statement', 'billPostStatement',
-    'clean_bill_repo', 'clean_bill_status', 'create_bill_id', 'fetch_bills', 'fetchBills',
+    'ATTESTATION_ID_RE', 'ATTESTATION_PROTOCOL', 'ATTESTATION_RISK_GRADES',
+    'attestation_statement', 'attestationStatement', 'compute_command_sha256', 'compute_test_files_sha256',
+    'create_attestation_id', 'createAttestationId', 'extract_attestation_object',
+    'fetch_attestations', 'fetchAttestations', 'format_attest_list_terminal', 'format_attest_run_terminal',
+    'format_attest_verify_terminal', 'format_attestation_trailer', 'formatAttestationTrailer',
+    'normalize_attestations', 'parse_attestation_trailer', 'parseAttestationTrailer',
+    'post_attestation', 'postAttestation', 'sign_attestation', 'signAttestation',
+    'sign_proof_attestation', 'signProofAttestation', 'verify_attestation', 'verifyAttestation',
+    'ANY_BILL_ID_RE', 'BILL_BACKING_TIERS', 'BILL_CLAIM_PROTOCOL', 'BILL_ID_RE', 'BILL_POST_STATEMENT_PROTOCOL',
+    'BILL_PROTOCOL', 'BILL_STATUSES', 'HTLC_REVEAL_PROTOCOL', 'SCOUT_BILL_ID_RE', 'SCOUT_BILL_PROTOCOL',
+    'SCOUT_BILL_STATUSES', 'SCOUT_POST_STATEMENT_PROTOCOL',
+    'bill_claim_statement', 'billClaimStatement', 'bill_post_statement', 'billPostStatement',
+    'claim_scout_bill', 'claimScoutBill', 'clean_bill_repo', 'clean_bill_status', 'clean_scout_bill_status',
+    'create_bill_id', 'create_scout_bill_id', 'createScoutBillId',
+    'fetch_bills', 'fetchBills', 'fetch_scout_bills', 'fetchScoutBills',
     'format_bill_claim_terminal', 'format_bill_post_terminal', 'format_bill_verify_terminal',
-    'format_bills_list_terminal', 'is_valid_bill_repo', 'normalize_bills', 'parse_bill_pr_option',
-    'post_bill', 'post_bill_claim', 'sign_bill_claim', 'signBillClaim', 'sign_bill_post', 'signBillPost',
-    'verify_bill_claim', 'verifyBillClaim', 'verify_bill_payload', 'verifyBillPayload', 'verify_bill_post',
-    'verifyBillPost',
+    'format_bills_list_terminal', 'format_htlc_reveal_terminal', 'format_scout_bill_claim_terminal',
+    'format_scout_bill_post_terminal', 'format_scout_bills_list_terminal',
+    'htlc_reveal_statement', 'htlcRevealStatement', 'is_valid_bill_repo', 'normalize_bills', 'normalize_scout_bills',
+    'parse_bill_pr_option', 'post_bill', 'post_bill_claim', 'post_htlc_reveal', 'postHtlcReveal',
+    'post_scout_bill', 'postScoutBill', 'scout_bill_post_statement', 'scoutBillPostStatement',
+    'sign_bill_claim', 'signBillClaim', 'sign_bill_post', 'signBillPost',
+    'sign_htlc_reveal', 'signHtlcReveal', 'sign_scout_bill_post', 'signScoutBillPost',
+    'verify_bill_claim', 'verifyBillClaim', 'verify_bill_payload', 'verifyBillPayload',
+    'verify_bill_post', 'verifyBillPost', 'verify_htlc_reveal', 'verifyHtlcReveal',
+    'verify_scout_bill_post', 'verifyScoutBillPost', 'verify_scout_bundle', 'verifyScoutBundle',
+    'CLEARING_BATCH_PROTOCOL', 'MAX_CLEARING_OBLIGATIONS', 'MAX_DFS_EXPANSIONS', 'MAX_MULTILATERAL_CYCLES',
+    'OBLIGATION_KINDS', 'clearing_batch_digest', 'fetch_clearing', 'fetchClearing',
+    'format_clearing_batch_terminal', 'format_clearing_verify_terminal', 'normalize_clearing',
+    'solve_multilateral_clearing', 'solveMultilateralClearing', 'verify_clearing_batch', 'verifyClearingBatch',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
     'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',
