@@ -24,5 +24,6 @@ export * from './scout.js';
 export * from './sandbox.js';
 export * from './observatory.js';
 export * from './house.js';
+export * from './review.js';
 export * from './worker.js';
 export {main} from './cli.js';

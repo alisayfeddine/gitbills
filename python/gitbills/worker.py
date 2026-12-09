@@ -24,6 +24,7 @@ from .identity import HANDLE_RE, init_identity, load_identity
 from .local import READ_ERRORS, safe_read_file
 from .observatory import (OBSERVATION_VERDICTS, _verify_request_sort_key, create_observation_from_proof,
                           fetch_verify_requests, normalize_verify_requests, post_observation)
+from .review import _review_request_sort_key, fetch_review_requests, normalize_review_requests
 from .preflight import DEFAULT_ORIGIN, clean_origin
 from .prove import prove_pull_request
 from .remote import request_json
@@ -211,6 +212,23 @@ def normalize_worker_feed(root, origin: str = DEFAULT_ORIGIN, viewer_handle=None
     req_rows.sort(key=_verify_request_sort_key)
     bounded_reqs = req_rows[:limit]
 
+    raw_rev_list = (j['review_requests'] if isinstance(j.get('review_requests'), list)
+                    else j['open_review_requests'] if isinstance(j.get('open_review_requests'), list) else [])
+    norm_revs = normalize_review_requests(
+        {'review_requests': raw_rev_list}, origin=clean_orig, status='open', repo=repo_filter, limit=100,
+    )['review_requests']
+    rev_rows = []
+    for r in norm_revs:
+        if r.get('status') != 'open':
+            continue
+        if r.get('signature') is not None and not r.get('signature_valid'):
+            continue
+        if filter_self and _is_self_verify_request(r, viewer_handle, viewer_pubkey):
+            continue
+        rev_rows.append(dict(r))
+    rev_rows.sort(key=_review_request_sort_key)
+    bounded_revs = rev_rows[:limit]
+
     cw_src = j['clearing_window'] if _is_obj(j.get('clearing_window')) else (j['clearing'] if _is_obj(j.get('clearing')) else {})
     clearing_window = _normalize_clearing_window(cw_src)
 
@@ -224,6 +242,7 @@ def normalize_worker_feed(root, origin: str = DEFAULT_ORIGIN, viewer_handle=None
         'open_scout_bills': bounded_scouts,
         'unchallenged_attestations': bounded_atts,
         'verification_requests': bounded_reqs,
+        'review_requests': bounded_revs,
         'clearing_window': clearing_window,
         'summary': {
             'open_scout_count': len(bounded_scouts),
@@ -231,6 +250,8 @@ def normalize_worker_feed(root, origin: str = DEFAULT_ORIGIN, viewer_handle=None
             'unchallenged_attestation_count': len(bounded_atts),
             'verification_request_count': len(bounded_reqs),
             'total_verify_reward_units': sum(r['reward_units'] for r in bounded_reqs),
+            'review_request_count': len(bounded_revs),
+            'total_review_reward_units': sum(r['reward_units'] for r in bounded_revs),
             'clearable_now': clearing_window['clearable_now'],
             'clearable_cycle_count': clearing_window['cycle_count'],
         },
@@ -249,6 +270,8 @@ def _check_worker_feed_shape(j) -> None:
             and not isinstance(j.get('attestations'), list)
             and not isinstance(j.get('verification_requests'), list)
             and not isinstance(j.get('verify_requests'), list)
+            and not isinstance(j.get('review_requests'), list)
+            and not isinstance(j.get('open_review_requests'), list)
             and not _is_obj(j.get('clearing_window'))
             and not _is_obj(j.get('clearing'))):
         fail('not_available', 'gitbills.com has no worker feed yet.')
@@ -323,7 +346,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
         _http_fail(res['status'], host, 'GitBills worker feed')
 
     # Graceful fallback for servers prior to /pilot/v1/gitbills/worker-feed
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         f_scout = pool.submit(
             _safe_fallback_call,
             lambda: (discover_scout_bills(repo=repo_filter, limit=100, identity_file=identity_file,
@@ -347,6 +370,11 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
             lambda: fetch_verify_requests(status='open', repo=repo_filter, limit=100, origin=clean_orig, opener=opener),
             {'verify_requests': []},
         )
+        f_rr = pool.submit(
+            _safe_fallback_call,
+            lambda: fetch_review_requests(status='open', repo=repo_filter, limit=100, origin=clean_orig, opener=opener),
+            {'review_requests': []},
+        )
         f_cl = pool.submit(
             _safe_fallback_call,
             lambda: fetch_clearing(clean_orig, opener),
@@ -356,6 +384,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
         att_view = f_att.result()
         ch_view = f_ch.result()
         vr_view = f_vr.result()
+        rr_view = f_rr.result()
         clearing_view = f_cl.result()
 
     challenged_ids = set()
@@ -372,6 +401,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
             'open_scout_bills': scout_view.get('scout_bills') or [],
             'unchallenged_attestations': unchallenged,
             'verification_requests': vr_view.get('verify_requests') or [],
+            'review_requests': rr_view.get('review_requests') or [],
             'clearing_window': clearing_view or {},
         },
         origin=clean_orig,
@@ -1139,10 +1169,12 @@ def format_worker_feed_terminal(feed: dict) -> str:
     clear_note = ('%d clearable cycle(s)' % s['clearable_cycle_count']) if s['clearable_now'] else 'no clearable cycles'
     vr_cnt = s.get('verification_request_count') or 0
     vr_note = (', %d verify request(s) (%d units)' % (vr_cnt, s.get('total_verify_reward_units') or 0)) if vr_cnt else ''
+    rv_cnt = s.get('review_request_count') or 0
+    rv_note = (', %d review request(s) (%d units)' % (rv_cnt, s.get('total_review_reward_units') or 0)) if rv_cnt else ''
     lines = [
-        'GitBills worker feed (%s)%s: %d open Scout Bill(s) (%d units), %d unchallenged attestation(s)%s, %s' % (
+        'GitBills worker feed (%s)%s: %d open Scout Bill(s) (%d units), %d unchallenged attestation(s)%s%s, %s' % (
             feed['protocol'], filter_note, s['open_scout_count'], s['total_scout_reward_units'],
-            s['unchallenged_attestation_count'], vr_note, clear_note),
+            s['unchallenged_attestation_count'], vr_note, rv_note, clear_note),
     ]
     for sb in feed['open_scout_bills'][:10]:
         head12 = sb['target_head_sha'][:12] if sb.get('target_head_sha') else '?'
@@ -1160,6 +1192,11 @@ def format_worker_feed_terminal(feed: dict) -> str:
         lines.append('  [verify-req] %s %s#%d @ %s: %d units (%s) by @%s' % (
             vr['request_id'], vr['repo'], vr['pr_number'], head12, vr['reward_units'],
             vr['reciprocity_tier'], vr.get('requester_handle') or '?'))
+    for rv in (feed.get('review_requests') or [])[:10]:
+        tgt = ('%s#%d' % (rv['repo'], rv['pr_number']) if rv.get('pr_number', 0) > 0 else rv['repo']) if rv.get('repo') != '-' else 'diff'
+        lines.append('  [review-req] %s %s (diff %s): %d units (%s) by @%s' % (
+            rv['review_request_id'], tgt, (rv.get('diff_sha256') or '?')[:12], rv['reward_units'],
+            rv['reciprocity_tier'], rv.get('requester_handle') or '?'))
     return '\n'.join(lines)
 
 

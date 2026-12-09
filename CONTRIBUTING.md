@@ -24,12 +24,12 @@ becomes a commit-pinned record on its author's GitBills passport.
    ```
 
    They check the whole tree too: plain ASCII in every file, every install command pinned to the release
-   (`gitbills==0.10.3`, `#v0.10.3`), and no file that trips the 14 security rules.
+   (`gitbills==0.11.0`, `#v0.11.0`), and no file that trips the 14 security rules.
 5. Run preflight from the repository root on your branch. It is offline and sends nothing:
 
    ```sh
-   uvx --from gitbills==0.10.3 gitbills preflight --markdown
-   npx --yes github:fitzss/gitbills#v0.10.3 preflight --markdown
+   uvx --from gitbills==0.11.0 gitbills preflight --markdown
+   npx --yes github:fitzss/gitbills#v0.11.0 preflight --markdown
    ```
 
    Exit 0: open the pull request. Exit 1: fix every finding it lists and run it again. Exit 2: it could not

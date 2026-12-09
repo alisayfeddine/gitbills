@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0 - 2026-12-09
+
+- Add Independent Adversarial Peer Review protocol (`gitbills-review-request/1`, `gbrv_<16hex>` and `gitbills-review/1`, `gbrr_<16hex>`) across Node (`src/review.js`) and Python (`python/gitbills/review.py`) with byte-identical 12-line `secp256k1` Basis Schnorr statements, canonical sorted `findings_sha256`, deterministic local `runAdversarialDiffReview` (14-rule X-Ray, slop + Ronny `^G` control-char artifact gate, missing-test heuristic, oversized-diff check), anti-self-review enforcement, and REST helpers (`/pilot/v1/gitbills/review-requests`, `/pilot/v1/gitbills/reviews`).
+- Integrate `'peer_review'` into `OBLIGATION_KINDS` (`src/clear.js`, `python/gitbills/clear.py`) with `reviewRequestToObligation` / `collectReviewRequestObligations` (`obligation_id: 'rev_' + review_request_id`, `kind: 'peer_review'`) and preserve `review_requests` in `normalizeWorkerFeed` (`src/worker.js`, `python/gitbills/worker.py`) so Peer Reviews and Sandbox Proofs clear together at 100% par.
+- Add `gitbills review [request | submit | list | verify]` CLI commands across Node and Python.
+- Expand stdio MCP server from 18 to 20 byte-identical tools across Node and Python (`gitbills_review_request`, `gitbills_submit_review`) and document the hosted zero-install Remote Streamable-HTTP MCP endpoint (`https://gitbills.com/mcp`) and A2A Agent Card (`https://gitbills.com/.well-known/agent.json`).
+
 ## 0.10.3
 
 - Fix `release.yml` npm OIDC Trusted Publishing tarball path (`./npm/gitbills-*.tgz`) for npm 11.

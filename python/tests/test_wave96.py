@@ -104,7 +104,7 @@ class Wave96Tests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_residual_settlement_statement_validation_and_node_parity(self):
-        self.assertEqual(VERSION, '0.10.3')
+        self.assertEqual(VERSION, '0.11.0')
         self.assertIs(residualSettleStatement, residual_settle_statement)
         self.assertIs(createResidualSettlement, create_residual_settlement)
         self.assertIs(verifyResidualSettlement, verify_residual_settlement)
@@ -294,7 +294,7 @@ class Wave96Tests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('git'), 'git is not installed')
     def test_mocked_http_e2e_scout_challenge_residual_and_twelve_mcp_tools(self):
-        self.assertEqual(len(MCP_TOOLS), 18)
+        self.assertEqual(len(MCP_TOOLS), 20)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
 
         repo_dir = self.path('repo')
@@ -540,7 +540,7 @@ class Wave96Tests(unittest.TestCase):
 
             # 6. All 12 MCP tools listed & callable
             t_list = handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, env=env)
-            self.assertEqual(len(t_list['result']['tools']), 18)
+            self.assertEqual(len(t_list['result']['tools']), 20)
 
             m_disc = handle_mcp_message({
                 'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',

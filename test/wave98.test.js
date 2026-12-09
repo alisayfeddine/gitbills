@@ -111,8 +111,8 @@ async function runCli(argv, {cwd = process.cwd(), env = {}, stdin = null, fetch 
 }
 
 test('gitbills v0.9.0: execution observations across all 3 verdicts, exit invariants, and Node <-> Python parity', () => {
-  assert.equal(VERSION, '0.10.3');
-  assert.equal(MCP_TOOLS.length, 18);
+  assert.equal(VERSION, '0.11.0');
+  assert.equal(MCP_TOOLS.length, 20);
   assert.deepEqual(OBSERVATION_SANDBOX_MODES, ['bwrap-no-net', 'docker-no-net', 'worktree']);
   assert.deepEqual(OBSERVATION_VERDICTS, ['proven', 'tautological_test', 'fix_failed']);
   assert.match(createObservationId(), /^gbo_[0-9a-f]{16}$/);
@@ -220,7 +220,7 @@ test('gitbills v0.9.0: execution observations across all 3 verdicts, exit invari
 });
 
 test('gitbills v0.9.0: reciprocal verify-requests and 3-party Suffolk clearing cycle extinguishment at par', () => {
-  assert.deepEqual(OBLIGATION_KINDS, ['issue_bill', 'scout_bill', 'endorsement', 'verify_request']);
+  assert.deepEqual(OBLIGATION_KINDS, ['issue_bill', 'scout_bill', 'endorsement', 'verify_request', 'peer_review']);
   assert.match(createVerifyRequestId(), /^gbrq_[0-9a-f]{16}$/);
 
   const reqAlice = createVerifyRequest({

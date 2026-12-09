@@ -20,6 +20,9 @@ import {discoverScoutBills, runScoutMiner, verifyScoutClaimReady} from './scout.
 import {VERIFY_REQUEST_PROTOCOL, createVerifyRequest, fetchObservations, fetchObservatory, fetchVerifyRequests,
   postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
 import {HOUSE_PROTOCOL, createHouse, fetchHouses, postHouse, verifyHouse} from './house.js';
+import {PEER_REVIEW_PROTOCOL, REVIEW_REQUEST_PROTOCOL, createPeerReview, createReviewRequest, fetchPeerReviews,
+  fetchReviewRequests, postPeerReview, postReviewRequest, runAdversarialDiffReview, verifyPeerReview,
+  verifyReviewRequest} from './review.js';
 import {fetchWorkerFeed, loadRepoCommandMap, runWorkerTick} from './worker.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -245,6 +248,55 @@ export const MCP_TOOLS = [
     description: 'Optional execution verdict filter'},
   limit: {type: 'integer', minimum: 1, maximum: 100, default: 50},
   origin: str('Optional GitBills server origin URL')}, null, true),
+  tool('gitbills_review_request', 'Post, list, or offline-verify independent adversarial peer review requests '
+    + '(gitbills-review-request/1, gbrv_...) cleared at par (kind: peer_review) via Suffolk multilateral clearing.',
+  {action: {type: 'string', enum: ['post', 'list', 'verify'],
+    description: 'post a signed review request, list live review requests, or verify a review request offline'},
+  review_request: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify: signed gitbills-review-request/1 object or JSON string'},
+  diff: str('For post: unified diff text (computes diff_sha256 and bounded diff_excerpt automatically)'),
+  diff_sha256: str('For post: optional 64-lowercase-hex diff SHA-256 (when diff is not passed)'),
+  repo: str('Optional OWNER/REPO (filter for list, or target repository for post; defaults to -)'),
+  pr: {type: 'integer', minimum: 0, description: 'For post: pull request number (0 to 10000000, default 0)'},
+  head_sha: str('For post: optional 40-lowercase-hex head commit SHA (defaults to -)'),
+  title: str('For post: optional short ASCII title (up to 160 chars)'),
+  focus: {type: 'array', items: S, maxItems: 8,
+    description: 'For post: optional focus tags (up to 8 short ASCII tags, e.g. security, tests)'},
+  reward_units: {type: 'integer', minimum: 1, default: 40000,
+    description: 'For post: par credit reward units (default 40000)'},
+  expires_days: {type: 'integer', minimum: 1, maximum: 90, default: 30,
+    description: 'For post: expiry window in days (1 to 90)'},
+  status: {type: 'string', enum: ['open', 'fulfilled'], description: 'For list: optional request status filter'},
+  requester: str('For list: optional requester handle filter'),
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  identity_file: str('For post: optional path to identity.json'),
+  post: {type: 'boolean', description: 'For post: POST signed review request to gitbills.com (default false)'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('For post: optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_submit_review', 'Run deterministic adversarial diff review (14-rule X-Ray, slop + Ronny control-char gate, '
+    + 'missing-test & oversized-diff heuristics), sign/submit gitbills-review/1 (gbrr_...), offline-verify reviews, or list live peer reviews.',
+  {action: {type: 'string', enum: ['review', 'verify', 'list'],
+    description: 'review a diff (and optionally sign/post gitbills-review/1), verify a review offline, or list live reviews'},
+  review: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify: signed gitbills-review/1 object or JSON string'},
+  review_request_id: str('Target gbrv_... peer review request ID (for review submission or list filter)'),
+  diff: str('For review: unified diff text to analyze adversarially'),
+  repo: str('For review: optional OWNER/REPO (defaults to -)'),
+  pr: {type: 'integer', minimum: 0, description: 'For review: optional pull request number (0 to 10000000, default 0)'},
+  title: str('For review: optional pull request title'),
+  body: str('For review: optional pull request body'),
+  focus: {type: 'array', items: S, maxItems: 8, description: 'For review: optional focus tags (up to 8 short ASCII tags)'},
+  require_linked_issue: {type: 'boolean',
+    description: 'For review: require a linked issue reference (#N or GitHub /issues/N) in title or body'},
+  sign: {type: 'boolean',
+    description: 'For review: sign a gitbills-review/1 record with local identity (default true when review_request_id or post is set)'},
+  post: {type: 'boolean', description: 'For review: POST signed gitbills-review/1 to gitbills.com (default false)'},
+  reviewer: str('For list: optional reviewer handle filter'),
+  verdict: {type: 'string', enum: ['approve', 'changes_requested', 'block'], description: 'For list: optional verdict filter'},
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  identity_file: str('For review: optional path to identity.json'),
+  origin: str('Optional GitBills server origin URL'),
+  network: str('For review: optional network identifier (default valun-testnet-1)')}, null, true, false),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -766,6 +818,134 @@ async function callTool(t, a, env, fetchImpl) {
       return {protocol: VERIFY_REQUEST_PROTOCOL, verify_request: req, posted: false};
     }
     return fail('invalid_field', 'action must be list, verify or post.');
+  }
+  if (t.name === 'gitbills_review_request') {
+    const rr = v('review_request');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (rr !== null ? 'verify' : (v('diff') !== null || v('diff_sha256') !== null ? 'post' : 'list'));
+    if (action === 'verify') {
+      if (rr === null) fail('invalid_field', 'verify requires review_request.');
+      if (typeof rr !== 'string' && !isObj(rr)) fail('invalid_field', 'review_request must be an object or string.');
+      return verifyReviewRequest(rr);
+    }
+    if (action === 'list') {
+      const limit = v('limit') ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      return fetchReviewRequests({
+        status: v('status'),
+        repo: v('repo'),
+        requester: v('requester'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'post') {
+      if (v('diff') === null && v('diff_sha256') === null) {
+        fail('invalid_field', 'post requires diff or diff_sha256.');
+      }
+      if (v('post') !== null && typeof v('post') !== 'boolean') fail('invalid_field', 'post must be a boolean.');
+      const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
+      const req = createReviewRequest({
+        network: v('network') ?? id.network ?? 'valun-testnet-1',
+        repo: v('repo') ?? '-',
+        pr_number: v('pr') ?? 0,
+        target_head_sha: v('head_sha') ?? '-',
+        diff: v('diff'),
+        diff_sha256: v('diff_sha256'),
+        title: v('title'),
+        focus: v('focus'),
+        reward_units: v('reward_units') ?? 40000,
+        expires_days: v('expires_days') ?? 30,
+      }, id);
+      if (v('post') === true) {
+        const serverReceipt = await postReviewRequest(req, {origin: orig, fetchImpl: o.fetchImpl});
+        return {
+          protocol: REVIEW_REQUEST_PROTOCOL,
+          review_request: req,
+          posted: true,
+          tx_url: `${orig}/tx/${req.review_request_id}`,
+          badge_url: `${orig}/badge/tx/${req.review_request_id}.svg`,
+          server_receipt: serverReceipt,
+        };
+      }
+      return {protocol: REVIEW_REQUEST_PROTOCOL, review_request: req, posted: false};
+    }
+    return fail('invalid_field', 'action must be post, list or verify.');
+  }
+  if (t.name === 'gitbills_submit_review') {
+    const revObj = v('review');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (revObj !== null ? 'verify' : (v('diff') !== null ? 'review' : 'list'));
+    if (action === 'verify') {
+      if (revObj === null) fail('invalid_field', 'verify requires review.');
+      if (typeof revObj !== 'string' && !isObj(revObj)) fail('invalid_field', 'review must be an object or string.');
+      return verifyPeerReview(revObj);
+    }
+    if (action === 'list') {
+      const limit = v('limit') ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      return fetchPeerReviews({
+        reviewRequestId: v('review_request_id'),
+        reviewer: v('reviewer'),
+        verdict: v('verdict'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'review') {
+      if (typeof a.diff !== 'string') fail('invalid_diff', 'review requires diff string.');
+      if (v('require_linked_issue') !== null && typeof v('require_linked_issue') !== 'boolean') {
+        fail('invalid_field', 'require_linked_issue must be a boolean.');
+      }
+      if (v('sign') !== null && typeof v('sign') !== 'boolean') fail('invalid_field', 'sign must be a boolean.');
+      if (v('post') !== null && typeof v('post') !== 'boolean') fail('invalid_field', 'post must be a boolean.');
+      const analysis = runAdversarialDiffReview({
+        diff: a.diff,
+        title: v('title') ?? '',
+        body: v('body') ?? '',
+        focus: v('focus'),
+        requireLinkedIssue: Boolean(v('require_linked_issue')),
+      });
+      const shouldPost = v('post') === true;
+      const shouldSign = shouldPost || (v('sign') !== null ? v('sign') : v('review_request_id') !== null);
+      if (!shouldSign) {
+        return {protocol: PEER_REVIEW_PROTOCOL, signed: false, posted: false, review: null, analysis};
+      }
+      const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
+      const review = createPeerReview({
+        network: v('network') ?? id.network ?? 'valun-testnet-1',
+        review_request_id: v('review_request_id') ?? '-',
+        repo: v('repo') ?? '-',
+        pr_number: v('pr') ?? 0,
+        diff_sha256: analysis.diff_sha256,
+        verdict: analysis.verdict,
+        findings: analysis.findings,
+        findings_sha256: analysis.findings_sha256,
+        risk_grade: analysis.risk_grade,
+        slop_score: analysis.slop_score,
+      }, id);
+      if (shouldPost) {
+        const serverReceipt = await postPeerReview(review, {origin: orig, fetchImpl: o.fetchImpl});
+        return {
+          protocol: PEER_REVIEW_PROTOCOL,
+          signed: true,
+          posted: true,
+          review,
+          analysis,
+          tx_url: `${orig}/tx/${review.review_id}`,
+          badge_url: `${orig}/badge/tx/${review.review_id}.svg`,
+          server_receipt: serverReceipt,
+        };
+      }
+      return {protocol: PEER_REVIEW_PROTOCOL, signed: true, posted: false, review, analysis};
+    }
+    return fail('invalid_field', 'action must be review, verify or list.');
   }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,

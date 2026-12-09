@@ -37,6 +37,12 @@ from .observatory import (OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_V
                           verify_observation, verify_verify_request)
 from .house import (HOUSE_ID_RE, HOUSE_PROTOCOL, create_house, fetch_houses, format_house_list_terminal,
                     format_house_register_terminal, format_house_verify_terminal, post_house, verify_house)
+from .review import (DEFAULT_REVIEW_REWARD_UNITS, PEER_REVIEW_ID_RE, PEER_REVIEW_PROTOCOL, REVIEW_REQUEST_ID_RE,
+                     REVIEW_REQUEST_PROTOCOL, create_peer_review, create_review_request, fetch_peer_reviews,
+                     fetch_review_requests, format_peer_review_list_terminal, format_peer_review_submit_terminal,
+                     format_review_request_list_terminal, format_review_request_post_terminal,
+                     format_review_verify_terminal, post_peer_review, post_review_request,
+                     run_adversarial_diff_review, verify_review_payload)
 from .worker import (fetch_worker_feed, format_node_run_terminal, format_worker_feed_terminal,
                      format_worker_run_terminal, load_repo_command_map, run_node, run_worker_loop, run_worker_tick)
 from .credit import fetch_credit, format_credit_terminal
@@ -80,6 +86,7 @@ Usage:
   gitbills house [register --name TEXT --ecosystems CSV | list | verify <FILE|->] [--post] [--json]
   gitbills node [run] [--handle H] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE] [--sandbox auto|bwrap|none] [--register-house] [--clear-tick] [--once | --watch] [--json]
   gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
+  gitbills review [request --diff FILE|- | submit --request-id gbrv_... --diff FILE|- | list | verify <FILE|->] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
@@ -156,6 +163,17 @@ Permissionless Federated Acceptance Houses / Verification Guilds (gitbills-house
                                     [--origin URL] [--post] [--json]
        gitbills verify-request verify [FILE|-] [--json]
 Sign, post, list or offline-verify reciprocal peer verification requests (gitbills-verify-request/1, gbrq_...) cleared at par via Suffolk multilateral set-off.""",
+    'review': """Usage: gitbills review request --diff <FILE|-> [--repo OWNER/REPO] [--pr N] [--head SHA] [--title TEXT]
+                               [--reward INT] [--focus CSV] [--expires-days 1-90] [--review-request-id gbrv_...]
+                               [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills review submit --request-id <gbrv_...> --diff <FILE|-> [--repo OWNER/REPO] [--pr N] [--title TEXT]
+                              [--body TEXT | --body-file FILE|-] [--focus CSV] [--require-linked-issue]
+                              [--review-id gbrr_...] [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills review [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE]
+                              [--reviewer HANDLE] [--verdict approve|changes_requested|block] [--request-id gbrv_...]
+                              [--kind requests|reviews] [--limit 1-100] [--origin URL] [--json]
+       gitbills review verify <FILE|-> [--json]
+Request, submit, list or offline-verify independent adversarial peer reviews (gitbills-review-request/1 & gitbills-review/1) cleared at par via Suffolk multilateral set-off.""",
     'attest': """Usage: gitbills attest [run] [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO]
                            [--pr N|OWNER/REPO#N] [--id PATH] [--trailer] [--post] [--claim-scout gbs_...]
                            [--json] -- PROGRAM [ARGS...]
@@ -2155,6 +2173,198 @@ def _cmd_bill(args, ctx):
     _usage('unknown bill action %s (expected post, claim, list, verify, scout-post, scout-claim, scout-list or reveal-preimage)' % display_text(head, 60))
 
 
+def _parse_review_repo_pr(raw_pr, raw_repo):
+    repo = clean_bill_repo(raw_repo).lower() if raw_repo is not None else None
+    pr_number = 0
+    if raw_pr is not None:
+        s = raw_pr.strip()
+        if re.match(r'^(?:0|[1-9][0-9]{0,7})\Z', s, re.ASCII) and int(s) <= 10_000_000:
+            pr_number = int(s)
+        else:
+            parsed = parse_bill_pr_option(s, repo)
+            repo = parsed['repo'].lower()
+            pr_number = parsed['pr_number']
+    return ('-' if repo is None else repo), pr_number
+
+
+def _cmd_review(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['review'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['review'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills review verify <FILE|-> [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'review JSON')
+        res = verify_review_payload(raw)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_review_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'request':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--diff', '--repo', '--pr', '--head', '--title', '--reward', '--focus', '--expires-days',
+             '--review-request-id', '--network', '--id', '--identity', '--origin'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['review'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        if '--diff' not in opts:
+            _usage('review request requires --diff <FILE|->')
+        diff = _read_input(opts['--diff'], ctx, MAX_DIFF_BYTES, 'diff')
+        repo, pr_number = _parse_review_repo_pr(opts.get('--pr'), opts.get('--repo'))
+        if '--reward' not in opts:
+            reward_units = DEFAULT_REVIEW_REWARD_UNITS
+        elif re.match(r'^[1-9][0-9]{0,12}\Z', opts['--reward'], re.ASCII) and int(opts['--reward']) <= 1_000_000_000_000:
+            reward_units = int(opts['--reward'])
+        else:
+            fail('invalid_field', '--reward must be a whole number from 1 to 1000000000000')
+        if '--expires-days' not in opts:
+            expires_days = 30
+        elif re.match(r'^[1-9][0-9]?\Z', opts['--expires-days'], re.ASCII) and int(opts['--expires-days']) <= 90:
+            expires_days = int(opts['--expires-days'])
+        else:
+            fail('invalid_field', '--expires-days must be a whole number from 1 to 90')
+        req_id = opts.get('--review-request-id')
+        if req_id is not None and not REVIEW_REQUEST_ID_RE.match(req_id):
+            fail('invalid_field', '--review-request-id must match gbrv_<16 lowercase hex>')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        req = create_review_request({
+            'network': opts.get('--network') or ident.get('network') or 'valun-testnet-1',
+            'review_request_id': req_id,
+            'repo': repo,
+            'pr_number': pr_number,
+            'target_head_sha': opts.get('--head', '-'),
+            'diff': diff,
+            'title': opts.get('--title'),
+            'focus': _csv_list(opts['--focus']) if '--focus' in opts else None,
+            'reward_units': reward_units,
+            'expires_days': expires_days,
+        }, ident)
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        result = {'protocol': REVIEW_REQUEST_PROTOCOL, 'review_request': req, 'posted': False}
+        if opts.get('--post'):
+            server_receipt = post_review_request(req, orig, ctx['opener'])
+            result['posted'] = True
+            result['tx_url'] = '%s/tx/%s' % (orig, req['review_request_id'])
+            result['badge_url'] = '%s/badge/tx/%s.svg' % (orig, req['review_request_id'])
+            result['server_receipt'] = server_receipt
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_review_request_post_terminal(result))
+        return 0
+    if head == 'submit':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--request-id', '--diff', '--repo', '--pr', '--title', '--body', '--body-file', '--focus',
+             '--review-id', '--network', '--id', '--identity', '--origin'],
+            ['--require-linked-issue', '--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['review'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        _exclusive(opts, ['--body', '--body-file'])
+        if '--request-id' not in opts or '--diff' not in opts:
+            _usage('review submit requires --request-id <gbrv_...> and --diff <FILE|->')
+        request_id = opts['--request-id']
+        if not REVIEW_REQUEST_ID_RE.match(request_id):
+            fail('invalid_field', '--request-id must match gbrv_<16 lowercase hex>')
+        review_id = opts.get('--review-id')
+        if review_id is not None and not PEER_REVIEW_ID_RE.match(review_id):
+            fail('invalid_field', '--review-id must match gbrr_<16 lowercase hex>')
+        if opts['--diff'] == '-' and opts.get('--body-file') == '-':
+            _usage('--diff and --body-file cannot both read from standard input')
+        diff = _read_input(opts['--diff'], ctx, MAX_DIFF_BYTES, 'diff')
+        body = _read_input(opts['--body-file'], ctx, MAX_BODY_CHARS, 'body') if '--body-file' in opts else opts.get('--body', '')
+        repo, pr_number = _parse_review_repo_pr(opts.get('--pr'), opts.get('--repo'))
+        focus = _csv_list(opts['--focus']) if '--focus' in opts else None
+        analysis = run_adversarial_diff_review(
+            diff,
+            title=opts.get('--title', ''),
+            body=body,
+            focus=focus,
+            require_linked_issue=bool(opts.get('--require-linked-issue')),
+        )
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        review = create_peer_review({
+            'network': opts.get('--network') or ident.get('network') or 'valun-testnet-1',
+            'review_id': review_id,
+            'review_request_id': request_id,
+            'repo': repo,
+            'pr_number': pr_number,
+            'diff_sha256': analysis['diff_sha256'],
+            'verdict': analysis['verdict'],
+            'findings': analysis['findings'],
+            'findings_sha256': analysis['findings_sha256'],
+            'risk_grade': analysis['risk_grade'],
+            'slop_score': analysis['slop_score'],
+        }, ident)
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        result = {'protocol': PEER_REVIEW_PROTOCOL, 'review': review, 'analysis': analysis, 'posted': False}
+        if opts.get('--post'):
+            server_receipt = post_peer_review(review, orig, ctx['opener'])
+            result['posted'] = True
+            result['tx_url'] = '%s/tx/%s' % (orig, review['review_id'])
+            result['badge_url'] = '%s/badge/tx/%s.svg' % (orig, review['review_id'])
+            result['server_receipt'] = server_receipt
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_peer_review_submit_terminal(result))
+        return 0
+    if head is None or head == 'list' or head.startswith('-'):
+        list_args = args[1:] if head == 'list' else args
+        opts, pos = _parse_args(
+            list_args,
+            ['--status', '--repo', '--requester', '--reviewer', '--verdict', '--request-id', '--kind', '--limit', '--origin'],
+            ['--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['review'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        limit = _int_opt(opts.get('--limit'), 1, 100, '--limit must be 1 to 100')
+        if limit is None:
+            limit = 20
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        raw_kind = opts.get('--kind')
+        if raw_kind is not None and raw_kind not in ('requests', 'reviews'):
+            _usage('--kind must be requests or reviews')
+        kind = raw_kind if raw_kind is not None else (
+            'reviews' if ('--reviewer' in opts or '--verdict' in opts or '--request-id' in opts) else 'requests'
+        )
+        if kind == 'reviews':
+            view = fetch_peer_reviews(
+                review_request_id=opts.get('--request-id'),
+                reviewer=opts.get('--reviewer'),
+                verdict=opts.get('--verdict'),
+                limit=limit,
+                origin=orig,
+                opener=ctx['opener'],
+            )
+            ctx['out'](ascii_json(view) if opts.get('--json') else format_peer_review_list_terminal(view))
+            return 0
+        view = fetch_review_requests(
+            status=opts.get('--status'),
+            repo=opts.get('--repo'),
+            requester=opts.get('--requester'),
+            limit=limit,
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_review_request_list_terminal(view))
+        return 0
+    _usage('unknown review action %s (expected request, submit, list or verify)' % display_text(head, 60))
+
+
 def _cmd_mcp(args, ctx):
     opts, pos = _parse_args(args)
     if opts.get('--help'):
@@ -2168,7 +2378,7 @@ def _cmd_mcp(args, ctx):
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
              'observatory': _cmd_observatory, 'observe': _cmd_observe, 'verify-request': _cmd_verify_request,
-             'house': _cmd_house, 'node': _cmd_node,
+             'review': _cmd_review, 'house': _cmd_house, 'node': _cmd_node,
              'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
              'challenge': _cmd_challenge, 'scout': _cmd_scout, 'worker': _cmd_worker, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 

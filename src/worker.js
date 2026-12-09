@@ -12,6 +12,7 @@ import {HANDLE_RE, initIdentity, loadIdentity} from './identity.js';
 import {READ_ERRORS, safeReadFile} from './local.js';
 import {OBSERVATION_VERDICTS, compareVerifyRequests, createObservationFromProof, fetchVerifyRequests,
   normalizeVerifyRequests, postObservation} from './observatory.js';
+import {compareReviewRequests, fetchReviewRequests, normalizeReviewRequests} from './review.js';
 import {DEFAULT_ORIGIN, cleanOrigin} from './preflight.js';
 import {provePullRequest} from './prove.js';
 import {requestJson} from './remote.js';
@@ -83,16 +84,27 @@ export function normalizeWorkerFeed(root, {origin = DEFAULT_ORIGIN, viewerHandle
       && (!filterSelf || !isSelf(r.requester_handle, r.requester_pubkey, viewerHandle, viewerPubkey)))
     .sort(compareVerifyRequests)
     .slice(0, limit);
+  const rawRevReqs = Array.isArray(j.review_requests) ? j.review_requests
+    : Array.isArray(j.open_review_requests) ? j.open_review_requests : [];
+  const revRows = normalizeReviewRequests({review_requests: rawRevReqs}, {origin: cleanOrig, repo: repoFilter, status: 'open', limit: 100})
+    .review_requests
+    .filter(r => r.status === 'open' && (r.signature === null || r.signature_valid)
+      && (!filterSelf || !isSelf(r.requester_handle, r.requester_pubkey, viewerHandle, viewerPubkey)))
+    .sort(compareReviewRequests)
+    .slice(0, limit);
   const cw = normalizeClearingWindow(isObj(j.clearing_window) ? j.clearing_window : j.clearing);
   return {
     protocol: WORKER_FEED_PROTOCOL, origin: cleanOrig, source, viewer_handle: viewerHandle, repo: repoFilter, limit,
-    open_scout_bills: scoutRows, unchallenged_attestations: attRows, verification_requests: reqRows, clearing_window: cw,
+    open_scout_bills: scoutRows, unchallenged_attestations: attRows, verification_requests: reqRows,
+    review_requests: revRows, clearing_window: cw,
     summary: {
       open_scout_count: scoutRows.length,
       total_scout_reward_units: scoutRows.reduce((s, r) => s + r.amount_units, 0),
       unchallenged_attestation_count: attRows.length,
       verification_request_count: reqRows.length,
       total_verify_reward_units: reqRows.reduce((s, r) => s + r.reward_units, 0),
+      review_request_count: revRows.length,
+      total_review_reward_units: revRows.reduce((s, r) => s + r.reward_units, 0),
       clearable_now: cw.clearable_now, clearable_cycle_count: cw.cycle_count,
     },
   };
@@ -128,19 +140,21 @@ export async function fetchWorkerFeed({viewer = null, repo = null, limit = 20, i
       || (!Array.isArray(j.open_scout_bills) && !Array.isArray(j.scout_bills)
         && !Array.isArray(j.unchallenged_attestations) && !Array.isArray(j.attestations)
         && !Array.isArray(j.verification_requests) && !Array.isArray(j.verify_requests)
+        && !Array.isArray(j.review_requests) && !Array.isArray(j.open_review_requests)
         && !isObj(j.clearing_window) && !isObj(j.clearing))) {
       fail('not_available', 'gitbills.com has no worker feed yet.');
     }
     return normalizeWorkerFeed(j, {origin: cleanOrig, viewerHandle, viewerPubkey, repo: repoFilter, limit, source: 'worker_feed', filterSelf});
   }
   if (res.status !== 404) httpFail(res.status, host);
-  const [scouts, atts, chs, vreqs, clr] = await Promise.all([
+  const [scouts, atts, chs, vreqs, rreqs, clr] = await Promise.all([
     fallback(() => (filterSelf
       ? discoverScoutBills({repo: repoFilter, limit: 100, identityFile, cwd, env, origin: cleanOrig, fetchImpl})
       : fetchScoutBills({repo: repoFilter, status: 'open', origin: cleanOrig, fetchImpl})), {scout_bills: []}),
     fallback(() => fetchAttestations({repo: repoFilter, origin: cleanOrig, fetchImpl}), {attestations: []}),
     fallback(() => fetchChallenges({repo: repoFilter, origin: cleanOrig, fetchImpl}), {challenges: []}),
     fallback(() => fetchVerifyRequests({status: 'open', repo: repoFilter, limit: 100, origin: cleanOrig, fetchImpl}), {verify_requests: []}),
+    fallback(() => fetchReviewRequests({status: 'open', repo: repoFilter, limit: 100, origin: cleanOrig, fetchImpl}), {review_requests: []}),
     fallback(() => fetchClearing({origin: cleanOrig, fetchImpl}), null),
   ]);
   const done = new Set((chs.challenges ?? []).filter(c => c.signature === null || c.signature_valid).map(c => c.target_attestation_id));
@@ -148,6 +162,7 @@ export async function fetchWorkerFeed({viewer = null, repo = null, limit = 20, i
     open_scout_bills: scouts.scout_bills ?? [],
     unchallenged_attestations: (atts.attestations ?? []).filter(a => !done.has(a.attestation_id)),
     verification_requests: vreqs.verify_requests ?? [],
+    review_requests: rreqs.review_requests ?? [],
     clearing_window: clr ?? {},
   }, {origin: cleanOrig, viewerHandle, viewerPubkey, repo: repoFilter, limit, source: 'synthesized_fallback', filterSelf});
 }
@@ -491,7 +506,8 @@ export function formatWorkerFeedTerminal(feed) {
   const note = parts.length ? ` [${parts.join(', ')}]` : '';
   const clr = s.clearable_now ? `${s.clearable_cycle_count} clearable cycle(s)` : 'no clearable cycles';
   const vrNote = s.verification_request_count ? `, ${s.verification_request_count} verify request(s) (${s.total_verify_reward_units} units)` : '';
-  const lines = [`GitBills worker feed (${feed.protocol})${note}: ${s.open_scout_count} open Scout Bill(s) (${s.total_scout_reward_units} units), ${s.unchallenged_attestation_count} unchallenged attestation(s)${vrNote}, ${clr}`];
+  const rvNote = s.review_request_count ? `, ${s.review_request_count} review request(s) (${s.total_review_reward_units} units)` : '';
+  const lines = [`GitBills worker feed (${feed.protocol})${note}: ${s.open_scout_count} open Scout Bill(s) (${s.total_scout_reward_units} units), ${s.unchallenged_attestation_count} unchallenged attestation(s)${vrNote}${rvNote}, ${clr}`];
   for (const sb of feed.open_scout_bills.slice(0, 10)) {
     lines.push(`  [scout] ${sb.scout_bill_id} ${sb.repo}#${sb.pr_number} @ ${(sb.target_head_sha ?? '?').slice(0, 12)}: ${sb.amount_units} units${sb.issuer_handle ? ` by @${sb.issuer_handle}` : ''} -- ${sb.tx_url}`);
   }
@@ -501,6 +517,10 @@ export function formatWorkerFeedTerminal(feed) {
   }
   for (const vr of (feed.verification_requests ?? []).slice(0, 10)) {
     lines.push(`  [verify-req] ${vr.request_id} ${vr.repo}#${vr.pr_number} @ ${(vr.target_head_sha ?? '?').slice(0, 12)}: ${vr.reward_units} units (${vr.reciprocity_tier}) by @${vr.requester_handle ?? '?'}`);
+  }
+  for (const rv of (feed.review_requests ?? []).slice(0, 10)) {
+    const tgt = rv.repo !== '-' ? (rv.pr_number > 0 ? `${rv.repo}#${rv.pr_number}` : rv.repo) : 'diff';
+    lines.push(`  [review-req] ${rv.review_request_id} ${tgt} (diff ${(rv.diff_sha256 ?? '?').slice(0, 12)}): ${rv.reward_units} units (${rv.reciprocity_tier}) by @${rv.requester_handle ?? '?'}`);
   }
   return lines.join('\n');
 }

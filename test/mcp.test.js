@@ -60,13 +60,15 @@ test('newline JSON-RPC: initialize, notifications, ping, tools/list and protocol
   assert.deepEqual(r[2].result.tools.map(t => t.name), ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing',
     'gitbills_prove', 'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills', 'gitbills_attest', 'gitbills_clear',
     'gitbills_challenge', 'gitbills_scout', 'gitbills_worker_feed', 'gitbills_par_scorecard',
-    'gitbills_observatory', 'gitbills_verify_request', 'gitbills_house', 'gitbills_agent_index']);
+    'gitbills_observatory', 'gitbills_verify_request', 'gitbills_house', 'gitbills_agent_index',
+    'gitbills_review_request', 'gitbills_submit_review']);
   for (const t of r[2].result.tools) {
     assert.equal(t.inputSchema.type, 'object');
     assert.equal(t.inputSchema.additionalProperties, false);
     assert.equal(t.annotations.readOnlyHint,
       !['gitbills_prove', 'gitbills_clear', 'gitbills_challenge', 'gitbills_scout', 'gitbills_worker_feed',
-        'gitbills_par_scorecard', 'gitbills_verify_request', 'gitbills_house'].includes(t.name));
+        'gitbills_par_scorecard', 'gitbills_verify_request', 'gitbills_house',
+        'gitbills_review_request', 'gitbills_submit_review'].includes(t.name));
     assert.equal(t.annotations.destructiveHint, false);
     assert.equal(t.annotations.openWorldHint, !['gitbills_preflight', 'gitbills_prove', 'gitbills_verify_bill'].includes(t.name));
   }
@@ -193,7 +195,7 @@ test('handleMcpMessage leaves notifications and client responses unanswered, and
   assert.equal(await handleMcpMessage({jsonrpc: '2.0', id: 1, error: {code: 1}}), null);
   assert.deepEqual(await handleMcpMessage(null), {jsonrpc: '2.0', id: null, error: {code: -32600, message: 'Invalid Request'}});
   assert.deepEqual(await handleMcpMessage({jsonrpc: '1.0', id: 1, method: 'ping'}), {jsonrpc: '2.0', id: 1, error: {code: -32600, message: 'Invalid Request'}});
-  assert.equal(MCP_TOOLS.length, 18);
+  assert.equal(MCP_TOOLS.length, 20);
 });
 
 test('gitbills_preflight with cwd checks a git checkout offline, against its base, as preflight does', {skip: !hasGit && 'git is not installed'}, async () => {

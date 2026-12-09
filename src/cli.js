@@ -41,6 +41,11 @@ import {OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_VERDICTS, VERIFY_RE
   postObservation, postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
 import {HOUSE_ID_RE, HOUSE_PROTOCOL, createHouse, fetchHouses, formatHouseListTerminal,
   formatHouseRegisterTerminal, formatHouseVerifyTerminal, postHouse, verifyHouse} from './house.js';
+import {DEFAULT_REVIEW_REWARD_UNITS, PEER_REVIEW_ID_RE, PEER_REVIEW_PROTOCOL, REVIEW_REQUEST_ID_RE,
+  REVIEW_REQUEST_PROTOCOL, createPeerReview, createReviewRequest, fetchPeerReviews, fetchReviewRequests,
+  formatPeerReviewListTerminal, formatPeerReviewSubmitTerminal, formatReviewRequestListTerminal,
+  formatReviewRequestPostTerminal, formatReviewVerifyTerminal, postPeerReview, postReviewRequest,
+  runAdversarialDiffReview, verifyReviewPayload} from './review.js';
 import {fetchWorkerFeed, formatNodeRunTerminal, formatWorkerFeedTerminal, formatWorkerRunTerminal, loadRepoCommandMap,
   runNode, runWorkerLoop, runWorkerTick} from './worker.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
@@ -65,6 +70,7 @@ Usage:
   gitbills house [register --name TEXT --ecosystems CSV | list | verify <FILE|->] [--post] [--json]
   gitbills node [run] [--handle H] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE] [--sandbox auto|bwrap|none] [--register-house] [--clear-tick] [--once | --watch] [--json]
   gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
+  gitbills review [request --diff FILE|- | submit --request-id gbrv_... --diff FILE|- | list | verify <FILE|->] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
@@ -141,6 +147,17 @@ Permissionless Federated Acceptance Houses / Verification Guilds (gitbills-house
                                     [--origin URL] [--post] [--json]
        gitbills verify-request verify [FILE|-] [--json]
 Sign, post, list or offline-verify reciprocal peer verification requests (gitbills-verify-request/1, gbrq_...) cleared at par via Suffolk multilateral set-off.`,
+  review: `Usage: gitbills review request --diff <FILE|-> [--repo OWNER/REPO] [--pr N] [--head SHA] [--title TEXT]
+                               [--reward INT] [--focus CSV] [--expires-days 1-90] [--review-request-id gbrv_...]
+                               [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills review submit --request-id <gbrv_...> --diff <FILE|-> [--repo OWNER/REPO] [--pr N] [--title TEXT]
+                              [--body TEXT | --body-file FILE|-] [--focus CSV] [--require-linked-issue]
+                              [--review-id gbrr_...] [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills review [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE]
+                              [--reviewer HANDLE] [--verdict approve|changes_requested|block] [--request-id gbrv_...]
+                              [--kind requests|reviews] [--limit 1-100] [--origin URL] [--json]
+       gitbills review verify <FILE|-> [--json]
+Request, submit, list or offline-verify independent adversarial peer reviews (gitbills-review-request/1 & gitbills-review/1) cleared at par via Suffolk multilateral set-off.`,
   attest: `Usage: gitbills attest [run] [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO]
                            [--pr N|OWNER/REPO#N] [--id PATH] [--trailer] [--post] [--claim-scout gbs_...]
                            [--json] -- PROGRAM [ARGS...]
@@ -1278,6 +1295,186 @@ async function cmdHouse(args, ctx) {
   return usage(`unknown house action ${displayText(head, 60)} (expected register, list or verify)`);
 }
 
+function parseReviewRepoPr(rawPr, rawRepo) {
+  let repo = rawRepo !== undefined ? cleanBillRepo(rawRepo).toLowerCase() : null;
+  let prNumber = 0;
+  if (rawPr !== undefined) {
+    const s = rawPr.trim();
+    if (/^(?:0|[1-9][0-9]{0,7})$/.test(s) && Number(s) <= 10_000_000) {
+      prNumber = Number(s);
+    } else {
+      const parsed = parseBillPrOption(s, repo);
+      repo = parsed.repo.toLowerCase();
+      prNumber = parsed.pr_number;
+    }
+  }
+  return {repo: repo ?? '-', pr_number: prNumber};
+}
+
+async function cmdReview(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP.review); return 0; }
+  if (head === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.review); return 0; }
+    if (pos.length > 1) usage('usage: gitbills review verify <FILE|-> [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'review JSON');
+    const res = verifyReviewPayload(raw);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatReviewVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  if (head === 'request') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--diff', '--repo', '--pr', '--head', '--title', '--reward', '--focus', '--expires-days',
+        '--review-request-id', '--network', '--id', '--identity', '--origin'],
+      bools: ['--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.review); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    exclusive(opts, ['--id', '--identity']);
+    if (opts['--diff'] === undefined) usage('review request requires --diff <FILE|->');
+    const diff = readInput(opts['--diff'], ctx, MAX_DIFF_BYTES, 'diff');
+    const {repo, pr_number: prNumber} = parseReviewRepoPr(opts['--pr'], opts['--repo']);
+    const rewardUnits = opts['--reward'] === undefined ? DEFAULT_REVIEW_REWARD_UNITS
+      : /^[1-9][0-9]{0,12}$/.test(opts['--reward']) && Number(opts['--reward']) <= 1_000_000_000_000
+        ? Number(opts['--reward'])
+        : fail('invalid_field', '--reward must be a whole number from 1 to 1000000000000');
+    const expiresDays = opts['--expires-days'] === undefined ? 30
+      : /^[1-9][0-9]?$/.test(opts['--expires-days']) && Number(opts['--expires-days']) <= 90
+        ? Number(opts['--expires-days'])
+        : fail('invalid_field', '--expires-days must be a whole number from 1 to 90');
+    const reqId = opts['--review-request-id'] ?? null;
+    if (reqId !== null && !REVIEW_REQUEST_ID_RE.test(reqId)) {
+      fail('invalid_field', '--review-request-id must match gbrv_<16 lowercase hex>');
+    }
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--id'] ?? opts['--identity'] ?? null});
+    const req = createReviewRequest({
+      network: opts['--network'] ?? id.network ?? 'valun-testnet-1',
+      review_request_id: reqId ?? undefined,
+      repo,
+      pr_number: prNumber,
+      target_head_sha: opts['--head'] ?? '-',
+      diff,
+      title: opts['--title'] ?? null,
+      focus: opts['--focus'] !== undefined ? csvList(opts['--focus']) : null,
+      reward_units: rewardUnits,
+      expires_days: expiresDays,
+    }, id);
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const result = {protocol: REVIEW_REQUEST_PROTOCOL, review_request: req, posted: false};
+    if (opts['--post']) {
+      const serverReceipt = await postReviewRequest(req, {origin: orig, fetchImpl: ctx.fetchImpl});
+      result.posted = true;
+      result.tx_url = `${orig}/tx/${req.review_request_id}`;
+      result.badge_url = `${orig}/badge/tx/${req.review_request_id}.svg`;
+      result.server_receipt = serverReceipt;
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatReviewRequestPostTerminal(result));
+    return 0;
+  }
+  if (head === 'submit') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--request-id', '--diff', '--repo', '--pr', '--title', '--body', '--body-file', '--focus',
+        '--review-id', '--network', '--id', '--identity', '--origin'],
+      bools: ['--require-linked-issue', '--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.review); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    exclusive(opts, ['--id', '--identity']);
+    exclusive(opts, ['--body', '--body-file']);
+    if (opts['--request-id'] === undefined || opts['--diff'] === undefined) {
+      usage('review submit requires --request-id <gbrv_...> and --diff <FILE|->');
+    }
+    const requestId = opts['--request-id'];
+    if (!REVIEW_REQUEST_ID_RE.test(requestId)) {
+      fail('invalid_field', '--request-id must match gbrv_<16 lowercase hex>');
+    }
+    const reviewId = opts['--review-id'] ?? null;
+    if (reviewId !== null && !PEER_REVIEW_ID_RE.test(reviewId)) {
+      fail('invalid_field', '--review-id must match gbrr_<16 lowercase hex>');
+    }
+    if (opts['--diff'] === '-' && opts['--body-file'] === '-') {
+      usage('--diff and --body-file cannot both read from standard input');
+    }
+    const diff = readInput(opts['--diff'], ctx, MAX_DIFF_BYTES, 'diff');
+    const body = opts['--body-file'] !== undefined ? readInput(opts['--body-file'], ctx, MAX_BODY_CHARS, 'body')
+      : (opts['--body'] ?? '');
+    const {repo, pr_number: prNumber} = parseReviewRepoPr(opts['--pr'], opts['--repo']);
+    const focus = opts['--focus'] !== undefined ? csvList(opts['--focus']) : null;
+    const analysis = runAdversarialDiffReview({
+      diff,
+      title: opts['--title'] ?? '',
+      body,
+      focus,
+      requireLinkedIssue: Boolean(opts['--require-linked-issue']),
+    });
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--id'] ?? opts['--identity'] ?? null});
+    const review = createPeerReview({
+      network: opts['--network'] ?? id.network ?? 'valun-testnet-1',
+      review_id: reviewId ?? undefined,
+      review_request_id: requestId,
+      repo,
+      pr_number: prNumber,
+      diff_sha256: analysis.diff_sha256,
+      verdict: analysis.verdict,
+      findings: analysis.findings,
+      findings_sha256: analysis.findings_sha256,
+      risk_grade: analysis.risk_grade,
+      slop_score: analysis.slop_score,
+    }, id);
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const result = {protocol: PEER_REVIEW_PROTOCOL, review, analysis, posted: false};
+    if (opts['--post']) {
+      const serverReceipt = await postPeerReview(review, {origin: orig, fetchImpl: ctx.fetchImpl});
+      result.posted = true;
+      result.tx_url = `${orig}/tx/${review.review_id}`;
+      result.badge_url = `${orig}/badge/tx/${review.review_id}.svg`;
+      result.server_receipt = serverReceipt;
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatPeerReviewSubmitTerminal(result));
+    return 0;
+  }
+  if (head === undefined || head === 'list' || head.startsWith('-')) {
+    const {opts, pos} = parseArgs(head === 'list' ? args.slice(1) : args, {
+      values: ['--status', '--repo', '--requester', '--reviewer', '--verdict', '--request-id', '--kind', '--limit', '--origin'],
+      bools: ['--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.review); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const rawKind = opts['--kind'];
+    if (rawKind !== undefined && rawKind !== 'requests' && rawKind !== 'reviews') {
+      usage('--kind must be requests or reviews');
+    }
+    const kind = rawKind ?? ((opts['--reviewer'] !== undefined || opts['--verdict'] !== undefined || opts['--request-id'] !== undefined)
+      ? 'reviews' : 'requests');
+    if (kind === 'reviews') {
+      const view = await fetchPeerReviews({
+        reviewRequestId: opts['--request-id'] ?? null,
+        reviewer: opts['--reviewer'] ?? null,
+        verdict: opts['--verdict'] ?? null,
+        limit,
+        origin: orig,
+        fetchImpl: ctx.fetchImpl,
+      });
+      ctx.out(opts['--json'] ? asciiJson(view) : formatPeerReviewListTerminal(view));
+      return 0;
+    }
+    const view = await fetchReviewRequests({
+      status: opts['--status'] ?? null,
+      repo: opts['--repo'] ?? null,
+      requester: opts['--requester'] ?? null,
+      limit,
+      origin: orig,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatReviewRequestListTerminal(view));
+    return 0;
+  }
+  return usage(`unknown review action ${displayText(head, 60)} (expected request, submit, list or verify)`);
+}
+
 async function cmdNode(args, ctx) {
   const head = args[0];
   if (head === '--help' || head === '-h') { ctx.out(HELP.node); return 0; }
@@ -1860,7 +2057,7 @@ async function cmdMcp(args, ctx) {
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
   prove: cmdProve, attest: cmdAttest, observatory: cmdObservatory, observe: cmdObserve, 'verify-request': cmdVerifyRequest,
-  house: cmdHouse, node: cmdNode, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
+  review: cmdReview, house: cmdHouse, node: cmdNode, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
   challenge: cmdChallenge, scout: cmdScout, worker: cmdWorker, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {

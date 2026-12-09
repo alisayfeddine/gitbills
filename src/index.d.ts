@@ -206,7 +206,7 @@ export function signHtlcReveal(fields: Record<string, unknown>, secretKey?: stri
   signOptions?: {deterministic?: boolean}): HtlcPreimageReveal;
 export function verifyHtlcReveal(reveal: unknown): Record<string, unknown>;
 export function postHtlcReveal(reveal: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
-export interface ClearingObligation {obligation_id: string; kind: 'issue_bill' | 'scout_bill' | 'endorsement' | 'verify_request';
+export interface ClearingObligation {obligation_id: string; kind: 'issue_bill' | 'scout_bill' | 'endorsement' | 'verify_request' | 'peer_review';
   debtor_handle: string; creditor_handle: string; amount_units: number; ref: string}
 export interface ClearingCycle {cycle_index: number; length: number; participants: string[];
   bottleneck_units: number; gross_extinguished_units: number}
@@ -330,5 +330,55 @@ export function collectVerifyRequestObligations(requests: Record<string, unknown
 export function postVerifyRequest(req: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
 export function fetchVerifyRequests(options?: {status?: 'open' | 'fulfilled' | null; repo?: string | null;
   requester?: string | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
+export interface ReviewFinding {severity: 'critical' | 'high' | 'medium' | 'low' | 'info'; code: string; summary: string;
+  file?: string; line?: number}
+export interface ReviewRequest {protocol: 'gitbills-review-request/1'; network: string; review_request_id: string;
+  requester_handle: string; requester_pubkey: string; repo: string; pr_number: number; target_head_sha: string;
+  diff_sha256: string; reward_units: number; created_at: string; expires_at: string; signature: string;
+  title?: string; diff_excerpt?: string; focus?: string[]; sponsor_house?: string; credit_tier?: 'sovereign' | 'starter_grant'}
+export interface PeerReview {protocol: 'gitbills-review/1'; network: string; review_id: string; review_request_id: string;
+  reviewer_handle: string; reviewer_pubkey: string; repo: string; pr_number: number; diff_sha256: string;
+  verdict: 'approve' | 'changes_requested' | 'block'; findings: ReviewFinding[]; findings_sha256: string;
+  created_at: string; signature: string; summary?: string; risk_grade?: 'A' | 'B' | 'C' | 'D' | 'F'; slop_score?: number}
+export function createReviewRequestId(): string;
+export function createPeerReviewId(): string;
+export function createReviewId(): string;
+export function boundDiffExcerpt(raw: string, maxBytes?: number): string;
+export function normalizeReviewFocus(raw?: string | string[] | null): string[];
+export function normalizeFindings(findings: Record<string, unknown>[], options?: {maxFindings?: number}): ReviewFinding[];
+export function computeFindingsSha256(findings: Record<string, unknown>[]): string;
+export function runAdversarialDiffReview(options: {diff: string; title?: string; body?: string; focus?: string | string[] | null;
+  requireLinkedIssue?: boolean}): Record<string, unknown>;
+export function reviewRequestStatement(req: Record<string, unknown>): string;
+export function createReviewRequest(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): ReviewRequest;
+export function signReviewRequest(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): ReviewRequest;
+export function verifyReviewRequest(input: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function peerReviewStatement(rev: Record<string, unknown>): string;
+export function reviewStatement(rev: Record<string, unknown>): string;
+export function createPeerReview(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): PeerReview;
+export function signPeerReview(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): PeerReview;
+export function verifyPeerReview(input: unknown, options?: {reviewRequest?: Record<string, unknown>;
+  requesterHandle?: string | null; requesterPubkey?: string | null}): Record<string, unknown>;
+export function verifyReviewPayload(input: unknown, options?: Record<string, unknown>): Record<string, unknown>;
+export function reviewRequestToObligation(req: Record<string, unknown>): ClearingObligation | null;
+export function collectReviewRequestObligations(requests: Record<string, unknown>[]): ClearingObligation[];
+export function compareReviewRequests(a: Record<string, unknown>, b: Record<string, unknown>): number;
+export function postReviewRequest(req: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
+export function normalizeReviewRequests(root: unknown, options?: Record<string, unknown>): Record<string, unknown>;
+export function fetchReviewRequests(options?: {status?: 'open' | 'fulfilled' | null; repo?: string | null;
+  requester?: string | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
+export function postPeerReview(review: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
+export function normalizePeerReviews(root: unknown, options?: Record<string, unknown>): Record<string, unknown>;
+export function fetchPeerReviews(options?: {reviewRequestId?: string | null; reviewer?: string | null;
+  verdict?: 'approve' | 'changes_requested' | 'block' | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
+export function formatReviewRequestPostTerminal(result: Record<string, unknown>): string;
+export function formatReviewRequestListTerminal(view: Record<string, unknown>): string;
+export function formatPeerReviewSubmitTerminal(result: Record<string, unknown>): string;
+export function formatPeerReviewListTerminal(view: Record<string, unknown>): string;
+export function formatReviewVerifyTerminal(res: Record<string, unknown>): string;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

@@ -8,7 +8,7 @@
 #     --ecosystems python --once
 #
 # Or run directly on Linux/WSL with zero Docker flags:
-#   uvx --from gitbills==0.10.3 gitbills node run --sandbox bwrap --once ...
+#   uvx --from gitbills==0.11.0 gitbills node run --sandbox bwrap --once ...
 #
 # Default CMD passes `--sandbox auto` so the container uses bwrap --unshare-net when
 # permitted by the runtime and degrades cleanly to worktree isolation otherwise.
