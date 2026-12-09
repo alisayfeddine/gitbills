@@ -94,7 +94,7 @@ async function runCli(argv, {cwd = process.cwd(), env = {}, stdin = null, fetch 
 }
 
 test('gitbills v0.7.0: residual net-settlement (gitbills-residual-settle/1) statement, validation & Python parity', () => {
-  assert.equal(VERSION, '0.10.1');
+  assert.equal(VERSION, '0.10.2');
   assert.match(createResidualId(), /^gbr_[0-9a-f]{16}$/);
 
   const pkAlice = derivePublicKey(SK_ALICE);

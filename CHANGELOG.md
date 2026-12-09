@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2
+
+- Link live GitHub Actions Marketplace listing (`gitbills-pr-gate`) in `README.md` and enable zero-token npm OIDC Trusted Publishing with Sigstore provenance.
+
 ## 0.10.1
 
 - Shorten `action.yml` description to 115 characters to meet GitHub Actions Marketplace `< 125`-character validation.
