@@ -104,7 +104,7 @@ class Wave96Tests(unittest.TestCase):
         return os.path.join(self.dir, *parts)
 
     def test_residual_settlement_statement_validation_and_node_parity(self):
-        self.assertEqual(VERSION, '0.10.0')
+        self.assertEqual(VERSION, '0.10.1')
         self.assertIs(residualSettleStatement, residual_settle_statement)
         self.assertIs(createResidualSettlement, create_residual_settlement)
         self.assertIs(verifyResidualSettlement, verify_residual_settlement)

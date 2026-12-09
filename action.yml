@@ -1,5 +1,5 @@
 name: "GitBills PR Gate"
-description: "Fork-safe PR gate: 14-rule security X-Ray, anti-slop, AGENTS.md policy and VOUCHED.td standing, with a sticky summary. No checkout, no secrets."
+description: "Fork-safe PR shield: 14-rule X-Ray, anti-tautology bwrap proofs, anti-slop, AGENTS.md policy & VOUCHED.td standing."
 author: "fitzss"
 branding:
   icon: "shield"

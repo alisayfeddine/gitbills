@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1
+
+- Shorten `action.yml` description to 115 characters to meet GitHub Actions Marketplace `< 125`-character validation.
+
 ## 0.10.0 - 2026-12-09
 
 - Add Permissionless Federated Acceptance Houses / Verification Guilds (`gitbills-house/1`, `gbh_<16hex>`, `src/house.js`, `python/gitbills/house.py`, `gitbills house [register | list | verify]`) with 12-line `secp256k1` Basis Schnorr signing and byte-identical Node/Python verification.

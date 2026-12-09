@@ -31,12 +31,12 @@ leave one more run to follow it, never a pile.
 
 ## Settings
 
-- `gitbills.command`, by default `["uvx", "--from", "gitbills==0.10.0", "gitbills"]` (this release, from PyPI, with
+- `gitbills.command`, by default `["uvx", "--from", "gitbills==0.10.1", "gitbills"]` (this release, from PyPI, with
   [uv](https://docs.astral.sh/uv/)): an array of the executable and its first arguments, or one string, the path of a
   `gitbills` executable. For example:
-  - `"/home/me/.local/bin/gitbills"`, after `uv tool install gitbills==0.10.0` or `pipx install gitbills==0.10.0`
-  - `["node", "/path/to/gitbills/bin/gitbills.js"]`, from a checkout of the `v0.10.0` tag
-  - `["npx", "--yes", "github:fitzss/gitbills#v0.10.0"]` on macOS and Linux (on Windows npx is a `.cmd` file, which
+  - `"/home/me/.local/bin/gitbills"`, after `uv tool install gitbills==0.10.1` or `pipx install gitbills==0.10.1`
+  - `["node", "/path/to/gitbills/bin/gitbills.js"]`, from a checkout of the `v0.10.1` tag
+  - `["npx", "--yes", "github:fitzss/gitbills#v0.10.1"]` on macOS and Linux (on Windows npx is a `.cmd` file, which
     needs a shell: use one of the others)
 - `gitbills.origin`, by default `https://gitbills.com`: where receipt links and the queue point. An `https://` origin,
   or `http://` on `localhost` or `127.0.0.1`, with no path.
@@ -64,15 +64,15 @@ Both are user (or remote) settings only: a workspace's `.vscode/settings.json` c
 node integrations/vscode/build.js
 ```
 
-writes `dist/gitbills-vscode-v0.10.0.vsix` with Node's standard library only (no vsce, nothing to install):
+writes `dist/gitbills-vscode-v0.10.1.vsix` with Node's standard library only (no vsce, nothing to install):
 `extension.vsixmanifest`, `[Content_Types].xml`, and under `extension/` this folder's `package.json`, `extension.js`,
 `lib.js` and `README.md`, the repository's `LICENSE` (as `LICENSE.txt`) and the 128-pixel icon `extension/build.js`
 draws. The same files always make the same bytes; `--out <file>` writes it elsewhere. Then:
 
 ```sh
-code --install-extension dist/gitbills-vscode-v0.10.0.vsix
-cursor --install-extension dist/gitbills-vscode-v0.10.0.vsix
-windsurf --install-extension dist/gitbills-vscode-v0.10.0.vsix
+code --install-extension dist/gitbills-vscode-v0.10.1.vsix
+cursor --install-extension dist/gitbills-vscode-v0.10.1.vsix
+windsurf --install-extension dist/gitbills-vscode-v0.10.1.vsix
 ```
 
 or **Extensions: Install from VSIX...** in any of the three. To try it without installing, start
