@@ -409,7 +409,7 @@ def _ai_config_roots(git, ref, cwd, env, pre):
 
 
 def preflight_checkout(cwd=None, base=None, title='', body='', repo=None, pr_number=None, policy_file=None,
-                       no_policy=False, env=None, head=None) -> dict:
+                       no_policy=False, env=None, head=None, require_linked_issue=False) -> dict:
     """Preflight this checkout in one call (see src/local.js preflightCheckout); base may be a list of candidates."""
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
@@ -432,7 +432,8 @@ def preflight_checkout(cwd=None, base=None, title='', body='', repo=None, pr_num
         except GitBillsError:
             slug = None
     return evaluate_preflight(r['diff'], title, body, slug, pr_number, policy, source, r['roots'],
-                              clean_origin(env.get('GITBILLS_ORIGIN')), True, path)
+                              clean_origin(env.get('GITBILLS_ORIGIN')), True, path,
+                              require_linked_issue=bool(require_linked_issue))
 
 
 def read_stdin_bounded(max_bytes):

@@ -136,19 +136,20 @@ function exemptFromAgentsRule(report) {
 
 // The AGENTS.md rules a file list can still check when the diff cannot be read: the caps (from the pull request's own
 // counts), tests, protected paths and policy files. Dependencies need the diff and stay unchecked.
-function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
+function policyFromFiles(rules, pr, files, {title, body, policyPath, requireLinkedIssue = false}) {
   const parsed = {files: files.map(f => ({...f, path: f.newPath ?? f.oldPath, isNew: f.oldPath === null, isDeleted: f.newPath === null,
     renamedFrom: null, added: [], removed: [], context: []})), linesAdded: 0, linesRemoved: 0, problems: []};
   parsed.paths = [...new Set(parsed.files.map(f => f.path))].sort();
   const out = [];
   const nFiles = Math.max(count(pr.changed_files), parsed.paths.length), nLines = count(pr.additions) + count(pr.deletions);
-  if (rules.max_files_changed !== null && nFiles > rules.max_files_changed) {
+  if (rules && rules.max_files_changed !== null && nFiles > rules.max_files_changed) {
     out.push({rule: 'max_files_changed_exceeded', detail: `${nFiles} files changed, at most ${rules.max_files_changed} allowed`, severity: 'high', path: null});
   }
-  if (rules.max_lines_changed !== null && nLines > rules.max_lines_changed) {
+  if (rules && rules.max_lines_changed !== null && nLines > rules.max_lines_changed) {
     out.push({rule: 'max_lines_changed_exceeded', detail: `${nLines} lines changed, at most ${rules.max_lines_changed} allowed`, severity: 'high', path: null});
   }
-  return [...out, ...evaluatePolicy(parsed, {...rules, max_files_changed: null, max_lines_changed: null}, {title, body, policyPath})];
+  const baseRules = rules ? {...rules, max_files_changed: null, max_lines_changed: null} : null;
+  return [...out, ...evaluatePolicy(parsed, baseRules, {title, body, policyPath, requireLinkedIssue})];
 }
 
 function summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned,
@@ -161,7 +162,9 @@ function summaryMarkdown({repo, number, origin, report, standing, effective, ver
   const prBadgeMd = `[![GitBills PR](${prBadgeUrl})](${prReceiptUrl})`;
   const queueUrl = `${safeOrigin}/${safeRepo}`;
   const head = standing.head ? standing.head.slice(0, 12) : '?';
-  const policy = !report.policy.found ? 'none' : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
+  const policy = !report.policy.found
+    ? (report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'none')
+    : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
   const vouchedStanding = `${mdCode(standing.standing, 40)}${vouchSource ? ` (${mdCode(vouchSource, 80)})` : ''}`;
   const metrics = scanned
     ? `**14-Rule Security** ${mdCode(report.risk_grade, 4)} (risk ${count(report.risk_score)}/100) | **Layer 1 Diff Check** \`${count(report.slop_score)}/100\``
@@ -233,6 +236,20 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     throw new GitBillsError('invalid_input', 'allow-fork-prove must be true or false.');
   }
   const allowForkProve = rawAllowForkProve === 'true';
+  const sandbox = (env.GITBILLS_SANDBOX || 'auto').trim().toLowerCase();
+  if (!['auto', 'bwrap', 'none'].includes(sandbox)) {
+    throw new GitBillsError('invalid_input', 'sandbox must be auto, bwrap or none.');
+  }
+  const rawFailOnTautological = (env.GITBILLS_FAIL_ON_TAUTOLOGICAL || 'true').trim().toLowerCase();
+  if (!['true', 'false'].includes(rawFailOnTautological)) {
+    throw new GitBillsError('invalid_input', 'fail-on-tautological must be true or false.');
+  }
+  const failOnTautological = rawFailOnTautological === 'true';
+  const rawRequireLinkedIssue = (env.GITBILLS_REQUIRE_LINKED_ISSUE || 'false').trim().toLowerCase();
+  if (!['true', 'false'].includes(rawRequireLinkedIssue)) {
+    throw new GitBillsError('invalid_input', 'require-linked-issue must be true or false.');
+  }
+  const requireLinkedIssue = rawRequireLinkedIssue === 'true';
   const policyPath = safePath(env.GITBILLS_POLICY_FILE, 'AGENTS.md');
   const vouchPaths = env.GITBILLS_VOUCH_FILE && env.GITBILLS_VOUCH_FILE.trim() ? [safePath(env.GITBILLS_VOUCH_FILE, null)] : [...VOUCH_FILES];
   const requireVouchInput = (env.GITBILLS_REQUIRE_VOUCH || 'false').trim().toLowerCase() === 'true';
@@ -372,7 +389,8 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     comments: comments.filter(c => !(isObj(c) && parseVouchComment(c.body)?.scout))}).standing : standing.standing;
   const origin = cleanOrigin(env.GITBILLS_ORIGIN);
   const title = cleanText(pr.title, 1000), body = cleanText(pr.body, 65_536);
-  const options = {title, body, repo, prNumber: number, policy: policyText, policySource, policyPath, origin, allowEmpty: true};
+  const options = {title, body, repo, prNumber: number, policy: policyText, policySource, policyPath, origin, allowEmpty: true,
+    requireLinkedIssue};
   let report = null;
   if (!tooLarge) {
     try { report = evaluatePreflight({...options, diff}); } catch (e) {
@@ -395,8 +413,9 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
       }
       if (r.json.length < 100) break;
     }
-    const findings = (policy?.found ? policyFromFiles(policy.rules, pr, files, {title, body, policyPath}) : [])
-      .filter(f => !(exempt && f.rule === AGENTS_RULE));
+    const findings = (policy?.found || requireLinkedIssue
+      ? policyFromFiles(policy?.found ? policy.rules : null, pr, files, {title, body, policyPath, requireLinkedIssue})
+      : []).filter(f => !(exempt && f.rule === AGENTS_RULE));
     report.signals = findings.map(f => ({source: 'policy', rule: f.rule, detail: f.detail, severity: f.severity, path: f.path, line: null,
       remediation: POLICY_REMEDIATIONS[f.rule]}));
     report.signal_count = report.signals.length;
@@ -423,8 +442,6 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
     if (!hardBlocked) verdict = 'blocked_policy';
   }
   if (discounted) extra.push(`AGENTS.md disables Scout co-signs (\`scout_vouches\`)${held ? ': waiting for a maintainer vouch' : ', so they do not count'}.`);
-  const blocked = verdict.startsWith('blocked_');
-  const code = failOn === 'never' ? 0 : failOn === 'review' ? (verdict === 'ready' ? 0 : 1) : (blocked ? 1 : 0);
 
   for (const s of report.signals) {
     if (s.source !== 'security' || !s.path || !['critical', 'high', 'medium'].includes(s.severity)) continue;
@@ -464,6 +481,7 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
         head: headSha,
         shellCommand: proveCommand,
         timeout: proveTimeout,
+        sandbox,
         repo,
         env,
       });
@@ -496,11 +514,17 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
           pass_after_exit: att.pass_after_exit,
           trailer: singleLineTrailer,
         };
+      } else if (proveVerdict === 'tautological_test' && failOnTautological) {
+        extra.push('Execution proof (`prove-command`) returned `tautological_test` (test passed before the fix): blocked by `fail-on-tautological`.');
+        if (!verdict.startsWith('blocked_')) verdict = 'blocked_slop';
       } else {
         extra.push(`Execution proof (\`prove-command\`) finished with verdict ${mdCode(proveVerdict, 40)} (no attestation signed).`);
       }
     }
   }
+
+  const blocked = verdict.startsWith('blocked_');
+  const code = failOn === 'never' ? 0 : failOn === 'review' ? (verdict === 'ready' ? 0 : 1) : (blocked ? 1 : 0);
 
   const summary = summaryMarkdown({
     repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned: !tooLarge,

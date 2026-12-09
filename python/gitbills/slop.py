@@ -31,6 +31,7 @@ SLOP_POINTS = {
     'tautology_only_test_assertions': 70,
     'hallucinated_codebase_claim': 65,
     'generic_llm_pr_boilerplate': 35,
+    'pipeline_control_char_artifact': 35,
 }
 SLOP_REMEDIATIONS = {
     'empty_or_unparseable_diff': 'Check a real unified diff (git diff output): no file change could be read from this one.',
@@ -53,10 +54,12 @@ SLOP_REMEDIATIONS = {
     'tautology_only_test_assertions': 'Replace always-true assertions (assert True, 1 == 1) with checks of real behavior.',
     'hallucinated_codebase_claim': 'Check that every new path and claim matches this codebase; remove invented files and CVSS scores.',
     'generic_llm_pr_boilerplate': 'Replace the generic AI pull request text with what changed, why, and how it was tested.',
+    'pipeline_control_char_artifact': 'Remove raw ASCII control characters (such as 0x07 BEL / ^G from shell backtick mangling) from the title, body and diff.',
 }
 
 _A = re.ASCII
 _I = re.IGNORECASE | re.ASCII
+_CONTROL_CHAR_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', _A)
 _INVISIBLE_RE = re.compile('[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
 _CONFUSABLES = {
     '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0445': 'x', '\u0443': 'y',
@@ -378,6 +381,51 @@ def _substantive(f, noise, docstrings):
     return True
 
 
+def _format_control_code(code: int) -> str:
+    if code == 0x07:
+        return '0x07(BEL/^G)'
+    if code == 0x00:
+        return '0x00(NUL)'
+    if code == 0x1b:
+        return '0x1b(ESC)'
+    if code == 0x7f:
+        return '0x7f(DEL)'
+    return '0x%02x' % code
+
+
+def _collect_control_codes(text: str, out_set: set[int]) -> bool:
+    hit = False
+    for m in _CONTROL_CHAR_RE.finditer(text):
+        hit = True
+        out_set.add(ord(m.group(0)))
+    return hit
+
+
+def detect_control_char_artifacts(parsed, title='', body='') -> dict:
+    raw_title = js_slice('' if title is None else str(title), 4096)
+    raw_body = js_slice('' if body is None else str(body), 32_768)
+    codes: set[int] = set()
+    locations: list[str] = []
+    if _collect_control_codes(raw_title, codes):
+        locations.append('title')
+    if _collect_control_codes(raw_body, codes):
+        locations.append('body')
+    diff_hit = False
+    for f in (parsed.get('files') if isinstance(parsed, dict) else ()):
+        if f.get('isBinary'):
+            continue
+        for a in (f.get('added') or ()):
+            if _collect_control_codes('' if a.get('text') is None else str(a['text']), codes):
+                diff_hit = True
+    if diff_hit:
+        locations.append('diff')
+    if not locations:
+        return {'found': False, 'locations': [], 'codes': [], 'detail': None}
+    formatted = [_format_control_code(c) for c in sorted(codes)]
+    return {'found': True, 'locations': locations, 'codes': formatted,
+            'detail': '%s:%s' % ('+'.join(locations), ','.join(formatted[:4]))}
+
+
 def evaluate_slop(parsed, title='', body='', known_ai_config_roots=()) -> dict:
     """Score a parsed diff with its title and body: score, threshold, slop_detected, reasons."""
     t = fold(js_slice(str(title), 4096))
@@ -388,6 +436,10 @@ def evaluate_slop(parsed, title='', body='', known_ai_config_roots=()) -> dict:
 
     def add(code):
         reasons[code] = SLOP_POINTS[code]
+
+    ctrl_artifact = detect_control_char_artifacts(parsed, title=title, body=body)
+    if ctrl_artifact['found']:
+        add('pipeline_control_char_artifact')
 
     touches_tests = any(is_test_file(p) for p in parsed['paths'])
     if not parsed['paths']:
@@ -523,4 +575,7 @@ def evaluate_slop(parsed, title='', body='', known_ai_config_roots=()) -> dict:
 
     codes = sorted(reasons, key=utf16_key)
     score = min(100, sum(reasons[c] for c in codes))
-    return {'score': score, 'threshold': SLOP_THRESHOLD, 'slop_detected': score >= SLOP_THRESHOLD, 'reasons': codes}
+    out = {'score': score, 'threshold': SLOP_THRESHOLD, 'slop_detected': score >= SLOP_THRESHOLD, 'reasons': codes}
+    if ctrl_artifact['found']:
+        out['details'] = {'pipeline_control_char_artifact': ctrl_artifact['detail']}
+    return out

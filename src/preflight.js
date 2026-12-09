@@ -16,7 +16,7 @@ export const MAX_TITLE_CHARS = 1000;
 export const MAX_BODY_CHARS = 65_536;
 const SOURCE_RANK = {security: 0, policy: 1, slop: 2, diff: 3};
 const OPTION_KEYS = new Set(['diff', 'title', 'body', 'repo', 'prNumber', 'policy', 'policySource', 'policyPath', 'knownAiConfigRoots',
-  'origin', 'allowEmpty']);
+  'origin', 'allowEmpty', 'requireLinkedIssue']);
 const ORIGIN_RE = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}(?::[1-9][0-9]{0,4})?$|^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/;
 const slopSeverity = points => (points >= 90 ? 'critical' : points >= 50 ? 'high' : points >= 30 ? 'medium' : 'low');
 
@@ -41,6 +41,7 @@ export function evaluatePreflight(options = {}) {
   if (typeof o !== 'object' || Array.isArray(o)) fail('invalid_options', 'Pass the options as an object.');
   for (const k of Object.keys(o)) if (!OPTION_KEYS.has(k)) fail('invalid_options', `Unknown option ${JSON.stringify(k).slice(0, 40)}.`);
   const allowEmpty = o.allowEmpty === true;
+  const requireLinkedIssue = o.requireLinkedIssue === true;
   const diff = o.diff === undefined || o.diff === null ? (allowEmpty ? '' : null) : o.diff;
   if (typeof diff !== 'string') fail('invalid_diff', 'Provide the unified diff as a string.');
   if (diff.length > MAX_DIFF_BYTES || Buffer.byteLength(diff, 'utf8') > MAX_DIFF_BYTES) {
@@ -78,7 +79,9 @@ export function evaluatePreflight(options = {}) {
   const parsed = parseDiff(diff);
   const scan = scanDiff(parsed);
   const slop = evaluateSlop(parsed, {title, body, knownAiConfigRoots: roots});
-  const policyFindings = policy?.found ? evaluatePolicy(parsed, policy.rules, {title, body, policyPath}) : [];
+  const policyFindings = policy?.found || requireLinkedIssue
+    ? evaluatePolicy(parsed, policy?.found ? policy.rules : null, {title, body, policyPath, requireLinkedIssue})
+    : [];
   policyInfo.violations = policyFindings.filter(f => f.severity !== 'info').map(f => f.rule);
 
   const found = [...scan.signals];
@@ -87,7 +90,7 @@ export function evaluatePreflight(options = {}) {
       remediation: POLICY_REMEDIATIONS[f.rule]});
   }
   for (const code of slop.reasons) {
-    found.push({source: 'slop', rule: code, detail: code, severity: slopSeverity(slopPoints(code)), path: null, line: null,
+    found.push({source: 'slop', rule: code, detail: slop.details?.[code] ?? code, severity: slopSeverity(slopPoints(code)), path: null, line: null,
       remediation: SLOP_REMEDIATIONS[code]});
   }
   const ranked = found.map((s, i) => [s, i]).sort((a, b) => SEVERITY_RANK[a[0].severity] - SEVERITY_RANK[b[0].severity]
@@ -137,8 +140,8 @@ function finish(report, started) {
 }
 
 function policyPhrase(r) {
-  if (!r.policy.found) return 'no AGENTS.md policy';
   const n = r.policy.violations.length;
+  if (!r.policy.found) return n ? `policy: ${n} violation(s)` : 'no AGENTS.md policy';
   return n ? `AGENTS.md policy: ${n} violation(s)` : 'AGENTS.md policy met';
 }
 

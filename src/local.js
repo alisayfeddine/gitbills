@@ -311,7 +311,7 @@ export function readStdinBounded(max) {
 
 /** Preflight this checkout in one call: collectGitDiff, the base's AGENTS.md (or `policyFile`) and the origin remote. */
 export function preflightCheckout({cwd = process.cwd(), base = null, head = null, title = '', body = '', repo = null, prNumber = null,
-  policyFile = null, noPolicy = false, env = process.env} = {}) {
+  policyFile = null, noPolicy = false, requireLinkedIssue = false, env = process.env} = {}) {
   const root = findRepoRoot(cwd) ?? cwd;
   const r = collectGitDiff({cwd, base, head, env, maxBytes: MAX_DIFF_BYTES, policy: !noPolicy && policyFile === null});
   if (r.error) fail('git_failed', r.error);
@@ -326,5 +326,5 @@ export function preflightCheckout({cwd = process.cwd(), base = null, head = null
   let slug = repo === null ? null : cleanRepo(repo);
   if (slug === null) { try { const d = detectGithubRepo(root); slug = d ? cleanRepo(d) : null; } catch { slug = null; } }
   return evaluatePreflight({diff: r.diff, title, body, repo: slug, prNumber, policy, policySource, policyPath,
-    knownAiConfigRoots: r.roots, origin: cleanOrigin(env.GITBILLS_ORIGIN), allowEmpty: true});
+    knownAiConfigRoots: r.roots, origin: cleanOrigin(env.GITBILLS_ORIGIN), allowEmpty: true, requireLinkedIssue});
 }

@@ -128,7 +128,8 @@ def verify_scout_claim_ready(bundle, options=None, *, now_ms=None) -> dict:
 def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None, test_files=None,
                     timeout: int = 120, identity_file=None, network=None, origin: str = DEFAULT_ORIGIN,
                     claim: bool = True, cwd=None, env=None, opener=None,
-                    sandbox: str = 'none', ro_binds=(), post_observations: bool = False) -> dict:
+                    sandbox: str = 'none', ro_binds=(), post_observations: bool = False,
+                    house_handle=None) -> dict:
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
     if not isinstance(test_cmd, str) or not js_trim(test_cmd):
@@ -222,14 +223,15 @@ def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None,
             'attestation': attestation,
         }
         if post_observations:
-            obs = create_observation_from_proof(
-                proof,
-                ident,
-                network=attestation['network'],
-                repo=target_bill['repo'],
-                pr_number=target_bill['pr_number'],
-                sandbox_mode=proof.get('sandbox_mode'),
-            )
+            obs_kw = {
+                'network': attestation['network'],
+                'repo': target_bill['repo'],
+                'pr_number': target_bill['pr_number'],
+                'sandbox_mode': proof.get('sandbox_mode'),
+            }
+            if house_handle:
+                obs_kw['house_handle'] = house_handle
+            obs = create_observation_from_proof(proof, ident, **obs_kw)
             post_observation(obs, clean_orig, opener)
             out['observation_id'] = obs['observation_id']
         return out

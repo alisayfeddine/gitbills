@@ -257,7 +257,10 @@ export function addsRuntimeDependency(file) {
 }
 
 const ISSUE_LINK_RE = /(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b/;
+const LINKED_ISSUE_RE = /(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https?:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/issues\/[0-9]+\b/i;
 const DISCLOSURE_RE = /\b(?:ai|llm|agent|agents|copilot|claude|codex|cursor|gpt|gemini|generated|assisted|co-authored-by)\b/i;
+
+export const hasLinkedIssue = text => LINKED_ISSUE_RE.test(String(text ?? ''));
 
 export const POLICY_REMEDIATIONS = Object.freeze({
   agents_maintainers_only: 'AGENTS.md takes agent pull requests only from maintainers: ask one to make this change, or to vouch for its commit.',
@@ -266,6 +269,7 @@ export const POLICY_REMEDIATIONS = Object.freeze({
   tests_required: 'Add or update tests for the code you changed: AGENTS.md requires tests for code changes.',
   protected_path_touched: 'Leave protected paths alone (AGENTS.md lists them), or ask a maintainer to make that change.',
   issue_link_missing: 'Link the issue this fixes in the pull request body (for example: Fixes #123).',
+  missing_linked_issue: 'Link the issue this fixes in the pull request title or body (for example: Fixes #123 or a GitHub /issues/N URL).',
   ai_disclosure_missing: 'Say in the pull request body that an AI agent wrote or assisted with this change.',
   new_runtime_dependency: 'This repository takes no new runtime dependencies (AGENTS.md): use the standard library instead.',
   issue_link_unchecked: 'Pass --body (or --body-file) so the issue-link rule can be checked before the pull request opens.',
@@ -274,26 +278,27 @@ export const POLICY_REMEDIATIONS = Object.freeze({
 });
 
 /** Policy findings for a parsed diff: high for a violation, info for a rule it could not check offline. */
-export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath = null} = {}) {
+export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath = null, requireLinkedIssue = false} = {}) {
   const out = [];
   const v = (rule, detail, path = null, severity = 'high') => out.push({rule, detail, severity, path});
+  const r = rules ?? {};
   const changed = parsed.paths.length;
   const lines = parsed.linesAdded + parsed.linesRemoved;
   // Offline nobody knows who opens it; the Action exempts maintainers.
-  if (rules.agents === 'maintainers_only') v('agents_maintainers_only', 'AGENTS.md restricts agent pull requests to repository maintainers');
-  if (rules.max_files_changed !== null && changed > rules.max_files_changed) {
-    v('max_files_changed_exceeded', `${changed} files changed, at most ${rules.max_files_changed} allowed`);
+  if (r.agents === 'maintainers_only') v('agents_maintainers_only', 'AGENTS.md restricts agent pull requests to repository maintainers');
+  if (r.max_files_changed !== null && r.max_files_changed !== undefined && changed > r.max_files_changed) {
+    v('max_files_changed_exceeded', `${changed} files changed, at most ${r.max_files_changed} allowed`);
   }
-  if (rules.max_lines_changed !== null && lines > rules.max_lines_changed) {
-    v('max_lines_changed_exceeded', `${lines} lines changed, at most ${rules.max_lines_changed} allowed`);
+  if (r.max_lines_changed !== null && r.max_lines_changed !== undefined && lines > r.max_lines_changed) {
+    v('max_lines_changed_exceeded', `${lines} lines changed, at most ${r.max_lines_changed} allowed`);
   }
-  if (rules.tests === 'required') {
+  if (r.tests === 'required') {
     const code = parsed.files.some(f => f.path && !f.isDeleted && isCodeFile(f.path) && !isTestFile(f.path));
     if (code && !parsed.paths.some(isTestFile)) v('tests_required', 'code changed without a test change');
   }
-  if (rules.protected_paths.length) {
+  if (Array.isArray(r.protected_paths) && r.protected_paths.length) {
     const seen = new Set();
-    const matchers = rules.protected_paths.map(pat => [pat, protectedMatcher(pat)]);
+    const matchers = r.protected_paths.map(pat => [pat, protectedMatcher(pat)]);
     for (const f of parsed.files) {
       for (const p of [f.oldPath, f.newPath]) {
         if (typeof p !== 'string' || seen.has(p)) continue;
@@ -302,25 +307,29 @@ export function evaluatePolicy(parsed, rules, {title = '', body = '', policyPath
       }
     }
   }
-  const watched = new Set(POLICY_FILES);
-  if (typeof policyPath === 'string' && policyPath) watched.add(policyPath);
-  const touched = new Set();
-  for (const f of parsed.files) {
-    for (const p of [f.oldPath, f.newPath]) {
-      if (typeof p === 'string' && watched.has(p) && !touched.has(p)) { touched.add(p); v('policy_file_modified', 'a policy or trust file changes', displayText(p, 300)); }
+  if (rules !== null && rules !== undefined) {
+    const watched = new Set(POLICY_FILES);
+    if (typeof policyPath === 'string' && policyPath) watched.add(policyPath);
+    const touched = new Set();
+    for (const f of parsed.files) {
+      for (const p of [f.oldPath, f.newPath]) {
+        if (typeof p === 'string' && watched.has(p) && !touched.has(p)) { touched.add(p); v('policy_file_modified', 'a policy or trust file changes', displayText(p, 300)); }
+      }
     }
   }
   const text = `${title}\n${body}`;
   const hasText = text.trim() !== '';
-  if (rules.issue_link === 'required') {
+  if (requireLinkedIssue || r.require_linked_issue === true || r['require-linked-issue'] === true) {
+    if (!hasLinkedIssue(text)) v('missing_linked_issue', 'no linked issue reference (#N or GitHub /issues/N) in the title or body');
+  } else if (r.issue_link === 'required') {
     if (!hasText) v('issue_link_unchecked', 'no title or body given', null, 'info');
     else if (!ISSUE_LINK_RE.test(text)) v('issue_link_missing', 'no issue reference in the title or body');
   }
-  if (rules.ai_disclosure === 'required') {
+  if (r.ai_disclosure === 'required') {
     if (!body.trim()) v('ai_disclosure_unchecked', 'no body given', null, 'info');
     else if (!DISCLOSURE_RE.test(body)) v('ai_disclosure_missing', 'the body does not disclose AI assistance');
   }
-  if (rules.dependencies === 'none') {
+  if (r.dependencies === 'none') {
     const dep = parsed.files.find(addsRuntimeDependency);
     if (dep) v('new_runtime_dependency', 'a runtime dependency is added', displayText(dep.path, 300));
   }

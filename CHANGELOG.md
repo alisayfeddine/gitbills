@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 - 2026-12-09
+
+- Add Permissionless Federated Acceptance Houses / Verification Guilds (`gitbills-house/1`, `gbh_<16hex>`, `src/house.js`, `python/gitbills/house.py`, `gitbills house [register | list | verify]`) with 12-line `secp256k1` Basis Schnorr signing and byte-identical Node/Python verification.
+- Add 1-command Sovereign Verification Node (`gitbills node run`, `runNode` / `run_node`) and `Dockerfile.node` (`ghcr.io/fitzss/gitbills-node:<version>` and `:latest` built in `.github/workflows/release.yml` with SHA-pinned Docker actions) that auto-initializes missing identities, optionally registers a federated house, executes sandboxed proofs with live observation posting (`--sandbox auto`), and runs Suffolk clearing ticks.
+- Extend `gitbills-observation/1` and `gitbills-observatory/1` with backwards-compatible optional `agent_attribution`, `ecosystem`, and `house_handle` metadata (18-line Schnorr statement unchanged), plus `agent_leaderboard` and `ecosystem_breakdown` in Observatory views and CLI (`--agent`, `--ecosystem`, `--house`).
+- Add Ronny Policy Gate protections: `pipeline_control_char_artifact` (`+35` slop points) flagging raw ASCII control bytes (especially `0x07` BEL / `^G`) in PR titles, bodies, and non-binary text diff `+` lines; optional `require-linked-issue` emitting `missing_linked_issue`; and `action.yml` inputs `sandbox`, `fail-on-tautological`, and `require-linked-issue`.
+- Expand MCP server from 16 to 18 byte-identical tools across Node and Python (`gitbills_house`, `gitbills_agent_index`, plus `agent`/`ecosystem`/`house` filters on `gitbills_observatory` and `require_linked_issue` on `gitbills_preflight`).
+
 ## 0.9.0 - 2026-12-09
 
 - Add zero-network Linux/WSL bubblewrap kernel sandbox runner (`src/sandbox.js`, `python/gitbills/sandbox.py`, `--sandbox none|bwrap|auto`, `--ro-bind DIR`) isolating test execution inside `--unshare-net --unshare-pid --unshare-ipc --die-with-parent` with `--tmpfs /tmp`, `--tmpfs /home`, `--clearenv`, and `sandbox_mode: 'bwrap-no-net' | 'worktree'` recorded on `gitbills-proof/1`.

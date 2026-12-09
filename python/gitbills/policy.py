@@ -332,7 +332,13 @@ def adds_runtime_dependency(f) -> bool:
 
 
 _ISSUE_LINK_RE = re.compile(r'(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+|\b[A-Z][A-Z0-9]{1,9}-[0-9]+\b', _A)
+_LINKED_ISSUE_RE = re.compile(r'(?:^|[^A-Za-z0-9_&])#[0-9]+\b|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[0-9]+\b', _I)
 _DISCLOSURE_RE = re.compile(r'\b(?:ai|llm|agent|agents|copilot|claude|codex|cursor|gpt|gemini|generated|assisted|co-authored-by)\b', _I)
+
+
+def has_linked_issue(text) -> bool:
+    return bool(_LINKED_ISSUE_RE.search('' if text is None else str(text)))
+
 
 POLICY_REMEDIATIONS = {
     'agents_maintainers_only': 'AGENTS.md takes agent pull requests only from maintainers: ask one to make this change, or to vouch for its commit.',
@@ -341,6 +347,7 @@ POLICY_REMEDIATIONS = {
     'tests_required': 'Add or update tests for the code you changed: AGENTS.md requires tests for code changes.',
     'protected_path_touched': 'Leave protected paths alone (AGENTS.md lists them), or ask a maintainer to make that change.',
     'issue_link_missing': 'Link the issue this fixes in the pull request body (for example: Fixes #123).',
+    'missing_linked_issue': 'Link the issue this fixes in the pull request title or body (for example: Fixes #123 or a GitHub /issues/N URL).',
     'ai_disclosure_missing': 'Say in the pull request body that an AI agent wrote or assisted with this change.',
     'new_runtime_dependency': 'This repository takes no new runtime dependencies (AGENTS.md): use the standard library instead.',
     'issue_link_unchecked': 'Pass --body (or --body-file) so the issue-link rule can be checked before the pull request opens.',
@@ -349,7 +356,7 @@ POLICY_REMEDIATIONS = {
 }
 
 
-def evaluate_policy(parsed, rules, title='', body='', policy_path=None) -> list:
+def evaluate_policy(parsed, rules, title='', body='', policy_path=None, require_linked_issue: bool = False) -> list:
     """Check a parsed diff against policy rules: [{rule, detail, severity, path}] (high, or info when unchecked).
     policy_path names the policy file's repository path when it is not one of POLICY_FILES."""
     out = []
@@ -357,23 +364,24 @@ def evaluate_policy(parsed, rules, title='', body='', policy_path=None) -> list:
     def v(rule, detail, path=None, severity='high'):
         out.append({'rule': rule, 'detail': detail, 'severity': severity, 'path': path})
 
+    r = rules if isinstance(rules, dict) else {}
     changed = len(parsed['paths'])
     lines = parsed['linesAdded'] + parsed['linesRemoved']
     # Offline nobody knows who opens it; the Action exempts maintainers.
-    if rules.get('agents') == 'maintainers_only':
+    if r.get('agents') == 'maintainers_only':
         v('agents_maintainers_only', 'AGENTS.md restricts agent pull requests to repository maintainers')
-    if rules['max_files_changed'] is not None and changed > rules['max_files_changed']:
-        v('max_files_changed_exceeded', '%d files changed, at most %d allowed' % (changed, rules['max_files_changed']))
-    if rules['max_lines_changed'] is not None and lines > rules['max_lines_changed']:
-        v('max_lines_changed_exceeded', '%d lines changed, at most %d allowed' % (lines, rules['max_lines_changed']))
-    if rules['tests'] == 'required':
+    if r.get('max_files_changed') is not None and changed > r['max_files_changed']:
+        v('max_files_changed_exceeded', '%d files changed, at most %d allowed' % (changed, r['max_files_changed']))
+    if r.get('max_lines_changed') is not None and lines > r['max_lines_changed']:
+        v('max_lines_changed_exceeded', '%d lines changed, at most %d allowed' % (lines, r['max_lines_changed']))
+    if r.get('tests') == 'required':
         code = any(f['path'] and not f['isDeleted'] and is_code_file(f['path']) and not is_test_file(f['path'])
                    for f in parsed['files'])
         if code and not any(is_test_file(p) for p in parsed['paths']):
             v('tests_required', 'code changed without a test change')
-    if rules['protected_paths']:
+    if r.get('protected_paths'):
         seen = set()
-        matchers = [(pat, _protected_matcher(pat)) for pat in rules['protected_paths']]
+        matchers = [(pat, _protected_matcher(pat)) for pat in r['protected_paths']]
         for f in parsed['files']:
             for p in (f['oldPath'], f['newPath']):
                 if not isinstance(p, str) or p in seen:
@@ -382,28 +390,32 @@ def evaluate_policy(parsed, rules, title='', body='', policy_path=None) -> list:
                 if hit is not None:
                     seen.add(p)
                     v('protected_path_touched', 'matches %s' % hit, display_text(p, 300))
-    watched = set(POLICY_FILES)
-    if isinstance(policy_path, str) and policy_path:
-        watched.add(policy_path)
-    touched = set()
-    for f in parsed['files']:
-        for p in (f['oldPath'], f['newPath']):
-            if isinstance(p, str) and p in watched and p not in touched:
-                touched.add(p)
-                v('policy_file_modified', 'a policy or trust file changes', display_text(p, 300))
+    if rules is not None:
+        watched = set(POLICY_FILES)
+        if isinstance(policy_path, str) and policy_path:
+            watched.add(policy_path)
+        touched = set()
+        for f in parsed['files']:
+            for p in (f['oldPath'], f['newPath']):
+                if isinstance(p, str) and p in watched and p not in touched:
+                    touched.add(p)
+                    v('policy_file_modified', 'a policy or trust file changes', display_text(p, 300))
     text = title + '\n' + body
     has_text = js_trim(text) != ''
-    if rules['issue_link'] == 'required':
+    if require_linked_issue or r.get('require_linked_issue') is True or r.get('require-linked-issue') is True:
+        if not has_linked_issue(text):
+            v('missing_linked_issue', 'no linked issue reference (#N or GitHub /issues/N) in the title or body')
+    elif r.get('issue_link') == 'required':
         if not has_text:
             v('issue_link_unchecked', 'no title or body given', None, 'info')
         elif not _ISSUE_LINK_RE.search(text):
             v('issue_link_missing', 'no issue reference in the title or body')
-    if rules['ai_disclosure'] == 'required':
+    if r.get('ai_disclosure') == 'required':
         if not js_trim(body):
             v('ai_disclosure_unchecked', 'no body given', None, 'info')
         elif not _DISCLOSURE_RE.search(body):
             v('ai_disclosure_missing', 'the body does not disclose AI assistance')
-    if rules['dependencies'] == 'none':
+    if r.get('dependencies') == 'none':
         dep = next((f for f in parsed['files'] if adds_runtime_dependency(f)), None)
         if dep:
             v('new_runtime_dependency', 'a runtime dependency is added', display_text(dep['path'], 300))

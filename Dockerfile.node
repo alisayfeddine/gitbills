@@ -1,0 +1,36 @@
+# 1-Command Sovereign GitBills Verification Node (ghcr.io/fitzss/gitbills-node)
+#
+# Inside Docker, Bubblewrap (`bwrap --unshare-net`) requires user-namespace syscalls:
+#   docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+#     -v ~/.gitbills:/home/gitbills/.gitbills -v /path/to/repo:/workspace:ro \
+#     ghcr.io/fitzss/gitbills-node:latest --repo owner/repo --repo-dir /workspace \
+#     --test-cmd "pytest -q" --sandbox bwrap --register-house --house-name "My Guild" \
+#     --ecosystems python --once
+#
+# Or run directly on Linux/WSL with zero Docker flags:
+#   uvx --from gitbills==0.10.0 gitbills node run --sandbox bwrap --once ...
+#
+# Default CMD passes `--sandbox auto` so the container uses bwrap --unshare-net when
+# permitted by the runtime and degrades cleanly to worktree isolation otherwise.
+FROM python:3.12-slim-bookworm
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bubblewrap git ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --create-home --home-dir /home/gitbills --shell /bin/sh gitbills \
+  && mkdir -p /home/gitbills/.gitbills /app /workspace \
+  && chown -R gitbills:gitbills /home/gitbills /app /workspace
+
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE ./
+COPY python/gitbills ./python/gitbills
+
+ENV PYTHONPATH=/app/python \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/gitbills \
+    GITBILLS_HOME=/home/gitbills/.gitbills
+
+USER gitbills
+ENTRYPOINT ["python3", "-m", "gitbills", "node", "run"]
+CMD ["--sandbox", "auto"]

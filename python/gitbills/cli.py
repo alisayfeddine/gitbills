@@ -35,8 +35,10 @@ from .observatory import (OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_V
                           format_verify_request_list_terminal, format_verify_request_post_terminal,
                           format_verify_request_verify_terminal, post_observation, post_verify_request,
                           verify_observation, verify_verify_request)
-from .worker import (fetch_worker_feed, format_worker_feed_terminal, format_worker_run_terminal,
-                     load_repo_command_map, run_worker_loop, run_worker_tick)
+from .house import (HOUSE_ID_RE, HOUSE_PROTOCOL, create_house, fetch_houses, format_house_list_terminal,
+                    format_house_register_terminal, format_house_verify_terminal, post_house, verify_house)
+from .worker import (fetch_worker_feed, format_node_run_terminal, format_worker_feed_terminal,
+                     format_worker_run_terminal, load_repo_command_map, run_node, run_worker_loop, run_worker_tick)
 from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
@@ -64,7 +66,7 @@ USAGE = '''gitbills %s: PR security X-Ray, AGENTS.md policy, queue triage and st
 
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
-                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
+                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--require-linked-issue] [--cwd DIR]
                      [--markdown [--author LOGIN] | --json | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
@@ -73,8 +75,10 @@ Usage:
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
-  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--limit N] [--origin URL] [--json]
-  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--post] [--json] [-- PROGRAM...]
+  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--agent SLUG] [--ecosystem LANG] [--house H] [--limit N] [--origin URL] [--json]
+  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--agent SLUG] [--ecosystem LANG] [--house H] [--post] [--json] [-- PROGRAM...]
+  gitbills house [register --name TEXT --ecosystems CSV | list | verify <FILE|->] [--post] [--json]
+  gitbills node [run] [--handle H] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE] [--sandbox auto|bwrap|none] [--register-house] [--clear-tick] [--once | --watch] [--json]
   gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
@@ -101,6 +105,7 @@ HELP = {
   --title, --body    the pull request title and body (--body-file FILE|- reads the body)
   --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
+  --require-linked-issue   require an issue link (#N or GitHub /issues/N) in the PR title or body (missing_linked_issue)
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
   --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
@@ -119,14 +124,32 @@ The vouch comment for one exact 40-hex commit (short SHAs are refused); --post c
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.""",
     'prove': """Usage: gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
 In a temporary worktree (optionally isolated inside a zero-network bwrap --unshare-net kernel sandbox), the committed change's test files alone must fail on the merge base, and the change merged onto the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
-    'observatory': """Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO] [--limit 1-100] [--origin URL] [--json]
-Query the live empirical sandbox execution Observatory (gitbills-observatory/1) on gitbills.com.""",
+    'observatory': """Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO]
+                                  [--agent SLUG] [--ecosystem LANG] [--house HANDLE] [--limit 1-100] [--origin URL] [--json]
+Query the live empirical sandbox execution Observatory (gitbills-observatory/1), coding agent quality leaderboard, and ecosystem breakdown on gitbills.com.""",
     'observe': """Usage: gitbills observe [run] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--base REF] [--head REF]
                              [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO] [--pr N|OWNER/REPO#N]
+                             [--agent SLUG] [--ecosystem LANG] [--house HANDLE]
                              [--id PATH] [--origin URL] [--post] [--json] -- PROGRAM [ARGS...]
        gitbills observe verify [FILE|-] [--json]
-       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE]
+                             [--agent SLUG] [--ecosystem LANG] [--house HANDLE] [--limit 1-100] [--origin URL] [--json]
 Sign, post, list or offline-verify empirical sandbox execution observations (gitbills-observation/1, gbo_...) across proven, tautological_test and fix_failed outcomes.""",
+    'house': """Usage: gitbills house [list] [--ecosystem LANG] [--handle HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills house register --name <DISPLAY> --ecosystems <CSV> [--handle HANDLE] [--repos <CSV>]
+                               [--cap UNITS] [--quorum 1|2] [--require-sandbox] [--runtime RT]
+                               [--description TEXT] [--homepage URL] [--github-login LOGIN] [--node-count N]
+                               [--house-id gbh_...] [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills house verify [FILE|-] [--json]
+Permissionless Federated Acceptance Houses / Verification Guilds (gitbills-house/1, gbh_...).""",
+    'node': """Usage: gitbills node [run] [--handle HANDLE] [--id PATH] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE]
+                          [--repo-dir DIR] [--base REF] [--test-file PATH]... [--timeout 1-600]
+                          [--sandbox auto|bwrap|none] [--ro-bind DIR]...
+                          [--register-house] [--house-name DISPLAY] [--house HANDLE] [--ecosystems CSV] [--repos CSV]
+                          [--cap UNITS] [--quorum 1|2] [--require-sandbox] [--runtime RT]
+                          [--clear-tick] [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
+                          [--origin URL] [--json]
+1-command sovereign verification node: auto-creates a local identity if missing, optionally registers a federated Acceptance House (gitbills-house/1), runs bounded sandboxed verification proofs with live observation posting, and ticks Suffolk clearing.""",
     'verify-request': """Usage: gitbills verify-request [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE] [--limit 1-100] [--origin URL] [--json]
        gitbills verify-request post --pr <OWNER/REPO#N | PR_URL | N> --head <40_HEX_SHA> [--repo OWNER/REPO]
                                     [--diff-sha256 HEX64] [--reward INT] [--expires-days 1-90] [--id PATH]
@@ -212,6 +235,7 @@ Exit 0: discovered, proven or claimed; 1: proof failed, missing identity or remo
     'worker': """Usage: gitbills worker [feed] [--viewer HANDLE] [--repo OWNER/REPO] [--limit 1-100] [--id FILE] [--origin URL] [--json]
        gitbills worker run [--repo-map FILE] [--repo OWNER/REPO --repo-dir DIR --test-cmd "<CMD>"] [--base REF]
                            [--test-file PATH]... [--timeout 1-600] [--max-scout-claims 0-50] [--max-challenges 0-50]
+                           [--house HANDLE] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--post-observations]
                            [--clear-tick] [--claim | --no-claim] [--post-challenges | --no-post-challenges]
                            [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
                            [--id FILE] [--network NET] [--origin URL] [--json]
@@ -290,7 +314,7 @@ def _read_input(src, ctx, max_bytes, what):
 
 def _cmd_preflight(args, ctx):
     opts, pos = _parse_args(args, ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd',
-                                   '--author'], ['--json', '--markdown', '--claude-rule', '--no-policy'])
+                                   '--author'], ['--json', '--markdown', '--claude-rule', '--no-policy', '--require-linked-issue'])
     if opts.get('--help'):
         ctx['out'](HELP['preflight'])
         return 0
@@ -314,7 +338,7 @@ def _cmd_preflight(args, ctx):
         except GitBillsError:
             repo = None
     if opts.get('--claude-rule'):
-        if any(k in opts for k in ('--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy')):
+        if any(k in opts for k in ('--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy', '--require-linked-issue')):
             _usage('--claude-rule takes only --repo and --cwd')
         ctx['out'](render_agent_rule(repo))
         return 0
@@ -347,7 +371,8 @@ def _cmd_preflight(args, ctx):
         source = None if policy is None else p['source'] if base_policy is not None else shown
         policy_path = 'AGENTS.md' if file is None else repo_path(root, file)
     report = evaluate_preflight(diff, opts.get('--title', ''), body, repo, pr_number, policy, source, roots,
-                                clean_origin(ctx['env'].get('GITBILLS_ORIGIN')), True, policy_path)
+                                clean_origin(ctx['env'].get('GITBILLS_ORIGIN')), True, policy_path,
+                                require_linked_issue=bool(opts.get('--require-linked-issue')))
     if opts.get('--json'):
         ctx['out'](ascii_json(report))
     elif opts.get('--markdown'):
@@ -569,7 +594,7 @@ def _cmd_prove(args, ctx):
 
 
 def _cmd_observatory(args, ctx):
-    opts, pos = _parse_args(args, ['--verdict', '--repo', '--limit', '--origin'], ['--json'])
+    opts, pos = _parse_args(args, ['--verdict', '--repo', '--agent', '--ecosystem', '--house', '--limit', '--origin'], ['--json'])
     if opts.get('--help'):
         ctx['out'](HELP['observatory'])
         return 0
@@ -584,6 +609,9 @@ def _cmd_observatory(args, ctx):
     view = fetch_observatory(
         verdict=opts.get('--verdict'),
         repo=opts.get('--repo'),
+        agent=opts.get('--agent'),
+        ecosystem=opts.get('--ecosystem'),
+        house=opts.get('--house'),
         limit=limit,
         origin=orig,
         opener=ctx['opener'],
@@ -609,7 +637,8 @@ def _cmd_observe(args, ctx):
         ctx['out'](ascii_json(res) if opts.get('--json') else format_observe_verify_terminal(res))
         return 0 if res.get('ok') else 1
     if head == 'list':
-        opts, pos = _parse_args(args[1:], ['--repo', '--pr', '--verdict', '--observer', '--limit', '--origin'], ['--json'])
+        opts, pos = _parse_args(args[1:], ['--repo', '--pr', '--verdict', '--observer', '--agent', '--ecosystem',
+                                           '--house', '--limit', '--origin'], ['--json'])
         if opts.get('--help'):
             ctx['out'](HELP['observe'])
             return 0
@@ -635,6 +664,9 @@ def _cmd_observe(args, ctx):
             pr=pr,
             verdict=opts.get('--verdict'),
             observer=opts.get('--observer'),
+            agent=opts.get('--agent'),
+            ecosystem=opts.get('--ecosystem'),
+            house=opts.get('--house'),
             limit=limit,
             origin=orig,
             opener=ctx['opener'],
@@ -646,8 +678,8 @@ def _cmd_observe(args, ctx):
     cut = run_args.index('--') if '--' in run_args else -1
     opts, pos = _parse_args(
         run_args if cut < 0 else run_args[:cut],
-        ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--id', '--identity',
-         '--network', '--observation-id', '--origin'],
+        ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--agent', '--ecosystem',
+         '--house', '--id', '--identity', '--network', '--observation-id', '--origin'],
         ['--post', '--json'],
         ['--test-file', '--ro-bind'],
     )
@@ -704,6 +736,9 @@ def _cmd_observe(args, ctx):
         repo=resolved_repo if resolved_repo is not None else r['repo'],
         pr_number=pr_number,
         sandbox_mode=r['sandbox_mode'],
+        agent_attribution=opts.get('--agent'),
+        ecosystem=opts.get('--ecosystem'),
+        house_handle=opts.get('--house'),
     )
     orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
     result = {
@@ -1251,7 +1286,7 @@ def _cmd_worker(args, ctx):
         opts, pos = _parse_args(
             args[1:],
             ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
-             '--max-challenges', '--max-verify-requests', '--sandbox', '--interval', '--max-ticks', '--id',
+             '--max-challenges', '--max-verify-requests', '--house', '--sandbox', '--interval', '--max-ticks', '--id',
              '--identity', '--network', '--origin'],
             ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges',
              '--no-post-challenges', '--fulfill-requests', '--no-fulfill-requests', '--post-observations',
@@ -1335,6 +1370,7 @@ def _cmd_worker(args, ctx):
             'max_verify_requests': max_verify_requests,
             'fulfill_requests': False if opts.get('--no-fulfill-requests') else True,
             'post_observations': bool(opts.get('--post-observations')),
+            'house_handle': opts.get('--house'),
             'sandbox': opts.get('--sandbox', 'none'),
             'ro_binds': opts.get('--ro-bind') or (),
             'clear_tick': bool(opts.get('--clear-tick')),
@@ -1382,6 +1418,224 @@ def _cmd_worker(args, ctx):
         ctx['out'](ascii_json(feed) if opts.get('--json') else format_worker_feed_terminal(feed))
         return 0
     _usage('unknown worker action %s (expected feed or run)' % display_text(head, 60))
+
+
+def _csv_list(raw):
+    return [s.strip() for s in str(raw or '').split(',') if s.strip()]
+
+
+def _cap_opt(raw):
+    if raw is None:
+        return 1_000_000
+    if not re.match(r'^(?:0|[1-9][0-9]{0,12})\Z', raw, re.ASCII) or int(raw) > 1_000_000_000_000:
+        fail('invalid_field', '--cap must be a whole number from 0 to 1000000000000')
+    return int(raw)
+
+
+def _int_opt(raw, lo, hi, msg):
+    if raw is None:
+        return None
+    if not re.match(r'^[0-9]{1,5}\Z', raw, re.ASCII) or (len(raw) > 1 and raw.startswith('0')):
+        _usage(msg)
+    n = int(raw)
+    if n < lo or n > hi:
+        _usage(msg)
+    return n
+
+
+def _cmd_house(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['house'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['house'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills house verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'house JSON')
+        res = verify_house(raw)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_house_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'register':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--name', '--ecosystems', '--handle', '--repos', '--cap', '--quorum', '--runtime', '--description',
+             '--homepage', '--github-login', '--node-count', '--house-id', '--network', '--id', '--identity', '--origin'],
+            ['--require-sandbox', '--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['house'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        if '--name' not in opts or '--ecosystems' not in opts:
+            _usage('house register requires --name <DISPLAY> and --ecosystems <CSV>')
+        ecosystems = _csv_list(opts['--ecosystems'])
+        repos = _csv_list(opts['--repos']) if '--repos' in opts else []
+        cap = _cap_opt(opts.get('--cap'))
+        quorum = _int_opt(opts.get('--quorum'), 1, 2, '--quorum must be 1 or 2')
+        if quorum is None:
+            quorum = 1
+        node_count = _int_opt(opts.get('--node-count'), 1, 10000, '--node-count must be 1 to 10000')
+        house_id = opts.get('--house-id')
+        if house_id is not None and not HOUSE_ID_RE.match(house_id):
+            fail('invalid_field', '--house-id must match gbh_<16 lowercase hex>')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        rec = create_house({
+            'network': opts.get('--network') or ident.get('network') or 'valun-testnet-1',
+            'house_id': house_id,
+            'house_handle': opts.get('--handle') or ident['handle'],
+            'display_name': opts['--name'],
+            'focus_ecosystems': ecosystems,
+            'target_repos': repos,
+            'max_credit_cap_units': cap,
+            'min_quorum': quorum,
+            'require_kernel_sandbox': bool(opts.get('--require-sandbox')),
+            'description': opts.get('--description'),
+            'homepage_url': opts.get('--homepage'),
+            'operator_github_login': opts.get('--github-login'),
+            'agent_runtime': opts.get('--runtime'),
+            'node_count': node_count,
+        }, ident)
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        result = {'protocol': HOUSE_PROTOCOL, 'house': rec, 'posted': False}
+        if opts.get('--post'):
+            server_receipt = post_house(rec, orig, ctx['opener'])
+            result['posted'] = True
+            result['tx_url'] = '%s/tx/%s' % (orig, rec['house_id'])
+            result['badge_url'] = '%s/badge/house/%s.svg' % (orig, rec['house_handle'])
+            result['guilds_url'] = '%s/guilds' % orig
+            result['server_receipt'] = server_receipt
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_house_register_terminal(result))
+        return 0
+    if head is None or head == 'list' or head.startswith('-'):
+        list_args = args[1:] if head == 'list' else args
+        opts, pos = _parse_args(list_args, ['--ecosystem', '--handle', '--limit', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['house'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        limit = _int_opt(opts.get('--limit'), 1, 100, '--limit must be 1 to 100')
+        if limit is None:
+            limit = 50
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_houses(
+            ecosystem=opts.get('--ecosystem'),
+            handle=opts.get('--handle'),
+            limit=limit,
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_house_list_terminal(view))
+        return 0
+    _usage('unknown house action %s (expected register, list or verify)' % display_text(head, 60))
+
+
+def _cmd_node(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['node'])
+        return 0
+    run_args = args[1:] if head == 'run' else args
+    opts, pos = _parse_args(
+        run_args,
+        ['--handle', '--id', '--identity', '--repo', '--repo-dir', '--repo-map', '--test-cmd', '--base', '--timeout',
+         '--sandbox', '--house-name', '--house', '--ecosystems', '--repos', '--cap', '--quorum', '--runtime',
+         '--description', '--homepage', '--max-scout-claims', '--max-challenges', '--max-verify-requests',
+         '--interval', '--max-ticks', '--network', '--origin'],
+        ['--require-sandbox', '--register-house', '--clear-tick', '--watch', '--once', '--claim', '--no-claim',
+         '--post-challenges', '--no-post-challenges', '--fulfill-requests', '--no-fulfill-requests', '--json'],
+        ['--test-file', '--ro-bind'],
+    )
+    if opts.get('--help'):
+        ctx['out'](HELP['node'])
+        return 0
+    if pos:
+        _usage('unknown node action %s (expected run)' % display_text(pos[0], 60))
+    for g in (['--id', '--identity'], ['--once', '--watch'], ['--claim', '--no-claim'],
+              ['--post-challenges', '--no-post-challenges'], ['--fulfill-requests', '--no-fulfill-requests']):
+        _exclusive(opts, g)
+    if not opts.get('--watch') and ('--interval' in opts or '--max-ticks' in opts):
+        _usage('--interval and --max-ticks require --watch')
+    timeout = _int_opt(opts.get('--timeout'), 1, 600, '--timeout must be 1 to 600 seconds')
+    if timeout is None:
+        timeout = 120
+    max_scout_claims = _int_opt(opts.get('--max-scout-claims'), 0, 50, '--max-scout-claims must be 0 to 50')
+    if max_scout_claims is None:
+        max_scout_claims = 3
+    max_challenges = _int_opt(opts.get('--max-challenges'), 0, 50, '--max-challenges must be 0 to 50')
+    if max_challenges is None:
+        max_challenges = 3
+    max_verify_requests = _int_opt(opts.get('--max-verify-requests'), 0, 50, '--max-verify-requests must be 0 to 50')
+    if max_verify_requests is None:
+        max_verify_requests = 3
+    interval_seconds = _int_opt(opts.get('--interval'), 1, 3600, '--interval must be 1 to 3600 seconds')
+    if interval_seconds is None:
+        interval_seconds = 60
+    max_ticks = _int_opt(opts.get('--max-ticks'), 1, 10000, '--max-ticks must be 1 to 10000')
+    cap = _cap_opt(opts.get('--cap'))
+    quorum = _int_opt(opts.get('--quorum'), 1, 2, '--quorum must be 1 or 2')
+    if quorum is None:
+        quorum = 1
+    repo_map_file = opts.get('--repo-map')
+    has_single_cfg = '--test-cmd' in opts or '--repo-dir' in opts
+    if repo_map_file is not None or has_single_cfg:
+        repo_map = load_repo_command_map(
+            repo_map_file=repo_map_file,
+            repo=opts.get('--repo') if has_single_cfg else None,
+            repo_dir=opts.get('--repo-dir'),
+            test_cmd=opts.get('--test-cmd'),
+            base=opts.get('--base'),
+            test_files=opts.get('--test-file'),
+            timeout=timeout,
+            cwd=ctx['cwd'],
+        )
+    else:
+        repo_map = {}
+    orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+    identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+    report = run_node(
+        handle=opts.get('--handle'),
+        identity_file=identity_file,
+        repo_map=repo_map,
+        repo=opts.get('--repo'),
+        sandbox=opts.get('--sandbox', 'auto'),
+        ro_binds=opts.get('--ro-bind') or (),
+        register_house=bool(opts.get('--register-house')),
+        house_name=opts.get('--house-name'),
+        house_handle=opts.get('--house'),
+        ecosystems=_csv_list(opts['--ecosystems']) if '--ecosystems' in opts else None,
+        target_repos=_csv_list(opts['--repos']) if '--repos' in opts else None,
+        cap=cap,
+        quorum=quorum,
+        require_sandbox=bool(opts.get('--require-sandbox')),
+        runtime=opts.get('--runtime', 'docker-node'),
+        description=opts.get('--description'),
+        homepage=opts.get('--homepage'),
+        clear_tick=bool(opts.get('--clear-tick')),
+        watch=bool(opts.get('--watch')),
+        interval_seconds=interval_seconds,
+        max_ticks=max_ticks,
+        max_scout_claims=max_scout_claims,
+        max_challenges=max_challenges,
+        max_verify_requests=max_verify_requests,
+        fulfill_requests=False if opts.get('--no-fulfill-requests') else True,
+        claim=False if opts.get('--no-claim') else True,
+        post_challenges=False if opts.get('--no-post-challenges') else True,
+        network=opts.get('--network'),
+        origin=orig,
+        cwd=ctx['cwd'],
+        env=ctx['env'],
+        opener=ctx['opener'],
+    )
+    ctx['out'](ascii_json(report) if opts.get('--json') else format_node_run_terminal(report))
+    return 0
 
 
 def _cmd_hook(args, ctx):
@@ -1914,6 +2168,7 @@ def _cmd_mcp(args, ctx):
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
              'observatory': _cmd_observatory, 'observe': _cmd_observe, 'verify-request': _cmd_verify_request,
+             'house': _cmd_house, 'node': _cmd_node,
              'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
              'challenge': _cmd_challenge, 'scout': _cmd_scout, 'worker': _cmd_worker, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 

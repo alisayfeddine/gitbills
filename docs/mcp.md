@@ -1,13 +1,13 @@
 # gitbills as an MCP server
 
-`gitbills mcp` serves sixteen tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
+`gitbills mcp` serves eighteen tools over the Model Context Protocol on standard input and output: JSON-RPC 2.0,
 one message per line (MCP's stdio transport) or `Content-Length` framed like LSP (told apart by the first byte),
 protocol versions 2024-11-05, 2025-03-26 (batches too), 2025-06-18 and 2025-11-25. The Python and Node servers answer
 byte for byte alike, and each tool answers what its command prints with `--json`.
 
 | Tool | Arguments | Reads | Returns |
 |---|---|---|---|
-| `gitbills_preflight` | `cwd` (absolute path of a git checkout) and `base`, or `diff` and `policy`; `title`, `body`, `repo`, `pr` | nothing: offline | `gitbills-preflight/1`, with `markdown_receipt` |
+| `gitbills_preflight` | `cwd` (absolute path of a git checkout) and `base`, or `diff` and `policy`; `title`, `body`, `repo`, `pr`, `require_linked_issue` | nothing: offline | `gitbills-preflight/1`, with `markdown_receipt` |
 | `gitbills_policy` | `text` (an AGENTS.md), or `repo` (`OWNER/REPO`) | `repo`: GitHub, gitbills.com | the rules, as `gitbills policy --json` |
 | `gitbills_triage` | `repo`, `limit` (1 to 20, default 12) | gitbills.com, GitHub | `gitbills-triage/1`: four buckets, vouch commands |
 | `gitbills_standing` | `login` | GitHub search, gitbills.com | `gitbills-standing/2`: tier, merge rate, 7-day burst, passport |
@@ -21,8 +21,10 @@ byte for byte alike, and each tool answers what its command prints with `--json`
 | `gitbills_scout` | `action` (`discover`, `verify_claim_ready` or `run`), `bill_id`, `repo`, `scout_bill`, `attestation`, `repo_dir`, `test_cmd`, `claim` | `verify_claim_ready`: offline; `discover` & `run`: gitbills.com | `gitbills-scout-bill/1`: cold-start Scout Proof Miner |
 | `gitbills_worker_feed` | `action` (`feed` or `run`), `viewer`, `repo`, `limit`, `repo_map_file`, `repo_dir`, `test_cmd`, `sandbox`, `ro_binds`, `max_verify_requests`, `clear_tick` | gitbills.com (+ local checkout on `run`) | `gitbills-worker-feed/1`: autonomous worker queue or bounded tick report |
 | `gitbills_par_scorecard` | `action` (`scorecard` or `tick`), optional `handle`, optional `network` | gitbills.com | `gitbills-par-scorecard/1` or `gitbills-clearing-tick/1` |
-| `gitbills_observatory` | `action` (`summary`, `list` or `verify`), `observation`, `verdict`, `repo`, `pr`, `observer`, `limit` | `verify`: offline; `summary` & `list`: gitbills.com | `gitbills-observatory/1` or `gitbills-observation/1` |
+| `gitbills_observatory` | `action` (`summary`, `list` or `verify`), `observation`, `verdict`, `repo`, `pr`, `observer`, `agent`, `ecosystem`, `house`, `limit` | `verify`: offline; `summary` & `list`: gitbills.com | `gitbills-observatory/1` or `gitbills-observation/1` |
 | `gitbills_verify_request` | `action` (`list`, `verify` or `post`), `verify_request`, `status`, `repo`, `pr`, `head_sha`, `diff_sha256`, `reward_units`, `post` | `verify`: offline; `list` & `post`: gitbills.com | `gitbills-verify-request/1`: reciprocal peer verification request |
+| `gitbills_house` | `action` (`register`, `list` or `verify`), `house`, `name`, `handle`, `ecosystem`, `ecosystems`, `repos`, `cap`, `quorum`, `require_sandbox`, `runtime`, `post` | `verify`: offline; `list` & `register --post`: gitbills.com | `gitbills-house/1` or `gitbills-houses/1`: Federated Acceptance Houses |
+| `gitbills_agent_index` | optional `agent`, `ecosystem`, `house`, `repo`, `verdict`, `limit` | gitbills.com | `gitbills-observatory/1`: `agent_leaderboard`, `ecosystem_breakdown`, and summary metrics |
 
 `gitbills_prove` runs `command` without a shell, twice, in a temporary worktree of `cwd`, as `gitbills prove` does
 ([usage.md](usage.md#prove)): the change's test files alone must fail on the merge base, and the change merged onto the
@@ -37,13 +39,13 @@ reads `AGENTS.md` as the base commit holds it, exactly as `gitbills preflight` d
 Claude Code:
 
 ```sh
-claude mcp add gitbills -- uvx --from gitbills==0.9.0 gitbills mcp
+claude mcp add gitbills -- uvx --from gitbills==0.10.0 gitbills mcp
 ```
 
 Claude Desktop, Cursor, Windsurf and other `mcpServers` files:
 
 ```json
-{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.9.0", "gitbills", "mcp"]}}}
+{"mcpServers": {"gitbills": {"command": "uvx", "args": ["--from", "gitbills==0.10.0", "gitbills", "mcp"]}}}
 ```
 
 Codex (`~/.codex/config.toml`):
@@ -51,11 +53,11 @@ Codex (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.gitbills]
 command = "uvx"
-args = ["--from", "gitbills==0.9.0", "gitbills", "mcp"]
+args = ["--from", "gitbills==0.10.0", "gitbills", "mcp"]
 ```
 
-On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.9.0", "mcp"]` instead. To look at it by
-hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.9.0 gitbills mcp`.
+On Node, use `"command": "npx", "args": ["--yes", "github:fitzss/gitbills#v0.10.0", "mcp"]` instead. To look at it by
+hand: `npx @modelcontextprotocol/inspector uvx --from gitbills==0.10.0 gitbills mcp`.
 
 The environment works as for the CLI: `GITHUB_TOKEN` (or `GH_TOKEN`) for GitHub's higher limits (search allows 10
 requests a minute without one, and `gitbills_standing` makes three), `GITBILLS_ORIGIN` and `GITBILLS_GITHUB_API`.

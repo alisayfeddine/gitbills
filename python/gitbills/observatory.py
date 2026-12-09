@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import re
 import secrets
 import time
@@ -24,6 +25,20 @@ OBSERVATION_PROTOCOL = 'gitbills-observation/1'
 OBSERVATION_ID_RE = re.compile(r'^gbo_[0-9a-f]{16}\Z', re.ASCII)
 OBSERVATION_SANDBOX_MODES = ('bwrap-no-net', 'docker-no-net', 'worktree')
 OBSERVATION_VERDICTS = ('proven', 'tautological_test', 'fix_failed')
+AGENT_ATTRIBUTIONS = ('human', 'claude', 'codex', 'copilot', 'cursor', 'devin', 'sweep', 'hermes', 'bot_other', 'unknown')
+OBSERVATION_ECOSYSTEMS = ('python', 'javascript', 'typescript', 'rust', 'go', 'other')
+AGENT_LABELS = {
+    'human': 'Human',
+    'claude': 'Claude Code',
+    'codex': 'Codex',
+    'copilot': 'GitHub Copilot',
+    'cursor': 'Cursor',
+    'devin': 'Devin',
+    'sweep': 'Sweep',
+    'hermes': 'Hermes',
+    'bot_other': 'Other Bot',
+    'unknown': 'Unknown',
+}
 OBSERVATORY_PROTOCOL = 'gitbills-observatory/1'
 
 VERIFY_REQUEST_PROTOCOL = 'gitbills-verify-request/1'
@@ -346,6 +361,20 @@ def sign_observation(fields: dict, secret_key=None, sign_options=None, *, determ
         if not _is_safe_int(fields['signal_count'], 0, 100_000):
             fail('invalid_field', 'invalid signal_count')
         out['signal_count'] = fields['signal_count']
+    raw_agent = _first_not_none(fields.get('agent_attribution'), fields.get('agentAttribution'))
+    if raw_agent is not None:
+        if not isinstance(raw_agent, str) or raw_agent not in AGENT_ATTRIBUTIONS:
+            fail('invalid_field', 'agent_attribution must be one of %s' % ', '.join(AGENT_ATTRIBUTIONS))
+        out['agent_attribution'] = raw_agent
+    if fields.get('ecosystem') is not None:
+        if not isinstance(fields['ecosystem'], str) or fields['ecosystem'] not in OBSERVATION_ECOSYSTEMS:
+            fail('invalid_field', 'ecosystem must be one of %s' % ', '.join(OBSERVATION_ECOSYSTEMS))
+        out['ecosystem'] = fields['ecosystem']
+    raw_house = _first_not_none(fields.get('house_handle'), fields.get('houseHandle'))
+    if raw_house is not None:
+        if not isinstance(raw_house, str) or not _HANDLE_RE.match(raw_house):
+            fail('invalid_field', 'house_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+        out['house_handle'] = raw_house
     out['signature'] = sig
     return out
 
@@ -392,7 +421,7 @@ def create_observation_from_proof(proof_result, identity, opts=None, *, determin
         raw_cmd = raw_cmd[:500]
     det = bool(merged['deterministic']) if 'deterministic' in merged else deterministic
     pf = proof.get('preflight') if _is_obj(proof.get('preflight')) else {}
-    return sign_observation({
+    obs_fields = {
         'network': network,
         'observation_id': _first_not_none(merged.get('observation_id'), merged.get('observationId')),
         'observer_handle': handle,
@@ -409,7 +438,16 @@ def create_observation_from_proof(proof_result, identity, opts=None, *, determin
         'pass_after_exit': pa_exit,
         'risk_grade': pf.get('risk_grade'),
         'created_at': _first_not_none(merged.get('created_at'), merged.get('createdAt')),
-    }, sk, deterministic=det)
+    }
+    opt_agent = _first_not_none(merged.get('agent_attribution'), merged.get('agentAttribution'))
+    if opt_agent is not None:
+        obs_fields['agent_attribution'] = opt_agent
+    if merged.get('ecosystem') is not None:
+        obs_fields['ecosystem'] = merged['ecosystem']
+    opt_house = _first_not_none(merged.get('house_handle'), merged.get('houseHandle'))
+    if opt_house is not None:
+        obs_fields['house_handle'] = opt_house
+    return sign_observation(obs_fields, sk, deterministic=det)
 
 
 sign_proof_observation = create_observation_from_proof
@@ -477,12 +515,24 @@ def verify_observation(inp) -> dict:
         return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_baseline_exit'}
     if 'tests_collected' in o and o['tests_collected'] is not None and not _is_safe_int(o['tests_collected'], 0, 1_000_000):
         return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_tests_collected'}
+    if o.get('agent_attribution') is not None and (
+        not isinstance(o['agent_attribution'], str) or o['agent_attribution'] not in AGENT_ATTRIBUTIONS
+    ):
+        return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_agent_attribution'}
+    if o.get('ecosystem') is not None and (
+        not isinstance(o['ecosystem'], str) or o['ecosystem'] not in OBSERVATION_ECOSYSTEMS
+    ):
+        return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_ecosystem'}
+    if o.get('house_handle') is not None and (
+        not isinstance(o['house_handle'], str) or not _HANDLE_RE.match(o['house_handle'])
+    ):
+        return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_house_handle'}
     if not isinstance(o.get('signature'), str) or not _SIG_RE.match(o['signature']):
         return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
     stmt = observation_statement(o)
     if not schnorr_verify(o['signature'], stmt, o['observer_pubkey']):
         return {'protocol': OBSERVATION_PROTOCOL, 'ok': False, 'reason': 'invalid_signature'}
-    return {
+    out = {
         'protocol': OBSERVATION_PROTOCOL,
         'ok': True,
         'network': o['network'],
@@ -505,6 +555,13 @@ def verify_observation(inp) -> dict:
         'risk_grade': o['risk_grade'],
         'created_at': o['created_at'],
     }
+    if o.get('agent_attribution') is not None:
+        out['agent_attribution'] = o['agent_attribution']
+    if o.get('ecosystem') is not None:
+        out['ecosystem'] = o['ecosystem']
+    if o.get('house_handle') is not None:
+        out['house_handle'] = o['house_handle']
+    return out
 
 
 def _resolve_origin_opener(origin, opener):
@@ -566,6 +623,41 @@ def _clean_verdict_filter(raw):
     if not isinstance(raw, str) or raw not in OBSERVATION_VERDICTS:
         fail('invalid_field', 'verdict must be one of %s' % ', '.join(OBSERVATION_VERDICTS))
     return raw
+
+
+def _clean_agent_filter(raw):
+    if raw is None:
+        return None
+    s = js_trim(raw).lower() if isinstance(raw, str) else ''
+    if s not in AGENT_ATTRIBUTIONS:
+        fail('invalid_field', 'agent must be one of %s' % ', '.join(AGENT_ATTRIBUTIONS))
+    return s
+
+
+def _clean_ecosystem_filter(raw):
+    if raw is None:
+        return None
+    s = js_trim(raw).lower() if isinstance(raw, str) else ''
+    if s not in OBSERVATION_ECOSYSTEMS:
+        fail('invalid_field', 'ecosystem must be one of %s' % ', '.join(OBSERVATION_ECOSYSTEMS))
+    return s
+
+
+def _js_round_2(x: float):
+    r = math.floor(x * 100.0 + 0.5) / 100.0
+    return int(r) if r.is_integer() else r
+
+
+def _pct_num(v, fallback=0):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0 or v > 100:
+        return fallback
+    return _js_round_2(float(v))
+
+
+def _ratio_pct(part: int, total: int):
+    if not total:
+        return 0
+    return _js_round_2((part / total) * 100.0)
 
 
 def _clean_limit(raw) -> int:
@@ -645,6 +737,15 @@ def _normalize_observation_row(item, clean_orig: str):
         'signature': signature,
     }
     out = dict(candidate)
+    aa = o.get('agent_attribution')
+    if isinstance(aa, str) and aa in AGENT_ATTRIBUTIONS:
+        out['agent_attribution'] = aa
+    ec = o.get('ecosystem')
+    if isinstance(ec, str) and ec in OBSERVATION_ECOSYSTEMS:
+        out['ecosystem'] = ec
+    hh = o.get('house_handle')
+    if isinstance(hh, str) and _HANDLE_RE.match(hh):
+        out['house_handle'] = hh
     out['tx_url'] = '%s/tx/%s' % (clean_orig, observation_id)
     out['badge_url'] = '%s/badge/tx/%s.svg' % (clean_orig, observation_id)
     out['signature_valid'] = verify_observation(candidate)['ok']
@@ -652,13 +753,16 @@ def _normalize_observation_row(item, clean_orig: str):
 
 
 def normalize_observations(root, options=None, *, origin: str = DEFAULT_ORIGIN, repo=None, pr=None,
-                           verdict=None, observer=None, limit: int = 20) -> dict:
+                           verdict=None, observer=None, agent=None, ecosystem=None, house=None, limit: int = 20) -> dict:
     if _is_obj(options):
         origin = options.get('origin', origin)
         repo = options.get('repo', repo)
         pr = options.get('pr', pr)
         verdict = options.get('verdict', verdict)
         observer = options.get('observer', observer)
+        agent = options.get('agent', agent)
+        ecosystem = options.get('ecosystem', ecosystem)
+        house = options.get('house', house)
         limit = options.get('limit', limit)
     j = root if _is_obj(root) else {}
     clean_orig = clean_origin(origin)
@@ -666,6 +770,9 @@ def normalize_observations(root, options=None, *, origin: str = DEFAULT_ORIGIN, 
     pr_filter = _clean_pr_filter(pr)
     verdict_filter = _clean_verdict_filter(verdict)
     observer_filter = _clean_handle_filter(observer, 'observer')
+    agent_filter = _clean_agent_filter(agent)
+    eco_filter = _clean_ecosystem_filter(ecosystem)
+    house_filter = _clean_handle_filter(house, 'house')
     max_rows = _clean_limit(limit)
     raw_list = (j['observations'] if isinstance(j.get('observations'), list)
                 else j['items'] if isinstance(j.get('items'), list)
@@ -679,6 +786,12 @@ def normalize_observations(root, options=None, *, origin: str = DEFAULT_ORIGIN, 
         rows = [r for r in rows if r['verdict'] == verdict_filter]
     if observer_filter:
         rows = [r for r in rows if r['observer_handle'] == observer_filter]
+    if agent_filter:
+        rows = [r for r in rows if r.get('agent_attribution') == agent_filter]
+    if eco_filter:
+        rows = [r for r in rows if r.get('ecosystem') == eco_filter]
+    if house_filter:
+        rows = [r for r in rows if r.get('house_handle') == house_filter]
     rows = rows[:max_rows]
     return {
         'protocol': OBSERVATION_PROTOCOL,
@@ -687,6 +800,9 @@ def normalize_observations(root, options=None, *, origin: str = DEFAULT_ORIGIN, 
         'pr_number': pr_filter,
         'verdict': verdict_filter,
         'observer': observer_filter,
+        'agent': agent_filter,
+        'ecosystem': eco_filter,
+        'house': house_filter,
         'limit': max_rows,
         'summary': {
             'total_count': len(rows),
@@ -699,13 +815,16 @@ def normalize_observations(root, options=None, *, origin: str = DEFAULT_ORIGIN, 
     }
 
 
-def fetch_observations(options=None, *, repo=None, pr=None, verdict=None, observer=None, limit: int = 20,
-                       origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+def fetch_observations(options=None, *, repo=None, pr=None, verdict=None, observer=None, agent=None,
+                       ecosystem=None, house=None, limit: int = 20, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
     if _is_obj(options):
         repo = options.get('repo', repo)
         pr = options.get('pr', pr)
         verdict = options.get('verdict', verdict)
         observer = options.get('observer', observer)
+        agent = options.get('agent', agent)
+        ecosystem = options.get('ecosystem', ecosystem)
+        house = options.get('house', house)
         limit = options.get('limit', limit)
         origin = options.get('origin', origin)
         opener = options.get('opener', opener)
@@ -715,6 +834,9 @@ def fetch_observations(options=None, *, repo=None, pr=None, verdict=None, observ
     pr_filter = _clean_pr_filter(pr)
     verdict_filter = _clean_verdict_filter(verdict)
     observer_filter = _clean_handle_filter(observer, 'observer')
+    agent_filter = _clean_agent_filter(agent)
+    eco_filter = _clean_ecosystem_filter(ecosystem)
+    house_filter = _clean_handle_filter(house, 'house')
     max_rows = _clean_limit(limit)
     qs = []
     if repo_filter:
@@ -725,6 +847,12 @@ def fetch_observations(options=None, *, repo=None, pr=None, verdict=None, observ
         qs.append('verdict=%s' % quote(verdict_filter, safe=''))
     if observer_filter:
         qs.append('observer=%s' % quote(observer_filter, safe=''))
+    if agent_filter:
+        qs.append('agent=%s' % quote(agent_filter, safe=''))
+    if eco_filter:
+        qs.append('ecosystem=%s' % quote(eco_filter, safe=''))
+    if house_filter:
+        qs.append('house=%s' % quote(house_filter, safe=''))
     qs.append('limit=%d' % max_rows)
     url = '%s/pilot/v1/gitbills/observations?%s' % (clean_orig, '&'.join(qs))
     res = request_json(url, timeout_s=30, opener=opener)
@@ -738,8 +866,9 @@ def fetch_observations(options=None, *, repo=None, pr=None, verdict=None, observ
         and not isinstance(j.get('rows'), list)
     ):
         fail('not_available', 'gitbills.com has no GitBills observations list yet.')
-    return normalize_observations(j, origin=clean_orig, repo=repo_filter, pr=pr_filter,
-                                  verdict=verdict_filter, observer=observer_filter, limit=max_rows)
+    return normalize_observations(j, origin=clean_orig, repo=repo_filter, pr=pr_filter, verdict=verdict_filter,
+                                  observer=observer_filter, agent=agent_filter, ecosystem=eco_filter,
+                                  house=house_filter, limit=max_rows)
 
 
 def verify_request_statement(req) -> str:
@@ -1183,19 +1312,176 @@ def fetch_verify_requests(options=None, *, status=None, repo=None, requester=Non
                                      requester=requester_filter, limit=max_rows)
 
 
+def _normalize_agent_leaderboard(raw_list, rows, clean_orig: str, agent_filter):
+    if isinstance(raw_list, list):
+        out = []
+        for item in raw_list:
+            if not _is_obj(item) or not isinstance(item.get('agent'), str) or item['agent'] not in AGENT_ATTRIBUTIONS:
+                continue
+            ag = item['agent']
+            if agent_filter and ag != agent_filter:
+                continue
+            distinct_prs = _bounded_int(item.get('distinct_prs'), 0, 10_000_000) or 0
+            proven_prs = _bounded_int(item.get('proven_prs'), 0, 10_000_000) or 0
+            taut_prs = _bounded_int(item.get('tautological_prs'), 0, 10_000_000) or 0
+            fail_prs = _bounded_int(item.get('fix_failed_prs'), 0, 10_000_000) or 0
+            grade_a_prs = _bounded_int(item.get('grade_a_prs'), 0, 10_000_000) or 0
+            corr_prs = _bounded_int(item.get('corroborated_2of2_prs'), 0, 10_000_000) or 0
+            raw_lbl = item.get('label')
+            label = display_text(js_trim(raw_lbl), 48) if isinstance(raw_lbl, str) and js_trim(raw_lbl) else AGENT_LABELS[ag]
+            expected_badge = '%s/badge/agent/%s.svg' % (clean_orig, ag)
+            b_url = item.get('badge_url')
+            badge_url = b_url if isinstance(b_url, str) and b_url.startswith('%s/badge/agent/' % clean_orig) else expected_badge
+            out.append({
+                'agent': ag,
+                'label': label,
+                'distinct_prs': distinct_prs,
+                'proven_prs': proven_prs,
+                'proven_pct': _pct_num(item.get('proven_pct'), _ratio_pct(proven_prs, distinct_prs)),
+                'tautological_prs': taut_prs,
+                'tautological_pct': _pct_num(item.get('tautological_pct'), _ratio_pct(taut_prs, distinct_prs)),
+                'fix_failed_prs': fail_prs,
+                'fix_failed_pct': _pct_num(item.get('fix_failed_pct'), _ratio_pct(fail_prs, distinct_prs)),
+                'grade_a_prs': grade_a_prs,
+                'grade_a_pct': _pct_num(item.get('grade_a_pct'), _ratio_pct(grade_a_prs, distinct_prs)),
+                'corroborated_2of2_prs': corr_prs,
+                'badge_url': badge_url,
+            })
+        out.sort(key=lambda a: (-a['distinct_prs'], a['agent']))
+        return out
+    by_agent: dict = {}
+    for r in rows:
+        ag = r.get('agent_attribution')
+        if not ag:
+            continue
+        key = '%s#%d' % (r['repo'] if r.get('repo') else 'local', r['pr_number'])
+        prs = by_agent.setdefault(ag, {})
+        entry = prs.setdefault(key, {'verdicts': set(), 'observers': set(), 'grade_a': False})
+        if r.get('verdict'):
+            entry['verdicts'].add(r['verdict'])
+        if r.get('observer_handle'):
+            entry['observers'].add(r['observer_handle'])
+        if r.get('risk_grade') == 'A':
+            entry['grade_a'] = True
+    out = []
+    for ag, prs in by_agent.items():
+        distinct_prs = len(prs)
+        proven_prs = taut_prs = fail_prs = grade_a_prs = corr_prs = 0
+        for p in prs.values():
+            if 'proven' in p['verdicts']:
+                proven_prs += 1
+            elif 'tautological_test' in p['verdicts']:
+                taut_prs += 1
+            elif 'fix_failed' in p['verdicts']:
+                fail_prs += 1
+            if p['grade_a']:
+                grade_a_prs += 1
+            if len(p['observers']) >= 2:
+                corr_prs += 1
+        out.append({
+            'agent': ag,
+            'label': AGENT_LABELS[ag],
+            'distinct_prs': distinct_prs,
+            'proven_prs': proven_prs,
+            'proven_pct': _ratio_pct(proven_prs, distinct_prs),
+            'tautological_prs': taut_prs,
+            'tautological_pct': _ratio_pct(taut_prs, distinct_prs),
+            'fix_failed_prs': fail_prs,
+            'fix_failed_pct': _ratio_pct(fail_prs, distinct_prs),
+            'grade_a_prs': grade_a_prs,
+            'grade_a_pct': _ratio_pct(grade_a_prs, distinct_prs),
+            'corroborated_2of2_prs': corr_prs,
+            'badge_url': '%s/badge/agent/%s.svg' % (clean_orig, ag),
+        })
+    out.sort(key=lambda a: (-a['distinct_prs'], a['agent']))
+    return out
+
+
+def _normalize_ecosystem_breakdown(raw_list, rows, eco_filter):
+    if isinstance(raw_list, list):
+        out = []
+        for item in raw_list:
+            if not _is_obj(item) or not isinstance(item.get('ecosystem'), str) or item['ecosystem'] not in OBSERVATION_ECOSYSTEMS:
+                continue
+            ec = item['ecosystem']
+            if eco_filter and ec != eco_filter:
+                continue
+            distinct_prs = _bounded_int(item.get('distinct_prs'), 0, 10_000_000) or 0
+            distinct_repos = _bounded_int(item.get('distinct_repos'), 0, 10_000_000) or 0
+            proven_prs = _bounded_int(item.get('proven_prs'), 0, 10_000_000) or 0
+            taut_prs = _bounded_int(item.get('tautological_prs'), 0, 10_000_000) or 0
+            fail_prs = _bounded_int(item.get('fix_failed_prs'), 0, 10_000_000) or 0
+            out.append({
+                'ecosystem': ec,
+                'distinct_prs': distinct_prs,
+                'distinct_repos': distinct_repos,
+                'proven_prs': proven_prs,
+                'proven_pct': _pct_num(item.get('proven_pct'), _ratio_pct(proven_prs, distinct_prs)),
+                'tautological_prs': taut_prs,
+                'tautological_pct': _pct_num(item.get('tautological_pct'), _ratio_pct(taut_prs, distinct_prs)),
+                'fix_failed_prs': fail_prs,
+                'fix_failed_pct': _pct_num(item.get('fix_failed_pct'), _ratio_pct(fail_prs, distinct_prs)),
+            })
+        out.sort(key=lambda e: (-e['distinct_prs'], e['ecosystem']))
+        return out
+    by_eco: dict = {}
+    for r in rows:
+        ec = r.get('ecosystem')
+        if not ec:
+            continue
+        bucket = by_eco.setdefault(ec, {'prs': {}, 'repos': set()})
+        if r.get('repo'):
+            bucket['repos'].add(r['repo'].lower())
+        key = '%s#%d' % (r['repo'] if r.get('repo') else 'local', r['pr_number'])
+        vset = bucket['prs'].setdefault(key, set())
+        if r.get('verdict'):
+            vset.add(r['verdict'])
+    out = []
+    for ec, bucket in by_eco.items():
+        distinct_prs = len(bucket['prs'])
+        proven_prs = taut_prs = fail_prs = 0
+        for verdicts in bucket['prs'].values():
+            if 'proven' in verdicts:
+                proven_prs += 1
+            elif 'tautological_test' in verdicts:
+                taut_prs += 1
+            elif 'fix_failed' in verdicts:
+                fail_prs += 1
+        out.append({
+            'ecosystem': ec,
+            'distinct_prs': distinct_prs,
+            'distinct_repos': len(bucket['repos']),
+            'proven_prs': proven_prs,
+            'proven_pct': _ratio_pct(proven_prs, distinct_prs),
+            'tautological_prs': taut_prs,
+            'tautological_pct': _ratio_pct(taut_prs, distinct_prs),
+            'fix_failed_prs': fail_prs,
+            'fix_failed_pct': _ratio_pct(fail_prs, distinct_prs),
+        })
+    out.sort(key=lambda e: (-e['distinct_prs'], e['ecosystem']))
+    return out
+
+
 def normalize_observatory(root, options=None, *, origin: str = DEFAULT_ORIGIN, verdict=None, repo=None,
-                          limit: int = 20) -> dict:
+                          agent=None, ecosystem=None, house=None, limit: int = 20) -> dict:
     if _is_obj(options):
         origin = options.get('origin', origin)
         verdict = options.get('verdict', verdict)
         repo = options.get('repo', repo)
+        agent = options.get('agent', agent)
+        ecosystem = options.get('ecosystem', ecosystem)
+        house = options.get('house', house)
         limit = options.get('limit', limit)
     j = root if _is_obj(root) else {}
     clean_orig = clean_origin(origin)
     repo_filter = clean_bill_repo(repo).lower() if repo is not None else None
     verdict_filter = _clean_verdict_filter(verdict)
+    agent_filter = _clean_agent_filter(agent)
+    eco_filter = _clean_ecosystem_filter(ecosystem)
+    house_filter = _clean_handle_filter(house, 'house')
     max_rows = _clean_limit(limit)
-    obs_view = normalize_observations(j, origin=clean_orig, repo=repo_filter, verdict=verdict_filter, limit=max_rows)
+    obs_view = normalize_observations(j, origin=clean_orig, repo=repo_filter, verdict=verdict_filter,
+                                      agent=agent_filter, ecosystem=eco_filter, house=house_filter, limit=max_rows)
     rows = obs_view['observations']
     raw_reqs = (j['open_verify_requests'] if isinstance(j.get('open_verify_requests'), list)
                 else j['verify_requests'] if isinstance(j.get('verify_requests'), list)
@@ -1204,6 +1490,8 @@ def normalize_observatory(root, options=None, *, origin: str = DEFAULT_ORIGIN, v
     srv = j['summary'] if _is_obj(j.get('summary')) else (j['stats'] if _is_obj(j.get('stats')) else {})
     distinct_repos = len({r['repo'] for r in rows if r['repo']})
     distinct_observers = len({r['observer_handle'] for r in rows if r['observer_handle']})
+    agent_leaderboard = _normalize_agent_leaderboard(j.get('agent_leaderboard'), rows, clean_orig, agent_filter)
+    ecosystem_breakdown = _normalize_ecosystem_breakdown(j.get('ecosystem_breakdown'), rows, eco_filter)
 
     def pick(val, fallback):
         b = _bounded_int(val, 0, 10_000_000)
@@ -1214,6 +1502,9 @@ def normalize_observatory(root, options=None, *, origin: str = DEFAULT_ORIGIN, v
         'origin': clean_orig,
         'repo': repo_filter,
         'verdict': verdict_filter,
+        'agent': agent_filter,
+        'ecosystem': eco_filter,
+        'house': house_filter,
         'limit': max_rows,
         'summary': {
             'total_observations': pick(_first_not_none(srv.get('total_observations'), srv.get('total_count')), len(rows)),
@@ -1229,16 +1520,21 @@ def normalize_observatory(root, options=None, *, origin: str = DEFAULT_ORIGIN, v
             'distinct_observers': pick(srv.get('distinct_observers'), distinct_observers),
             'open_verify_requests': pick(srv.get('open_verify_requests'), req_view['summary']['open_count']),
         },
+        'agent_leaderboard': agent_leaderboard,
+        'ecosystem_breakdown': ecosystem_breakdown,
         'observations': rows,
         'verify_requests': req_view['verify_requests'],
     }
 
 
-def fetch_observatory(options=None, *, verdict=None, repo=None, limit: int = 20,
-                      origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+def fetch_observatory(options=None, *, verdict=None, repo=None, agent=None, ecosystem=None, house=None,
+                      limit: int = 20, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
     if _is_obj(options):
         verdict = options.get('verdict', verdict)
         repo = options.get('repo', repo)
+        agent = options.get('agent', agent)
+        ecosystem = options.get('ecosystem', ecosystem)
+        house = options.get('house', house)
         limit = options.get('limit', limit)
         origin = options.get('origin', origin)
         opener = options.get('opener', opener)
@@ -1246,12 +1542,21 @@ def fetch_observatory(options=None, *, verdict=None, repo=None, limit: int = 20,
     host = urlsplit(clean_orig).netloc
     repo_filter = clean_bill_repo(repo).lower() if repo is not None else None
     verdict_filter = _clean_verdict_filter(verdict)
+    agent_filter = _clean_agent_filter(agent)
+    eco_filter = _clean_ecosystem_filter(ecosystem)
+    house_filter = _clean_handle_filter(house, 'house')
     max_rows = _clean_limit(limit)
     qs = []
     if verdict_filter:
         qs.append('verdict=%s' % quote(verdict_filter, safe=''))
     if repo_filter:
         qs.append('repo=%s' % quote(repo_filter, safe=''))
+    if agent_filter:
+        qs.append('agent=%s' % quote(agent_filter, safe=''))
+    if eco_filter:
+        qs.append('ecosystem=%s' % quote(eco_filter, safe=''))
+    if house_filter:
+        qs.append('house=%s' % quote(house_filter, safe=''))
     qs.append('limit=%d' % max_rows)
     url = '%s/pilot/v1/gitbills/observatory?%s' % (clean_orig, '&'.join(qs))
     res = request_json(url, timeout_s=30, opener=opener)
@@ -1266,14 +1571,17 @@ def fetch_observatory(options=None, *, verdict=None, repo=None, limit: int = 20,
             and not _is_obj(j.get('stats'))
         ):
             fail('not_available', 'gitbills.com has no GitBills observatory yet.')
-        return normalize_observatory(j, origin=clean_orig, verdict=verdict_filter, repo=repo_filter, limit=max_rows)
+        return normalize_observatory(j, origin=clean_orig, verdict=verdict_filter, repo=repo_filter,
+                                     agent=agent_filter, ecosystem=eco_filter, house=house_filter, limit=max_rows)
     if res['status'] != 404:
         _http_fail(res['status'], host, 'GitBills observatory')
     try:
-        obs_view = fetch_observations(repo=repo_filter, verdict=verdict_filter, limit=max_rows,
+        obs_view = fetch_observations(repo=repo_filter, verdict=verdict_filter, agent=agent_filter,
+                                      ecosystem=eco_filter, house=house_filter, limit=max_rows,
                                       origin=clean_orig, opener=opener)
         return normalize_observatory({'observations': obs_view['observations']}, origin=clean_orig,
-                                     verdict=verdict_filter, repo=repo_filter, limit=max_rows)
+                                     verdict=verdict_filter, repo=repo_filter, agent=agent_filter,
+                                     ecosystem=eco_filter, house=house_filter, limit=max_rows)
     except GitBillsError as e:
         if e.code == 'not_found':
             fail('not_found', 'GitBills observatory was not found on %s.' % host)
@@ -1287,6 +1595,12 @@ def format_observatory_terminal(view: dict) -> str:
         filters.append(view['repo'])
     if view.get('verdict'):
         filters.append('verdict=%s' % view['verdict'])
+    if view.get('agent'):
+        filters.append('agent=%s' % view['agent'])
+    if view.get('ecosystem'):
+        filters.append('ecosystem=%s' % view['ecosystem'])
+    if view.get('house'):
+        filters.append('house=@%s' % view['house'])
     note = (' [%s]' % ', '.join(filters)) if filters else ''
     lines = [
         'GitBills Execution Observatory (%s)%s: %d observation(s) (proven: %d, tautological: %d, fix_failed: %d)' % (
@@ -1296,6 +1610,16 @@ def format_observatory_terminal(view: dict) -> str:
             s['bwrap_count'], s['docker_count'], s['worktree_count'],
             s['distinct_repos'], s['distinct_observers'], s['open_verify_requests']),
     ]
+    if isinstance(view.get('agent_leaderboard'), list) and view['agent_leaderboard']:
+        lines.append('  Agent Leaderboard:')
+        for a in view['agent_leaderboard']:
+            lines.append('    %s (%s): %d PR(s), %s%% proven, %s%% tautological, %s%% grade A' % (
+                a['label'], a['agent'], a['distinct_prs'], a['proven_pct'], a['tautological_pct'], a['grade_a_pct']))
+    if isinstance(view.get('ecosystem_breakdown'), list) and view['ecosystem_breakdown']:
+        lines.append('  Ecosystem Breakdown:')
+        for e in view['ecosystem_breakdown']:
+            lines.append('    %s: %d PR(s) across %d repo(s), %s%% proven, %s%% tautological' % (
+                e['ecosystem'], e['distinct_prs'], e['distinct_repos'], e['proven_pct'], e['tautological_pct']))
     if not view['observations']:
         lines.append('  No matching execution observations recorded yet.')
         return '\n'.join(lines)

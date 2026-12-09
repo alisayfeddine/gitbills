@@ -50,6 +50,18 @@ inputs:
     description: "Allow prove-command to run on pull requests from external forks (default: false, fork-safe RCE protection)."
     required: false
     default: "false"
+  sandbox:
+    description: "Sandbox mode for prove-command execution: auto (bwrap --unshare-net when available on Linux), bwrap (require Bubblewrap isolation), or none."
+    required: false
+    default: "auto"
+  fail-on-tautological:
+    description: "Fail the PR gate if prove-command returns tautological_test (the test passed before the fix)."
+    required: false
+    default: "true"
+  require-linked-issue:
+    description: "Require a linked issue reference (#123 or GitHub /issues/123) in the PR title or body (emits missing_linked_issue policy violation if absent)."
+    required: false
+    default: "false"
 
 outputs:
   verdict:
@@ -104,3 +116,6 @@ runs:
         GITBILLS_PROVE_COMMAND: ${{ inputs.prove-command }}
         GITBILLS_PROVE_TIMEOUT: ${{ inputs.prove-timeout }}
         GITBILLS_ALLOW_FORK_PROVE: ${{ inputs.allow-fork-prove }}
+        GITBILLS_SANDBOX: ${{ inputs.sandbox }}
+        GITBILLS_FAIL_ON_TAUTOLOGICAL: ${{ inputs.fail-on-tautological }}
+        GITBILLS_REQUIRE_LINKED_ISSUE: ${{ inputs.require-linked-issue }}

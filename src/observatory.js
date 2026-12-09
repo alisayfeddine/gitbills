@@ -15,6 +15,20 @@ export const OBSERVATION_PROTOCOL = 'gitbills-observation/1';
 export const OBSERVATION_ID_RE = /^gbo_[0-9a-f]{16}$/;
 export const OBSERVATION_SANDBOX_MODES = Object.freeze(['bwrap-no-net', 'docker-no-net', 'worktree']);
 export const OBSERVATION_VERDICTS = Object.freeze(['proven', 'tautological_test', 'fix_failed']);
+export const AGENT_ATTRIBUTIONS = Object.freeze(['human', 'claude', 'codex', 'copilot', 'cursor', 'devin', 'sweep', 'hermes', 'bot_other', 'unknown']);
+export const OBSERVATION_ECOSYSTEMS = Object.freeze(['python', 'javascript', 'typescript', 'rust', 'go', 'other']);
+export const AGENT_LABELS = Object.freeze({
+  human: 'Human',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  copilot: 'GitHub Copilot',
+  cursor: 'Cursor',
+  devin: 'Devin',
+  sweep: 'Sweep',
+  hermes: 'Hermes',
+  bot_other: 'Other Bot',
+  unknown: 'Unknown',
+});
 export const OBSERVATORY_PROTOCOL = 'gitbills-observatory/1';
 
 export const VERIFY_REQUEST_PROTOCOL = 'gitbills-verify-request/1';
@@ -273,6 +287,26 @@ export function signObservation(fields, secretKey = null, signOptions = {}) {
     if (!safeInt(fields.signal_count, 0, 100_000)) fail('invalid_field', 'invalid signal_count');
     extras.signal_count = fields.signal_count;
   }
+  const rawAgent = fields.agent_attribution ?? fields.agentAttribution;
+  if (rawAgent !== undefined && rawAgent !== null) {
+    if (typeof rawAgent !== 'string' || !AGENT_ATTRIBUTIONS.includes(rawAgent)) {
+      fail('invalid_field', `agent_attribution must be one of ${AGENT_ATTRIBUTIONS.join(', ')}`);
+    }
+    extras.agent_attribution = rawAgent;
+  }
+  if (fields.ecosystem !== undefined && fields.ecosystem !== null) {
+    if (typeof fields.ecosystem !== 'string' || !OBSERVATION_ECOSYSTEMS.includes(fields.ecosystem)) {
+      fail('invalid_field', `ecosystem must be one of ${OBSERVATION_ECOSYSTEMS.join(', ')}`);
+    }
+    extras.ecosystem = fields.ecosystem;
+  }
+  const rawHouse = fields.house_handle ?? fields.houseHandle;
+  if (rawHouse !== undefined && rawHouse !== null) {
+    if (typeof rawHouse !== 'string' || !HANDLE_RE.test(rawHouse)) {
+      fail('invalid_field', 'house_handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+    }
+    extras.house_handle = rawHouse;
+  }
   return {...draft, ...extras, signature: sig};
 }
 
@@ -325,6 +359,11 @@ export function createObservationFromProof(proofResult, identity, opts = {}) {
     pass_after_exit: paExit,
     risk_grade: proof.preflight?.risk_grade,
     created_at: opts.created_at ?? opts.createdAt,
+    ...(opts.agent_attribution !== undefined || opts.agentAttribution !== undefined
+      ? {agent_attribution: opts.agent_attribution ?? opts.agentAttribution} : {}),
+    ...(opts.ecosystem !== undefined ? {ecosystem: opts.ecosystem} : {}),
+    ...(opts.house_handle !== undefined || opts.houseHandle !== undefined
+      ? {house_handle: opts.house_handle ?? opts.houseHandle} : {}),
   }, sk, {
     deterministic: opts.deterministic === true,
     ...(opts.randomBytes ? {randomBytes: opts.randomBytes} : {}),
@@ -413,6 +452,18 @@ export function verifyObservation(input) {
   if (o.tests_collected !== undefined && o.tests_collected !== null && !safeInt(o.tests_collected, 0, 1_000_000)) {
     return {protocol: OBSERVATION_PROTOCOL, ok: false, reason: 'invalid_tests_collected'};
   }
+  if (o.agent_attribution !== undefined && o.agent_attribution !== null
+    && (typeof o.agent_attribution !== 'string' || !AGENT_ATTRIBUTIONS.includes(o.agent_attribution))) {
+    return {protocol: OBSERVATION_PROTOCOL, ok: false, reason: 'invalid_agent_attribution'};
+  }
+  if (o.ecosystem !== undefined && o.ecosystem !== null
+    && (typeof o.ecosystem !== 'string' || !OBSERVATION_ECOSYSTEMS.includes(o.ecosystem))) {
+    return {protocol: OBSERVATION_PROTOCOL, ok: false, reason: 'invalid_ecosystem'};
+  }
+  if (o.house_handle !== undefined && o.house_handle !== null
+    && (typeof o.house_handle !== 'string' || !HANDLE_RE.test(o.house_handle))) {
+    return {protocol: OBSERVATION_PROTOCOL, ok: false, reason: 'invalid_house_handle'};
+  }
   if (typeof o.signature !== 'string' || !SIG_RE.test(o.signature)) {
     return {protocol: OBSERVATION_PROTOCOL, ok: false, reason: 'invalid_signature'};
   }
@@ -442,6 +493,9 @@ export function verifyObservation(input) {
     pass_after_exit: o.pass_after_exit,
     risk_grade: o.risk_grade,
     created_at: o.created_at,
+    ...(o.agent_attribution !== undefined && o.agent_attribution !== null ? {agent_attribution: o.agent_attribution} : {}),
+    ...(o.ecosystem !== undefined && o.ecosystem !== null ? {ecosystem: o.ecosystem} : {}),
+    ...(o.house_handle !== undefined && o.house_handle !== null ? {house_handle: o.house_handle} : {}),
   };
 }
 
@@ -505,6 +559,34 @@ function cleanVerdictFilter(raw) {
   return raw;
 }
 
+function cleanAgentFilter(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!AGENT_ATTRIBUTIONS.includes(s)) {
+    fail('invalid_field', `agent must be one of ${AGENT_ATTRIBUTIONS.join(', ')}`);
+  }
+  return s;
+}
+
+function cleanEcosystemFilter(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!OBSERVATION_ECOSYSTEMS.includes(s)) {
+    fail('invalid_field', `ecosystem must be one of ${OBSERVATION_ECOSYSTEMS.join(', ')}`);
+  }
+  return s;
+}
+
+function pctNum(v, fallback = 0) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 100) return fallback;
+  return Math.round(v * 100) / 100;
+}
+
+function ratioPct(part, total) {
+  if (!total) return 0;
+  return Math.round((part / total) * 10000) / 100;
+}
+
 function cleanLimit(raw) {
   if (raw === null || raw === undefined) return 20;
   if (!safeInt(raw, 1, 100)) fail('invalid_field', 'limit must be a whole number from 1 to 100');
@@ -560,8 +642,15 @@ function normalizeObservationRow(item, cleanOrig) {
     created_at: createdAt,
     signature,
   };
+  const agentAttribution = typeof o.agent_attribution === 'string' && AGENT_ATTRIBUTIONS.includes(o.agent_attribution)
+    ? o.agent_attribution : null;
+  const ecosystem = typeof o.ecosystem === 'string' && OBSERVATION_ECOSYSTEMS.includes(o.ecosystem) ? o.ecosystem : null;
+  const houseHandle = typeof o.house_handle === 'string' && HANDLE_RE.test(o.house_handle) ? o.house_handle : null;
   return {
     ...candidate,
+    ...(agentAttribution ? {agent_attribution: agentAttribution} : {}),
+    ...(ecosystem ? {ecosystem} : {}),
+    ...(houseHandle ? {house_handle: houseHandle} : {}),
     tx_url: `${cleanOrig}/tx/${observationId}`,
     badge_url: `${cleanOrig}/badge/tx/${observationId}.svg`,
     signature_valid: verifyObservation(candidate).ok,
@@ -569,13 +658,16 @@ function normalizeObservationRow(item, cleanOrig) {
 }
 
 export function normalizeObservations(root, {origin = DEFAULT_ORIGIN, repo = null, pr = null, verdict = null,
-  observer = null, limit = 20} = {}) {
+  observer = null, agent = null, ecosystem = null, house = null, limit = 20} = {}) {
   const j = isObj(root) ? root : {};
   const cleanOrig = cleanOrigin(origin);
   const repoFilter = repo !== null && repo !== undefined ? cleanBillRepo(repo).toLowerCase() : null;
   const prFilter = cleanPrFilter(pr);
   const verdictFilter = cleanVerdictFilter(verdict);
   const observerFilter = cleanHandleFilter(observer, 'observer');
+  const agentFilter = cleanAgentFilter(agent);
+  const ecoFilter = cleanEcosystemFilter(ecosystem);
+  const houseFilter = cleanHandleFilter(house, 'house');
   const maxRows = cleanLimit(limit);
   const rawList = Array.isArray(j.observations) ? j.observations
     : Array.isArray(j.items) ? j.items
@@ -585,6 +677,9 @@ export function normalizeObservations(root, {origin = DEFAULT_ORIGIN, repo = nul
   if (prFilter !== null) rows = rows.filter(r => r.pr_number === prFilter);
   if (verdictFilter) rows = rows.filter(r => r.verdict === verdictFilter);
   if (observerFilter) rows = rows.filter(r => r.observer_handle === observerFilter);
+  if (agentFilter) rows = rows.filter(r => r.agent_attribution === agentFilter);
+  if (ecoFilter) rows = rows.filter(r => r.ecosystem === ecoFilter);
+  if (houseFilter) rows = rows.filter(r => r.house_handle === houseFilter);
   rows = rows.slice(0, maxRows);
   return {
     protocol: OBSERVATION_PROTOCOL,
@@ -593,6 +688,9 @@ export function normalizeObservations(root, {origin = DEFAULT_ORIGIN, repo = nul
     pr_number: prFilter,
     verdict: verdictFilter,
     observer: observerFilter,
+    agent: agentFilter,
+    ecosystem: ecoFilter,
+    house: houseFilter,
     limit: maxRows,
     summary: {
       total_count: rows.length,
@@ -605,20 +703,26 @@ export function normalizeObservations(root, {origin = DEFAULT_ORIGIN, repo = nul
   };
 }
 
-export async function fetchObservations({repo = null, pr = null, verdict = null, observer = null, limit = 20,
-  origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
+export async function fetchObservations({repo = null, pr = null, verdict = null, observer = null, agent = null,
+  ecosystem = null, house = null, limit = 20, origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
   const cleanOrig = cleanOrigin(origin);
   const host = new URL(cleanOrig).host;
   const repoFilter = repo !== null && repo !== undefined ? cleanBillRepo(repo).toLowerCase() : null;
   const prFilter = cleanPrFilter(pr);
   const verdictFilter = cleanVerdictFilter(verdict);
   const observerFilter = cleanHandleFilter(observer, 'observer');
+  const agentFilter = cleanAgentFilter(agent);
+  const ecoFilter = cleanEcosystemFilter(ecosystem);
+  const houseFilter = cleanHandleFilter(house, 'house');
   const maxRows = cleanLimit(limit);
   const qs = [];
   if (repoFilter) qs.push(`repo=${encodeURIComponent(repoFilter)}`);
   if (prFilter !== null) qs.push(`pr=${encodeURIComponent(String(prFilter))}`);
   if (verdictFilter) qs.push(`verdict=${encodeURIComponent(verdictFilter)}`);
   if (observerFilter) qs.push(`observer=${encodeURIComponent(observerFilter)}`);
+  if (agentFilter) qs.push(`agent=${encodeURIComponent(agentFilter)}`);
+  if (ecoFilter) qs.push(`ecosystem=${encodeURIComponent(ecoFilter)}`);
+  if (houseFilter) qs.push(`house=${encodeURIComponent(houseFilter)}`);
   qs.push(`limit=${maxRows}`);
   const url = `${cleanOrig}/pilot/v1/gitbills/observations?${qs.join('&')}`;
   const res = await requestJson(url, {fetchImpl, timeoutMs: 30_000});
@@ -631,7 +735,7 @@ export async function fetchObservations({repo = null, pr = null, verdict = null,
     fail('not_available', 'gitbills.com has no GitBills observations list yet.');
   }
   return normalizeObservations(j, {origin: cleanOrig, repo: repoFilter, pr: prFilter, verdict: verdictFilter,
-    observer: observerFilter, limit: maxRows});
+    observer: observerFilter, agent: agentFilter, ecosystem: ecoFilter, house: houseFilter, limit: maxRows});
 }
 
 export function verifyRequestStatement(req) {
@@ -1014,13 +1118,153 @@ export async function fetchVerifyRequests({status = null, repo = null, requester
     requester: requesterFilter, limit: maxRows});
 }
 
-export function normalizeObservatory(root, {origin = DEFAULT_ORIGIN, verdict = null, repo = null, limit = 20} = {}) {
+function normalizeAgentLeaderboard(rawList, rows, cleanOrig, agentFilter) {
+  if (Array.isArray(rawList)) {
+    const out = [];
+    for (const item of rawList) {
+      if (!isObj(item) || typeof item.agent !== 'string' || !AGENT_ATTRIBUTIONS.includes(item.agent)) continue;
+      if (agentFilter && item.agent !== agentFilter) continue;
+      const distinctPrs = boundedInt(item.distinct_prs, 0, 10_000_000) ?? 0;
+      const provenPrs = boundedInt(item.proven_prs, 0, 10_000_000) ?? 0;
+      const tautPrs = boundedInt(item.tautological_prs, 0, 10_000_000) ?? 0;
+      const failPrs = boundedInt(item.fix_failed_prs, 0, 10_000_000) ?? 0;
+      const gradeAPrs = boundedInt(item.grade_a_prs, 0, 10_000_000) ?? 0;
+      const corrPrs = boundedInt(item.corroborated_2of2_prs, 0, 10_000_000) ?? 0;
+      const label = typeof item.label === 'string' && item.label.trim() ? displayText(item.label.trim(), 48) : AGENT_LABELS[item.agent];
+      const expectedBadge = `${cleanOrig}/badge/agent/${item.agent}.svg`;
+      const badgeUrl = typeof item.badge_url === 'string' && item.badge_url.startsWith(`${cleanOrig}/badge/agent/`)
+        ? item.badge_url : expectedBadge;
+      out.push({
+        agent: item.agent,
+        label,
+        distinct_prs: distinctPrs,
+        proven_prs: provenPrs,
+        proven_pct: pctNum(item.proven_pct, ratioPct(provenPrs, distinctPrs)),
+        tautological_prs: tautPrs,
+        tautological_pct: pctNum(item.tautological_pct, ratioPct(tautPrs, distinctPrs)),
+        fix_failed_prs: failPrs,
+        fix_failed_pct: pctNum(item.fix_failed_pct, ratioPct(failPrs, distinctPrs)),
+        grade_a_prs: gradeAPrs,
+        grade_a_pct: pctNum(item.grade_a_pct, ratioPct(gradeAPrs, distinctPrs)),
+        corroborated_2of2_prs: corrPrs,
+        badge_url: badgeUrl,
+      });
+    }
+    return out.sort((a, b) => (b.distinct_prs - a.distinct_prs) || (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0));
+  }
+  const byAgent = new Map();
+  for (const r of rows) {
+    if (!r.agent_attribution) continue;
+    const key = `${r.repo ?? 'local'}#${r.pr_number}`;
+    if (!byAgent.has(r.agent_attribution)) byAgent.set(r.agent_attribution, new Map());
+    const prs = byAgent.get(r.agent_attribution);
+    if (!prs.has(key)) prs.set(key, {verdicts: new Set(), observers: new Set(), gradeA: false});
+    const entry = prs.get(key);
+    if (r.verdict) entry.verdicts.add(r.verdict);
+    if (r.observer_handle) entry.observers.add(r.observer_handle);
+    if (r.risk_grade === 'A') entry.gradeA = true;
+  }
+  const out = [];
+  for (const [agent, prs] of byAgent.entries()) {
+    const distinctPrs = prs.size;
+    let provenPrs = 0, tautPrs = 0, failPrs = 0, gradeAPrs = 0, corrPrs = 0;
+    for (const p of prs.values()) {
+      if (p.verdicts.has('proven')) provenPrs++;
+      else if (p.verdicts.has('tautological_test')) tautPrs++;
+      else if (p.verdicts.has('fix_failed')) failPrs++;
+      if (p.gradeA) gradeAPrs++;
+      if (p.observers.size >= 2) corrPrs++;
+    }
+    out.push({
+      agent,
+      label: AGENT_LABELS[agent],
+      distinct_prs: distinctPrs,
+      proven_prs: provenPrs,
+      proven_pct: ratioPct(provenPrs, distinctPrs),
+      tautological_prs: tautPrs,
+      tautological_pct: ratioPct(tautPrs, distinctPrs),
+      fix_failed_prs: failPrs,
+      fix_failed_pct: ratioPct(failPrs, distinctPrs),
+      grade_a_prs: gradeAPrs,
+      grade_a_pct: ratioPct(gradeAPrs, distinctPrs),
+      corroborated_2of2_prs: corrPrs,
+      badge_url: `${cleanOrig}/badge/agent/${agent}.svg`,
+    });
+  }
+  return out.sort((a, b) => (b.distinct_prs - a.distinct_prs) || (a.agent < b.agent ? -1 : a.agent > b.agent ? 1 : 0));
+}
+
+function normalizeEcosystemBreakdown(rawList, rows, ecoFilter) {
+  if (Array.isArray(rawList)) {
+    const out = [];
+    for (const item of rawList) {
+      if (!isObj(item) || typeof item.ecosystem !== 'string' || !OBSERVATION_ECOSYSTEMS.includes(item.ecosystem)) continue;
+      if (ecoFilter && item.ecosystem !== ecoFilter) continue;
+      const distinctPrs = boundedInt(item.distinct_prs, 0, 10_000_000) ?? 0;
+      const distinctRepos = boundedInt(item.distinct_repos, 0, 10_000_000) ?? 0;
+      const provenPrs = boundedInt(item.proven_prs, 0, 10_000_000) ?? 0;
+      const tautPrs = boundedInt(item.tautological_prs, 0, 10_000_000) ?? 0;
+      const failPrs = boundedInt(item.fix_failed_prs, 0, 10_000_000) ?? 0;
+      out.push({
+        ecosystem: item.ecosystem,
+        distinct_prs: distinctPrs,
+        distinct_repos: distinctRepos,
+        proven_prs: provenPrs,
+        proven_pct: pctNum(item.proven_pct, ratioPct(provenPrs, distinctPrs)),
+        tautological_prs: tautPrs,
+        tautological_pct: pctNum(item.tautological_pct, ratioPct(tautPrs, distinctPrs)),
+        fix_failed_prs: failPrs,
+        fix_failed_pct: pctNum(item.fix_failed_pct, ratioPct(failPrs, distinctPrs)),
+      });
+    }
+    return out.sort((a, b) => (b.distinct_prs - a.distinct_prs) || (a.ecosystem < b.ecosystem ? -1 : a.ecosystem > b.ecosystem ? 1 : 0));
+  }
+  const byEco = new Map();
+  for (const r of rows) {
+    if (!r.ecosystem) continue;
+    if (!byEco.has(r.ecosystem)) byEco.set(r.ecosystem, {prs: new Map(), repos: new Set()});
+    const bucket = byEco.get(r.ecosystem);
+    if (r.repo) bucket.repos.add(r.repo.toLowerCase());
+    const key = `${r.repo ?? 'local'}#${r.pr_number}`;
+    if (!bucket.prs.has(key)) bucket.prs.set(key, new Set());
+    if (r.verdict) bucket.prs.get(key).add(r.verdict);
+  }
+  const out = [];
+  for (const [ecosystem, bucket] of byEco.entries()) {
+    const distinctPrs = bucket.prs.size;
+    let provenPrs = 0, tautPrs = 0, failPrs = 0;
+    for (const verdicts of bucket.prs.values()) {
+      if (verdicts.has('proven')) provenPrs++;
+      else if (verdicts.has('tautological_test')) tautPrs++;
+      else if (verdicts.has('fix_failed')) failPrs++;
+    }
+    out.push({
+      ecosystem,
+      distinct_prs: distinctPrs,
+      distinct_repos: bucket.repos.size,
+      proven_prs: provenPrs,
+      proven_pct: ratioPct(provenPrs, distinctPrs),
+      tautological_prs: tautPrs,
+      tautological_pct: ratioPct(tautPrs, distinctPrs),
+      fix_failed_prs: failPrs,
+      fix_failed_pct: ratioPct(failPrs, distinctPrs),
+    });
+  }
+  return out.sort((a, b) => (b.distinct_prs - a.distinct_prs) || (a.ecosystem < b.ecosystem ? -1 : a.ecosystem > b.ecosystem ? 1 : 0));
+}
+
+export function normalizeObservatory(root, {origin = DEFAULT_ORIGIN, verdict = null, repo = null, agent = null,
+  ecosystem = null, house = null, limit = 20} = {}) {
   const j = isObj(root) ? root : {};
   const cleanOrig = cleanOrigin(origin);
   const repoFilter = repo !== null && repo !== undefined ? cleanBillRepo(repo).toLowerCase() : null;
   const verdictFilter = cleanVerdictFilter(verdict);
+  const agentFilter = cleanAgentFilter(agent);
+  const ecoFilter = cleanEcosystemFilter(ecosystem);
+  const houseFilter = cleanHandleFilter(house, 'house');
   const maxRows = cleanLimit(limit);
-  const obsView = normalizeObservations(j, {origin: cleanOrig, repo: repoFilter, verdict: verdictFilter, limit: maxRows});
+  const obsView = normalizeObservations(j, {origin: cleanOrig, repo: repoFilter, verdict: verdictFilter,
+    agent: agentFilter, ecosystem: ecoFilter, house: houseFilter, limit: maxRows});
   const rows = obsView.observations;
   const rawReqs = Array.isArray(j.open_verify_requests) ? j.open_verify_requests
     : Array.isArray(j.verify_requests) ? j.verify_requests
@@ -1029,11 +1273,16 @@ export function normalizeObservatory(root, {origin = DEFAULT_ORIGIN, verdict = n
   const srv = isObj(j.summary) ? j.summary : isObj(j.stats) ? j.stats : {};
   const distinctRepos = new Set(rows.map(r => r.repo).filter(Boolean)).size;
   const distinctObservers = new Set(rows.map(r => r.observer_handle).filter(Boolean)).size;
+  const agentLeaderboard = normalizeAgentLeaderboard(j.agent_leaderboard, rows, cleanOrig, agentFilter);
+  const ecosystemBreakdown = normalizeEcosystemBreakdown(j.ecosystem_breakdown, rows, ecoFilter);
   return {
     protocol: OBSERVATORY_PROTOCOL,
     origin: cleanOrig,
     repo: repoFilter,
     verdict: verdictFilter,
+    agent: agentFilter,
+    ecosystem: ecoFilter,
+    house: houseFilter,
     limit: maxRows,
     summary: {
       total_observations: boundedInt(srv.total_observations ?? srv.total_count, 0, 10_000_000) ?? rows.length,
@@ -1048,21 +1297,29 @@ export function normalizeObservatory(root, {origin = DEFAULT_ORIGIN, verdict = n
       distinct_observers: boundedInt(srv.distinct_observers, 0, 10_000_000) ?? distinctObservers,
       open_verify_requests: boundedInt(srv.open_verify_requests, 0, 10_000_000) ?? reqView.summary.open_count,
     },
+    agent_leaderboard: agentLeaderboard,
+    ecosystem_breakdown: ecosystemBreakdown,
     observations: rows,
     verify_requests: reqView.verify_requests,
   };
 }
 
-export async function fetchObservatory({verdict = null, repo = null, limit = 20, origin = DEFAULT_ORIGIN,
-  fetchImpl = globalThis.fetch} = {}) {
+export async function fetchObservatory({verdict = null, repo = null, agent = null, ecosystem = null, house = null,
+  limit = 20, origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
   const cleanOrig = cleanOrigin(origin);
   const host = new URL(cleanOrig).host;
   const repoFilter = repo !== null && repo !== undefined ? cleanBillRepo(repo).toLowerCase() : null;
   const verdictFilter = cleanVerdictFilter(verdict);
+  const agentFilter = cleanAgentFilter(agent);
+  const ecoFilter = cleanEcosystemFilter(ecosystem);
+  const houseFilter = cleanHandleFilter(house, 'house');
   const maxRows = cleanLimit(limit);
   const qs = [];
   if (verdictFilter) qs.push(`verdict=${encodeURIComponent(verdictFilter)}`);
   if (repoFilter) qs.push(`repo=${encodeURIComponent(repoFilter)}`);
+  if (agentFilter) qs.push(`agent=${encodeURIComponent(agentFilter)}`);
+  if (ecoFilter) qs.push(`ecosystem=${encodeURIComponent(ecoFilter)}`);
+  if (houseFilter) qs.push(`house=${encodeURIComponent(houseFilter)}`);
   qs.push(`limit=${maxRows}`);
   const url = `${cleanOrig}/pilot/v1/gitbills/observatory?${qs.join('&')}`;
   const res = await requestJson(url, {fetchImpl, timeoutMs: 30_000});
@@ -1073,13 +1330,15 @@ export async function fetchObservatory({verdict = null, repo = null, limit = 20,
       || (!Array.isArray(j.observations) && !isObj(j.summary) && !isObj(j.stats))) {
       fail('not_available', 'gitbills.com has no GitBills observatory yet.');
     }
-    return normalizeObservatory(j, {origin: cleanOrig, verdict: verdictFilter, repo: repoFilter, limit: maxRows});
+    return normalizeObservatory(j, {origin: cleanOrig, verdict: verdictFilter, repo: repoFilter, agent: agentFilter,
+      ecosystem: ecoFilter, house: houseFilter, limit: maxRows});
   }
   if (res.status !== 404) httpFail(res.status, host, 'GitBills observatory');
   try {
-    const obsView = await fetchObservations({repo: repoFilter, verdict: verdictFilter, limit: maxRows, origin: cleanOrig, fetchImpl});
+    const obsView = await fetchObservations({repo: repoFilter, verdict: verdictFilter, agent: agentFilter,
+      ecosystem: ecoFilter, house: houseFilter, limit: maxRows, origin: cleanOrig, fetchImpl});
     return normalizeObservatory({observations: obsView.observations}, {origin: cleanOrig, verdict: verdictFilter,
-      repo: repoFilter, limit: maxRows});
+      repo: repoFilter, agent: agentFilter, ecosystem: ecoFilter, house: houseFilter, limit: maxRows});
   } catch (e) {
     if (e instanceof GitBillsError && e.code === 'not_found') {
       fail('not_found', `GitBills observatory was not found on ${host}.`);
@@ -1090,7 +1349,8 @@ export async function fetchObservatory({verdict = null, repo = null, limit = 20,
 
 export function formatObservatoryTerminal(view) {
   const s = view.summary;
-  const filters = [view.repo, view.verdict && `verdict=${view.verdict}`].filter(Boolean);
+  const filters = [view.repo, view.verdict && `verdict=${view.verdict}`, view.agent && `agent=${view.agent}`,
+    view.ecosystem && `ecosystem=${view.ecosystem}`, view.house && `house=@${view.house}`].filter(Boolean);
   const note = filters.length ? ` [${filters.join(', ')}]` : '';
   const lines = [
     `GitBills Execution Observatory (${view.protocol})${note}: ${s.total_observations} observation(s) `
@@ -1098,6 +1358,22 @@ export function formatObservatoryTerminal(view) {
     `  Sandboxes:  bwrap-no-net=${s.bwrap_count}, docker-no-net=${s.docker_count}, worktree=${s.worktree_count} `
       + `| repos=${s.distinct_repos}, observers=${s.distinct_observers}, open_requests=${s.open_verify_requests}`,
   ];
+  if (Array.isArray(view.agent_leaderboard) && view.agent_leaderboard.length) {
+    lines.push('  Agent Leaderboard:');
+    for (const a of view.agent_leaderboard) {
+      lines.push(
+        `    ${a.label} (${a.agent}): ${a.distinct_prs} PR(s), ${a.proven_pct}% proven, ${a.tautological_pct}% tautological, ${a.grade_a_pct}% grade A`,
+      );
+    }
+  }
+  if (Array.isArray(view.ecosystem_breakdown) && view.ecosystem_breakdown.length) {
+    lines.push('  Ecosystem Breakdown:');
+    for (const e of view.ecosystem_breakdown) {
+      lines.push(
+        `    ${e.ecosystem}: ${e.distinct_prs} PR(s) across ${e.distinct_repos} repo(s), ${e.proven_pct}% proven, ${e.tautological_pct}% tautological`,
+      );
+    }
+  }
   if (!view.observations.length) {
     lines.push('  No matching execution observations recorded yet.');
     return lines.join('\n');

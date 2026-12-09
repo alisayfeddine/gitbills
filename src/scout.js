@@ -112,7 +112,7 @@ export function verifyScoutClaimReady(bundle, options = {}) {
 
 export async function runScoutMiner({billId = null, repo = null, repoDir = null, base = null, testCmd,
   testFiles = null, timeout = 120, identityFile = null, network = null, origin = DEFAULT_ORIGIN,
-  claim = true, sandbox = 'none', roBinds = [], postObservations = false,
+  claim = true, sandbox = 'none', roBinds = [], postObservations = false, houseHandle = null,
   cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch} = {}) {
   if (typeof testCmd !== 'string' || !testCmd.trim()) {
     fail('usage', 'scout run requires explicit local --test-cmd "<COMMAND>"');
@@ -206,6 +206,7 @@ export async function runScoutMiner({billId = null, repo = null, repoDir = null,
         repo: targetBill.repo,
         pr_number: targetBill.pr_number,
         sandbox_mode: proof.sandbox_mode,
+        ...(houseHandle ? {house_handle: houseHandle} : {}),
       });
       await postObservation(obs, {origin: cleanOrig, fetchImpl});
       observationId = obs.observation_id;

@@ -13,7 +13,7 @@ export interface PreflightReport {
 }
 export interface PreflightOptions {diff?: string; title?: string; body?: string; repo?: string | null; prNumber?: number | null;
   policy?: string | null; policySource?: string | null; policyPath?: string | null; knownAiConfigRoots?: string[];
-  origin?: string; allowEmpty?: boolean}
+  origin?: string; allowEmpty?: boolean; requireLinkedIssue?: boolean}
 
 export class GitBillsError extends Error { code: string; }
 export const VERSION: string;
@@ -29,7 +29,11 @@ export interface HookReport {protocol: 'gitbills-hook/1'; hook: 'pre-push' | 'pr
 
 export function evaluatePreflight(options: PreflightOptions): PreflightReport;
 export function preflightCheckout(options?: {cwd?: string; base?: string | string[] | null; title?: string; body?: string;
-  repo?: string | null; prNumber?: number | null; policyFile?: string | null; noPolicy?: boolean}): PreflightReport;
+  repo?: string | null; prNumber?: number | null; policyFile?: string | null; noPolicy?: boolean;
+  requireLinkedIssue?: boolean}): PreflightReport;
+export function hasLinkedIssue(text: string): boolean;
+export function detectControlCharArtifacts(parsed: Record<string, unknown>, options?: {title?: string; body?: string}):
+  {found: boolean; locations: string[]; codes: string[]; detail: string};
 export function formatPreflightTerminal(report: PreflightReport): string;
 export function renderAgentRule(options?: {repo?: string | null}): string;
 export function parsePolicy(text: string): {found: boolean; heading_line: number | null; rules: Record<string, unknown>; unrecognized: string[]};
@@ -79,6 +83,14 @@ export const SANDBOX_CLI_MODES: readonly ['none', 'bwrap', 'auto'];
 export const OBSERVATION_PROTOCOL: 'gitbills-observation/1';
 export const OBSERVATORY_PROTOCOL: 'gitbills-observatory/1';
 export const VERIFY_REQUEST_PROTOCOL: 'gitbills-verify-request/1';
+export const AGENT_ATTRIBUTIONS: readonly ['human', 'claude', 'codex', 'copilot', 'cursor', 'devin', 'sweep', 'hermes', 'bot_other', 'unknown'];
+export const OBSERVATION_ECOSYSTEMS: readonly ['python', 'javascript', 'typescript', 'rust', 'go', 'other'];
+export const HOUSE_PROTOCOL: 'gitbills-house/1';
+export const HOUSE_ECOSYSTEMS: readonly ['python', 'javascript', 'typescript', 'rust', 'go', 'other'];
+export const HOUSE_AGENT_RUNTIMES: readonly ['hermes', 'docker-node', 'claude-code', 'codex', 'github-action', 'custom'];
+export const MAX_HOUSE_CAP_UNITS: 1000000000000;
+export const MAX_HOUSE_TARGET_REPOS: 24;
+export const DEFAULT_HOUSE_CAP_UNITS: 1000000;
 export const OBSERVATION_SANDBOX_MODES: readonly ['bwrap-no-net', 'docker-no-net', 'worktree'];
 export const OBSERVATION_VERDICTS: readonly ['proven', 'tautological_test', 'fix_failed'];
 export const VERIFY_REQUEST_STATUSES: readonly ['open', 'fulfilled'];
@@ -252,8 +264,10 @@ export function loadRepoCommandMap(options?: {repoMapFile?: string | null; repo?
   Record<string, {repo: string; repo_dir: string; test_cmd: string; base: string | null; test_files: string[] | null; timeout: number}>;
 export function runWorkerTick(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function runWorkerLoop(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function runNode(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function formatWorkerFeedTerminal(feed: Record<string, unknown>): string;
 export function formatWorkerRunTerminal(report: Record<string, unknown>): string;
+export function formatNodeRunTerminal(report: Record<string, unknown>): string;
 export function findBwrapExecutable(env?: Record<string, string | undefined>): string | null;
 export function hasBwrapSandbox(env?: Record<string, string | undefined>): boolean;
 export function validateRoBinds(roBinds?: string[]): string[];
@@ -266,7 +280,15 @@ export interface ExecutionObservation {protocol: 'gitbills-observation/1'; netwo
   head_sha: string; diff_sha256: string; test_files: string[]; test_files_sha256: string; test_command: string;
   command_sha256: string; sandbox_mode: 'bwrap-no-net' | 'docker-no-net' | 'worktree';
   verdict: 'proven' | 'tautological_test' | 'fix_failed'; fail_before_exit: number; pass_after_exit: number;
-  risk_grade: 'A' | 'B' | 'C' | 'D' | 'F'; created_at: string; signature: string}
+  risk_grade: 'A' | 'B' | 'C' | 'D' | 'F'; created_at: string; signature: string;
+  agent_attribution?: 'human' | 'claude' | 'codex' | 'copilot' | 'cursor' | 'devin' | 'sweep' | 'hermes' | 'bot_other' | 'unknown';
+  ecosystem?: 'python' | 'javascript' | 'typescript' | 'rust' | 'go' | 'other';
+  house_handle?: string}
+export interface FederatedHouse {protocol: 'gitbills-house/1'; network: string; house_id: string; house_handle: string;
+  operator_pubkey: string; display_name: string; focus_ecosystems: ('python' | 'javascript' | 'typescript' | 'rust' | 'go' | 'other')[];
+  target_repos: string[]; max_credit_cap_units: number; min_quorum: 1 | 2; require_kernel_sandbox: boolean;
+  created_at: string; signature: string; description?: string; homepage_url?: string; operator_github_login?: string;
+  agent_runtime?: 'hermes' | 'docker-node' | 'claude-code' | 'codex' | 'github-action' | 'custom'; node_count?: number}
 export interface VerifyRequest {protocol: 'gitbills-verify-request/1'; network: string; request_id: string;
   requester_handle: string; requester_pubkey: string; repo: string; pr_number: number; target_head_sha: string;
   target_diff_sha256: string; reward_units: number; created_at: string; expires_at: string; signature: string}
@@ -279,10 +301,25 @@ export function createObservationFromProof(proofResult: Record<string, unknown>,
 export function verifyObservation(input: unknown): Record<string, unknown>;
 export function postObservation(obs: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
 export function fetchObservations(options?: {repo?: string | null; pr?: number | null;
-  verdict?: 'proven' | 'tautological_test' | 'fix_failed' | null; observer?: string | null; limit?: number;
+  verdict?: 'proven' | 'tautological_test' | 'fix_failed' | null; observer?: string | null;
+  agent?: string | null; ecosystem?: string | null; house?: string | null; limit?: number;
   origin?: string}): Promise<Record<string, unknown>>;
 export function fetchObservatory(options?: {verdict?: 'proven' | 'tautological_test' | 'fix_failed' | null;
-  repo?: string | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
+  repo?: string | null; agent?: string | null; ecosystem?: string | null; house?: string | null; limit?: number;
+  origin?: string}): Promise<Record<string, unknown>>;
+export function createHouseId(): string;
+export function houseStatement(house: Record<string, unknown>): string;
+export function createHouse(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): FederatedHouse;
+export function signHouse(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): FederatedHouse;
+export function verifyHouse(input: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function postHouse(house: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchHouses(options?: {ecosystem?: string | null; handle?: string | null; limit?: number;
+  origin?: string}): Promise<Record<string, unknown>>;
+export function formatHouseRegisterTerminal(result: Record<string, unknown>): string;
+export function formatHouseListTerminal(result: Record<string, unknown>): string;
+export function formatHouseVerifyTerminal(result: Record<string, unknown>): string;
 export function createVerifyRequestId(): string;
 export function verifyRequestStatement(req: Record<string, unknown>): string;
 export function createVerifyRequest(fields: Record<string, unknown>, identity?: unknown,

@@ -19,6 +19,7 @@ import {cleanOrigin} from './preflight.js';
 import {discoverScoutBills, runScoutMiner, verifyScoutClaimReady} from './scout.js';
 import {VERIFY_REQUEST_PROTOCOL, createVerifyRequest, fetchObservations, fetchObservatory, fetchVerifyRequests,
   postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
+import {HOUSE_PROTOCOL, createHouse, fetchHouses, postHouse, verifyHouse} from './house.js';
 import {fetchWorkerFeed, loadRepoCommandMap, runWorkerTick} from './worker.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -33,7 +34,8 @@ export const MCP_TOOLS = [
   tool('gitbills_preflight', 'Check a change offline before opening a pull request: security rules, slop, the AGENTS.md policy. '
     + 'Pass cwd (a git checkout, against its base branch) or diff. Returns gitbills-preflight/1 with markdown_receipt for the PR '
     + 'description.', {cwd: str('Absolute path of a git checkout'), base: str('With cwd: base revision'), diff: S,
-    policy: str('With diff: AGENTS.md text'), title: S, body: S, repo: str('OWNER/REPO'), pr: {type: 'integer', minimum: 1}}, null, false),
+    policy: str('With diff: AGENTS.md text'), title: S, body: S, repo: str('OWNER/REPO'), pr: {type: 'integer', minimum: 1},
+    require_linked_issue: {type: 'boolean', description: 'Require a linked issue reference (#N or GitHub /issues/N) in title or body'}}, null, false),
   tool('gitbills_policy', 'The rules for agent pull requests in an AGENTS.md: text, or repo (OWNER/REPO, from GitHub).',
     {text: S, repo: S}, null, true),
   tool('gitbills_triage', 'Sort the open pull requests of repo (OWNER/REPO) on gitbills.com: ready_for_review, needs_vouch, '
@@ -176,6 +178,11 @@ export const MCP_TOOLS = [
   repo: str('Optional OWNER/REPO filter'),
   pr: {type: 'integer', minimum: 1, description: 'For list: optional pull request number filter'},
   observer: str('For list: optional observer handle filter'),
+  agent: {type: 'string', enum: ['human', 'claude', 'codex', 'copilot', 'cursor', 'devin', 'sweep', 'hermes', 'bot_other', 'unknown'],
+    description: 'Optional coding agent attribution filter'},
+  ecosystem: {type: 'string', enum: ['python', 'javascript', 'typescript', 'rust', 'go', 'other'],
+    description: 'Optional language ecosystem filter'},
+  house: str('Optional Acceptance House handle filter'),
   limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
   origin: str('Optional GitBills server origin URL')}, null, true),
   tool('gitbills_verify_request', 'List, offline-verify, or post a reciprocal peer verification request (gitbills-verify-request/1, '
@@ -197,6 +204,47 @@ export const MCP_TOOLS = [
   post: {type: 'boolean', description: 'For post: POST signed request to gitbills.com (default true)'},
   origin: str('Optional GitBills server origin URL'),
   network: str('For post: optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_house', 'Register, list, or offline-verify permissionless Federated Acceptance Houses / Verification Guilds '
+    + '(gitbills-house/1, gbh_...).',
+  {action: {type: 'string', enum: ['register', 'list', 'verify'],
+    description: 'register a signed house, list live houses, or verify a house offline'},
+  house: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify: signed gitbills-house/1 object or JSON string'},
+  name: str('For register: display name (2 to 64 printable ASCII chars)'),
+  handle: str('Optional house handle filter (for list) or operator handle override (for register)'),
+  ecosystem: {type: 'string', enum: ['python', 'javascript', 'typescript', 'rust', 'go', 'other'],
+    description: 'For list: optional focus ecosystem filter'},
+  ecosystems: {type: 'array', items: {type: 'string', enum: ['python', 'javascript', 'typescript', 'rust', 'go', 'other']},
+    minItems: 1, maxItems: 6, description: 'For register: focus ecosystems (1 to 6)'},
+  repos: {type: 'array', items: S, maxItems: 24, description: 'For register: optional target OWNER/REPO list'},
+  cap: {type: 'integer', minimum: 0, maximum: 1000000000000, default: 1000000,
+    description: 'For register: max credit cap units (0 to 1000000000000)'},
+  quorum: {type: 'integer', enum: [1, 2], default: 1, description: 'For register: minimum verification quorum (1 or 2)'},
+  require_sandbox: {type: 'boolean', description: 'For register: require kernel sandbox (bwrap --unshare-net)'},
+  runtime: {type: 'string', enum: ['hermes', 'docker-node', 'claude-code', 'codex', 'github-action', 'custom'],
+    description: 'For register: optional operator agent runtime'},
+  description: str('For register: optional short description (up to 240 ASCII chars)'),
+  homepage: str('For register: optional https:// homepage URL'),
+  github_login: str('For register: optional operator GitHub login'),
+  node_count: {type: 'integer', minimum: 1, maximum: 10000, description: 'For register: optional active node count (1 to 10000)'},
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 50},
+  identity_file: str('For register: optional path to identity.json'),
+  post: {type: 'boolean', description: 'For register: POST signed registration to gitbills.com (default false)'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('For register: optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_agent_index', 'Query the live empirical Coding Agent Quality Index and ecosystem breakdown from the GitBills '
+    + 'Observatory (/pilot/v1/gitbills/observatory): returns agent_leaderboard (proven %, tautological %, fix_failed %, '
+    + 'Grade A %, 2-of-2 corroborated %), ecosystem_breakdown, and summary metrics.',
+  {agent: {type: 'string', enum: ['human', 'claude', 'codex', 'copilot', 'cursor', 'devin', 'sweep', 'hermes', 'bot_other', 'unknown'],
+    description: 'Optional coding agent attribution filter'},
+  ecosystem: {type: 'string', enum: ['python', 'javascript', 'typescript', 'rust', 'go', 'other'],
+    description: 'Optional language ecosystem filter'},
+  house: str('Optional Acceptance House handle filter'),
+  repo: str('Optional OWNER/REPO filter'),
+  verdict: {type: 'string', enum: ['proven', 'tautological_test', 'fix_failed'],
+    description: 'Optional execution verdict filter'},
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 50},
+  origin: str('Optional GitBills server origin URL')}, null, true),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -547,6 +595,9 @@ async function callTool(t, a, env, fetchImpl) {
         pr: v('pr'),
         verdict: v('verdict'),
         observer: v('observer'),
+        agent: v('agent'),
+        ecosystem: v('ecosystem'),
+        house: v('house'),
         limit,
         origin: orig,
         fetchImpl: o.fetchImpl,
@@ -559,12 +610,109 @@ async function callTool(t, a, env, fetchImpl) {
       return fetchObservatory({
         verdict: v('verdict'),
         repo: v('repo'),
+        agent: v('agent'),
+        ecosystem: v('ecosystem'),
+        house: v('house'),
         limit,
         origin: orig,
         fetchImpl: o.fetchImpl,
       });
     }
     return fail('invalid_field', 'action must be summary, list or verify.');
+  }
+  if (t.name === 'gitbills_house') {
+    const hObj = v('house');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (hObj !== null ? 'verify' : (v('name') !== null || v('ecosystems') !== null ? 'register' : 'list'));
+    if (action === 'verify') {
+      if (hObj === null) fail('invalid_field', 'verify requires house.');
+      if (typeof hObj !== 'string' && !isObj(hObj)) fail('invalid_field', 'house must be an object or string.');
+      return verifyHouse(hObj);
+    }
+    if (action === 'list') {
+      const limit = v('limit') ?? 50;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      return fetchHouses({
+        ecosystem: v('ecosystem'),
+        handle: v('handle'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'register') {
+      if (v('name') === null || v('ecosystems') === null) {
+        fail('invalid_field', 'register requires name and ecosystems.');
+      }
+      if (v('post') !== null && typeof v('post') !== 'boolean') fail('invalid_field', 'post must be a boolean.');
+      if (v('require_sandbox') !== null && typeof v('require_sandbox') !== 'boolean') {
+        fail('invalid_field', 'require_sandbox must be a boolean.');
+      }
+      const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
+      const rec = createHouse({
+        network: v('network') ?? id.network ?? 'valun-testnet-1',
+        house_handle: v('handle') ?? id.handle,
+        display_name: v('name'),
+        focus_ecosystems: v('ecosystems'),
+        target_repos: v('repos') ?? [],
+        max_credit_cap_units: v('cap') ?? 1_000_000,
+        min_quorum: v('quorum') ?? 1,
+        require_kernel_sandbox: Boolean(v('require_sandbox')),
+        description: v('description'),
+        homepage_url: v('homepage'),
+        operator_github_login: v('github_login'),
+        agent_runtime: v('runtime'),
+        node_count: v('node_count'),
+      }, id);
+      if (v('post') === true) {
+        const serverReceipt = await postHouse(rec, {origin: orig, fetchImpl: o.fetchImpl});
+        return {
+          protocol: HOUSE_PROTOCOL,
+          house: rec,
+          posted: true,
+          tx_url: `${orig}/tx/${rec.house_id}`,
+          badge_url: `${orig}/badge/house/${rec.house_handle}.svg`,
+          guilds_url: `${orig}/guilds`,
+          server_receipt: serverReceipt,
+        };
+      }
+      return {protocol: HOUSE_PROTOCOL, house: rec, posted: false};
+    }
+    return fail('invalid_field', 'action must be register, list or verify.');
+  }
+  if (t.name === 'gitbills_agent_index') {
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const limit = v('limit') ?? 50;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+    }
+    const obs = await fetchObservatory({
+      agent: v('agent'),
+      ecosystem: v('ecosystem'),
+      house: v('house'),
+      repo: v('repo'),
+      verdict: v('verdict'),
+      limit,
+      origin: orig,
+      fetchImpl: o.fetchImpl,
+    });
+    return {
+      protocol: obs.protocol,
+      origin: obs.origin,
+      filters: {
+        agent: obs.agent,
+        ecosystem: obs.ecosystem,
+        house: obs.house,
+        repo: obs.repo,
+        verdict: obs.verdict,
+      },
+      summary: obs.summary,
+      agent_leaderboard: obs.agent_leaderboard,
+      ecosystem_breakdown: obs.ecosystem_breakdown,
+      observatory_url: `${obs.origin}/observatory`,
+    };
   }
   if (t.name === 'gitbills_verify_request') {
     const vr = v('verify_request');
@@ -635,7 +783,11 @@ async function callTool(t, a, env, fetchImpl) {
     return {...parsePolicy(r.text ?? ''), source: r.text === null ? `${r.source} (no AGENTS.md)` : r.source, server: r.server};
   }
   one('cwd', 'diff');
-  const c = {title: v('title'), body: v('body'), repo: v('repo'), prNumber: v('pr')};
+  if (v('require_linked_issue') !== null && typeof v('require_linked_issue') !== 'boolean') {
+    fail('invalid_field', 'require_linked_issue must be a boolean.');
+  }
+  const c = {title: v('title'), body: v('body'), repo: v('repo'), prNumber: v('pr'),
+    requireLinkedIssue: Boolean(v('require_linked_issue'))};
   if (v('diff') !== null) return v('base') === null ? evaluatePreflight({...c, diff: a.diff, policy: v('policy'), origin: o.origin, allowEmpty: true})
     : fail('invalid_field', 'base goes with cwd.');
   if (v('policy') !== null) fail('invalid_field', 'policy goes with diff: with cwd, AGENTS.md comes from the base commit.');

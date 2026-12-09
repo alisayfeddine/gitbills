@@ -51,7 +51,8 @@ def _compact_rules(rules):
 
 
 def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, policy=None, policy_source=None,
-                       known_ai_config_roots=(), origin=None, allow_empty: bool = False, policy_path=None) -> dict:
+                       known_ai_config_roots=(), origin=None, allow_empty: bool = False, policy_path=None,
+                       require_linked_issue: bool = False) -> dict:
     """The preflight report of one unified diff (see src/preflight.js evaluatePreflight for the fields)."""
     started = time.perf_counter()
     if diff is None:
@@ -87,15 +88,18 @@ def evaluate_preflight(diff=None, title='', body='', repo=None, pr_number=None, 
     parsed = parse_diff(diff)
     scan = scan_diff(parsed)
     slop = evaluate_slop(parsed, title=title, body=body, known_ai_config_roots=roots)
-    findings = evaluate_policy(parsed, pol['rules'], title=title, body=body, policy_path=policy_path) if pol and pol['found'] else []
+    findings = (evaluate_policy(parsed, pol['rules'] if pol and pol['found'] else None, title=title, body=body,
+                                policy_path=policy_path, require_linked_issue=bool(require_linked_issue))
+                if (pol and pol['found']) or require_linked_issue else [])
     policy_info['violations'] = [f['rule'] for f in findings if f['severity'] != 'info']
 
     found = list(scan['signals'])
     for f in findings:
         found.append({'source': 'policy', 'rule': f['rule'], 'detail': f['detail'], 'severity': f['severity'],
                       'path': f['path'], 'line': None, 'remediation': POLICY_REMEDIATIONS[f['rule']]})
+    slop_details = slop.get('details') or {}
     for code in slop['reasons']:
-        found.append({'source': 'slop', 'rule': code, 'detail': code, 'severity': _slop_severity(SLOP_POINTS.get(code, 50)),
+        found.append({'source': 'slop', 'rule': code, 'detail': slop_details.get(code, code), 'severity': _slop_severity(SLOP_POINTS.get(code, 50)),
                       'path': None, 'line': None, 'remediation': SLOP_REMEDIATIONS[code]})
     ranked = [s for _, s in sorted(enumerate(found), key=lambda e: (SEVERITY_RANK[e[1]['severity']], _SOURCE_RANK[e[1]['source']], e[0]))]
     # A high diff signal is code nobody can read (binary, or padded past the scan cap): it blocks like a security finding.
@@ -142,9 +146,9 @@ def _finish(report, started):
 
 
 def _policy_phrase(r):
-    if not r['policy']['found']:
-        return 'no AGENTS.md policy'
     n = len(r['policy']['violations'])
+    if not r['policy']['found']:
+        return 'policy: %d violation(s)' % n if n else 'no AGENTS.md policy'
     return 'AGENTS.md policy: %d violation(s)' % n if n else 'AGENTS.md policy met'
 
 

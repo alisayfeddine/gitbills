@@ -19,7 +19,8 @@ from .bill import clean_bill_repo, fetch_scout_bills, normalize_scout_bills
 from .challenge import fetch_challenges, run_challenge
 from .clear import CLEARING_TICK_PROTOCOL, fetch_clearing, tick_clearing
 from .endorse import ZERO_HASH
-from .identity import HANDLE_RE, load_identity
+from .house import DEFAULT_HOUSE_CAP_UNITS, HOUSE_PROTOCOL, create_house, post_house
+from .identity import HANDLE_RE, init_identity, load_identity
 from .local import READ_ERRORS, safe_read_file
 from .observatory import (OBSERVATION_VERDICTS, _verify_request_sort_key, create_observation_from_proof,
                           fetch_verify_requests, normalize_verify_requests, post_observation)
@@ -499,7 +500,7 @@ def _normalize_repo_map_input(repo_map, cwd: str) -> dict:
 
 def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims: int = 3, max_challenges: int = 3,
                     max_verify_requests: int = 3, fulfill_requests: bool = True, post_observations: bool = False,
-                    sandbox: str = 'none', ro_binds=(),
+                    house_handle=None, sandbox: str = 'none', ro_binds=(),
                     clear_tick: bool = False, claim: bool = True, post_challenges: bool = True,
                     identity_file=None, network=None, origin: str = DEFAULT_ORIGIN,
                     cwd=None, env=None, opener=None) -> dict:
@@ -511,6 +512,7 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
         max_verify_requests = options.get('max_verify_requests', options.get('maxVerifyRequests', max_verify_requests))
         fulfill_requests = options.get('fulfill_requests', options.get('fulfillRequests', fulfill_requests))
         post_observations = options.get('post_observations', options.get('postObservations', post_observations))
+        house_handle = options.get('house_handle', options.get('houseHandle', house_handle))
         sandbox = options.get('sandbox', sandbox)
         ro_binds = options.get('ro_binds', options.get('roBinds', ro_binds))
         clear_tick = options.get('clear_tick', options.get('clearTick', clear_tick))
@@ -530,6 +532,7 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
         fail('invalid_field', 'maxChallenges must be a whole number from 0 to 50')
     if not _is_safe_int(max_verify_requests, 0, 50):
         fail('invalid_field', 'maxVerifyRequests must be a whole number from 0 to 50')
+    clean_house = _clean_viewer_handle(house_handle) if house_handle is not None else None
     clean_ro_binds = validate_ro_binds(ro_binds)
     resolve_sandbox_mode(sandbox, env)
     map_obj = _normalize_repo_map_input(repo_map, cwd)
@@ -606,6 +609,7 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
                     sandbox=sandbox,
                     ro_binds=clean_ro_binds,
                     post_observations=post_observations,
+                    house_handle=clean_house,
                 )
                 scout_claimed_count += 1
                 sr_row = {
@@ -774,14 +778,15 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
                 if proof.get('verdict') not in OBSERVATION_VERDICTS or fb_to or pa_to:
                     fail('proof_failed', 'sandbox execution did not produce a clean observation (%s)' % proof.get('verdict'))
                 net = network or vr.get('network') or ident.get('network') or 'valun-testnet-1'
-                obs = create_observation_from_proof(
-                    proof,
-                    ident,
-                    network=net,
-                    repo=entry['repo'],
-                    pr_number=vr['pr_number'],
-                    sandbox_mode=proof.get('sandbox_mode'),
-                )
+                obs_kw = {
+                    'network': net,
+                    'repo': entry['repo'],
+                    'pr_number': vr['pr_number'],
+                    'sandbox_mode': proof.get('sandbox_mode'),
+                }
+                if clean_house:
+                    obs_kw['house_handle'] = clean_house
+                obs = create_observation_from_proof(proof, ident, **obs_kw)
                 att = None
                 if claim:
                     post_observation(obs, clean_orig, opener)
@@ -963,6 +968,162 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
         },
         'ticks': ticks,
     }
+
+
+def run_node(options=None, *, handle=None, identity_file=None, repo_map=None, repo=None,
+             sandbox: str = 'auto', ro_binds=(), register_house: bool = False, house_name=None,
+             house_handle=None, ecosystems=None, target_repos=None, cap: int = DEFAULT_HOUSE_CAP_UNITS,
+             quorum: int = 1, require_sandbox: bool = False, runtime: str = 'docker-node',
+             description=None, homepage=None, clear_tick: bool = False, watch: bool = False,
+             interval_seconds: int = 60, max_ticks=None, max_scout_claims: int = 3,
+             max_challenges: int = 3, max_verify_requests: int = 3, fulfill_requests: bool = True,
+             claim: bool = True, post_challenges: bool = True, network=None, origin: str = DEFAULT_ORIGIN,
+             cwd=None, env=None, opener=None, sleep_impl=None) -> dict:
+    if _is_obj(options):
+        handle = options.get('handle', handle)
+        identity_file = options.get('identity_file', options.get('identityFile', identity_file))
+        repo_map = options.get('repo_map', options.get('repoMap', repo_map))
+        repo = options.get('repo', repo)
+        sandbox = options.get('sandbox', sandbox)
+        ro_binds = options.get('ro_binds', options.get('roBinds', ro_binds))
+        register_house = options.get('register_house', options.get('registerHouse', register_house))
+        house_name = options.get('house_name', options.get('houseName', house_name))
+        house_handle = options.get('house_handle', options.get('houseHandle', house_handle))
+        ecosystems = options.get('ecosystems', ecosystems)
+        target_repos = options.get('target_repos', options.get('targetRepos', target_repos))
+        cap = options.get('cap', cap)
+        quorum = options.get('quorum', quorum)
+        require_sandbox = options.get('require_sandbox', options.get('requireSandbox', require_sandbox))
+        runtime = options.get('runtime', runtime)
+        description = options.get('description', description)
+        homepage = options.get('homepage', homepage)
+        clear_tick = options.get('clear_tick', options.get('clearTick', clear_tick))
+        watch = options.get('watch', watch)
+        interval_seconds = options.get('interval_seconds', options.get('intervalSeconds', interval_seconds))
+        max_ticks = options.get('max_ticks', options.get('maxTicks', max_ticks))
+        max_scout_claims = options.get('max_scout_claims', options.get('maxScoutClaims', max_scout_claims))
+        max_challenges = options.get('max_challenges', options.get('maxChallenges', max_challenges))
+        max_verify_requests = options.get('max_verify_requests', options.get('maxVerifyRequests', max_verify_requests))
+        fulfill_requests = options.get('fulfill_requests', options.get('fulfillRequests', fulfill_requests))
+        claim = options.get('claim', claim)
+        post_challenges = options.get('post_challenges', options.get('postChallenges', post_challenges))
+        network = options.get('network', network)
+        origin = options.get('origin', origin)
+        cwd = options.get('cwd', cwd)
+        env = options.get('env', env)
+        opener = options.get('opener', opener)
+        sleep_impl = options.get('sleep_impl', options.get('sleepImpl', sleep_impl))
+    cwd = cwd or os.getcwd()
+    env = os.environ if env is None else env
+    clean_ro_binds = validate_ro_binds(ro_binds)
+    resolved_sandbox = resolve_sandbox_mode(sandbox, env)
+    map_obj = _normalize_repo_map_input(repo_map, cwd)
+    configured_count = len(map_obj)
+    if configured_count == 0 and not clear_tick and not register_house:
+        fail('usage', 'node run requires at least one configured repo (--repo-map or --repo/--test-cmd), --clear-tick, or --register-house')
+    clean_orig = clean_origin(origin)
+    identity_created = False
+    try:
+        loaded = load_identity(cwd, env, identity_file)
+    except GitBillsError as e:
+        if e.code == 'identity_missing':
+            init_identity(handle=handle, register=False, force=False, cwd=cwd, env=env, identity_file=identity_file)
+            loaded = load_identity(cwd, env, identity_file)
+            identity_created = True
+        else:
+            raise
+    ident = loaded['record']
+    id_path = loaded['path']
+    eff_house_handle = (_clean_viewer_handle(house_handle) if house_handle is not None
+                        else (ident['handle'] if register_house else None))
+    house_registration = None
+    if register_house:
+        house = create_house({
+            'network': network or ident.get('network') or 'valun-testnet-1',
+            'house_handle': eff_house_handle,
+            'display_name': house_name if house_name is not None else ('House %s' % ident['handle']),
+            'focus_ecosystems': ecosystems if ecosystems is not None else ['python'],
+            'target_repos': target_repos if target_repos is not None else sorted(map_obj.keys()),
+            'max_credit_cap_units': cap,
+            'min_quorum': quorum,
+            'require_kernel_sandbox': bool(require_sandbox),
+            'agent_runtime': runtime,
+            'description': description,
+            'homepage_url': homepage,
+        }, ident)
+        server_receipt = post_house(house, clean_orig, opener)
+        house_registration = {
+            'protocol': HOUSE_PROTOCOL,
+            'house': house,
+            'posted': True,
+            'tx_url': '%s/tx/%s' % (clean_orig, house['house_id']),
+            'badge_url': '%s/badge/house/%s.svg' % (clean_orig, house['house_handle']),
+            'server_receipt': server_receipt,
+        }
+    worker_report = None
+    if configured_count > 0 or clear_tick:
+        common = {
+            'repo_map': map_obj,
+            'repo': repo,
+            'max_scout_claims': max_scout_claims,
+            'max_challenges': max_challenges,
+            'max_verify_requests': max_verify_requests,
+            'fulfill_requests': fulfill_requests,
+            'post_observations': True,
+            'house_handle': eff_house_handle,
+            'sandbox': sandbox,
+            'ro_binds': clean_ro_binds,
+            'clear_tick': clear_tick,
+            'claim': claim,
+            'post_challenges': post_challenges,
+            'identity_file': id_path,
+            'network': network,
+            'origin': clean_orig,
+            'cwd': cwd,
+            'env': env,
+            'opener': opener,
+        }
+        if watch:
+            worker_report = run_worker_loop(
+                watch=True, interval_seconds=interval_seconds, max_ticks=max_ticks,
+                sleep_impl=sleep_impl, **common,
+            )
+        else:
+            worker_report = run_worker_tick(common)
+    return {
+        'protocol': WORKER_FEED_PROTOCOL,
+        'ok': True,
+        'node_handle': ident['handle'],
+        'identity_path': id_path,
+        'identity_created': identity_created,
+        'sandbox_mode': 'bwrap-no-net' if resolved_sandbox == 'bwrap' else 'worktree',
+        'origin': clean_orig,
+        'house_handle': eff_house_handle,
+        'house_registration': house_registration,
+        'worker': worker_report,
+        'summary': worker_report['summary'] if worker_report else {
+            'scout_claimed_count': 0, 'scout_failed_count': 0, 'scout_skipped_count': 0,
+            'challenges_posted_count': 0, 'challenges_failed_count': 0, 'challenges_skipped_count': 0,
+            'verify_requests_fulfilled_count': 0, 'verify_requests_failed_count': 0, 'verify_requests_skipped_count': 0,
+            'clearing_ticked': False,
+        },
+    }
+
+
+def format_node_run_terminal(report: dict) -> str:
+    id_tag = 'created' if report.get('identity_created') else 'loaded'
+    lines = [
+        'GitBills Sovereign Node (@%s, sandbox=%s, identity=%s)' % (
+            report.get('node_handle') or '?', report.get('sandbox_mode') or 'worktree', id_tag),
+    ]
+    hr = report.get('house_registration')
+    if _is_obj(hr) and _is_obj(hr.get('house')):
+        h = hr['house']
+        lines.append('  House:      %s @%s "%s" (posted -> %s)' % (
+            h['house_id'], h['house_handle'], h['display_name'], hr.get('tx_url') or ''))
+    if _is_obj(report.get('worker')):
+        lines.append(format_worker_run_terminal(report['worker']))
+    return '\n'.join(lines)
 
 
 def format_worker_feed_terminal(feed: dict) -> str:

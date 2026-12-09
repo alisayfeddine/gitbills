@@ -22,6 +22,7 @@ export const SLOP_POINTS = Object.freeze({
   tautology_only_test_assertions: 70,
   hallucinated_codebase_claim: 65,
   generic_llm_pr_boilerplate: 35,
+  pipeline_control_char_artifact: 35,
 });
 export const SLOP_REMEDIATIONS = Object.freeze({
   empty_or_unparseable_diff: 'Check a real unified diff (git diff output): no file change could be read from this one.',
@@ -44,9 +45,11 @@ export const SLOP_REMEDIATIONS = Object.freeze({
   tautology_only_test_assertions: 'Replace always-true assertions (assert True, 1 == 1) with checks of real behavior.',
   hallucinated_codebase_claim: 'Check that every new path and claim matches this codebase; remove invented files and CVSS scores.',
   generic_llm_pr_boilerplate: 'Replace the generic AI pull request text with what changed, why, and how it was tested.',
+  pipeline_control_char_artifact: 'Remove raw ASCII control characters (such as 0x07 BEL / ^G from shell backtick mangling) from the title, body and diff.',
 });
 
 // Invisible format characters dropped and common Cyrillic/Greek lookalikes folded to Latin before matching.
+const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 const INVISIBLE_RE = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const CONFUSABLES = {
   '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0445': 'x', '\u0443': 'y',
@@ -247,6 +250,45 @@ function substantive(f, noise, docstrings) {
   return true;
 }
 
+function formatControlCode(code) {
+  if (code === 0x07) return '0x07(BEL/^G)';
+  if (code === 0x00) return '0x00(NUL)';
+  if (code === 0x1b) return '0x1b(ESC)';
+  if (code === 0x7f) return '0x7f(DEL)';
+  return `0x${code.toString(16).padStart(2, '0')}`;
+}
+
+function collectControlCodes(str, outSet) {
+  let hit = false;
+  CONTROL_CHAR_RE.lastIndex = 0;
+  let m;
+  while ((m = CONTROL_CHAR_RE.exec(str)) !== null) {
+    hit = true;
+    outSet.add(m[0].charCodeAt(0));
+  }
+  return hit;
+}
+
+export function detectControlCharArtifacts(parsed, {title = '', body = ''} = {}) {
+  const rawTitle = String(title ?? '').slice(0, 4096);
+  const rawBody = String(body ?? '').slice(0, 32_768);
+  const codes = new Set();
+  const locations = [];
+  if (collectControlCodes(rawTitle, codes)) locations.push('title');
+  if (collectControlCodes(rawBody, codes)) locations.push('body');
+  let diffHit = false;
+  for (const f of (parsed?.files ?? [])) {
+    if (f.isBinary) continue;
+    for (const a of (f.added ?? [])) {
+      if (collectControlCodes(String(a.text ?? ''), codes)) diffHit = true;
+    }
+  }
+  if (diffHit) locations.push('diff');
+  if (!locations.length) return {found: false, locations: [], codes: [], detail: null};
+  const sorted = [...codes].sort((a, b) => a - b).map(formatControlCode);
+  return {found: true, locations, codes: sorted, detail: `${locations.join('+')}:${sorted.slice(0, 4).join(',')}`};
+}
+
 /**
  * Score a parsed diff (parseDiff) with its title and body: {score, threshold, slop_detected, reasons}.
  * knownAiConfigRoots names AI-config files and folders the base branch already tracks (their upkeep is no slop).
@@ -256,6 +298,8 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
   const files = parsed.files;
   const reasons = new Map();
   const add = code => reasons.set(code, SLOP_POINTS[code]);
+  const ctrlArtifact = detectControlCharArtifacts(parsed, {title, body});
+  if (ctrlArtifact.found) add('pipeline_control_char_artifact');
   const touchesTests = parsed.paths.some(isTestFile);
   if (!parsed.paths.length) add('empty_or_unparseable_diff');
   if (parsed.paths.some(isObfuscatedPath)) add('homoglyph_or_invisible_path_obfuscation');
@@ -355,5 +399,11 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
 
   const codes = [...reasons.keys()].sort();
   const score = Math.min(100, codes.reduce((n, c) => n + reasons.get(c), 0));
-  return {score, threshold: SLOP_THRESHOLD, slop_detected: score >= SLOP_THRESHOLD, reasons: codes};
+  return {
+    score,
+    threshold: SLOP_THRESHOLD,
+    slop_detected: score >= SLOP_THRESHOLD,
+    reasons: codes,
+    ...(ctrlArtifact.found ? {details: {pipeline_control_char_artifact: ctrlArtifact.detail}} : {}),
+  };
 }

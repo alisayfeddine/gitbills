@@ -7,7 +7,8 @@ import {cleanBillRepo, fetchScoutBills, normalizeScoutBills} from './bill.js';
 import {fetchChallenges, runChallenge} from './challenge.js';
 import {CLEARING_TICK_PROTOCOL, fetchClearing, tickClearing} from './clear.js';
 import {ZERO_HASH} from './endorse.js';
-import {HANDLE_RE, loadIdentity} from './identity.js';
+import {DEFAULT_HOUSE_CAP_UNITS, HOUSE_PROTOCOL, createHouse, postHouse} from './house.js';
+import {HANDLE_RE, initIdentity, loadIdentity} from './identity.js';
 import {READ_ERRORS, safeReadFile} from './local.js';
 import {OBSERVATION_VERDICTS, compareVerifyRequests, createObservationFromProof, fetchVerifyRequests,
   normalizeVerifyRequests, postObservation} from './observatory.js';
@@ -209,12 +210,13 @@ function normalizeMapInput(repoMap, cwd) {
 }
 
 export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims = 3, maxChallenges = 3,
-  maxVerifyRequests = 3, fulfillRequests = true, postObservations = false, sandbox = 'none', roBinds = [],
+  maxVerifyRequests = 3, fulfillRequests = true, postObservations = false, houseHandle = null, sandbox = 'none', roBinds = [],
   clearTick = false, claim = true, postChallenges = true, identityFile = null, network = null,
   origin = DEFAULT_ORIGIN, cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch} = {}) {
   if (!Number.isSafeInteger(maxScoutClaims) || maxScoutClaims < 0 || maxScoutClaims > 50) fail('invalid_field', 'maxScoutClaims must be a whole number from 0 to 50');
   if (!Number.isSafeInteger(maxChallenges) || maxChallenges < 0 || maxChallenges > 50) fail('invalid_field', 'maxChallenges must be a whole number from 0 to 50');
   if (!Number.isSafeInteger(maxVerifyRequests) || maxVerifyRequests < 0 || maxVerifyRequests > 50) fail('invalid_field', 'maxVerifyRequests must be a whole number from 0 to 50');
+  const cleanHouse = houseHandle !== null && houseHandle !== undefined ? cleanViewer(houseHandle) : null;
   const cleanRoBinds = validateRoBinds(roBinds);
   resolveSandboxMode(sandbox, env);
   const mapObj = normalizeMapInput(repoMap, cwd), configured = Object.keys(mapObj).length;
@@ -240,7 +242,7 @@ export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims
       try {
         const res = await runScoutMiner({billId: b.scout_bill_id, repo: e.repo, repoDir: e.repo_dir, base: e.base,
           testCmd: e.test_cmd, testFiles: e.test_files, timeout: e.timeout, identityFile, network, origin: cleanOrig,
-          claim, sandbox, roBinds: cleanRoBinds, postObservations, cwd, env, fetchImpl});
+          claim, sandbox, roBinds: cleanRoBinds, postObservations, houseHandle: cleanHouse, cwd, env, fetchImpl});
         scoutClaimed++;
         scoutResults.push({scout_bill_id: b.scout_bill_id, repo: e.repo, ok: true, skipped: false, settled: res.settled,
           attestation_id: res.attestation_id, ...(res.observation_id ? {observation_id: res.observation_id} : {}),
@@ -307,6 +309,7 @@ export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims
         const net = network ?? vr.network ?? id.network ?? 'valun-testnet-1';
         const obs = createObservationFromProof(proof, id, {
           network: net, repo: e.repo, pr_number: vr.pr_number, sandbox_mode: proof.sandbox_mode,
+          ...(cleanHouse ? {house_handle: cleanHouse} : {}),
         });
         let att = null;
         if (claim) await postObservation(obs, {origin: cleanOrig, fetchImpl});
@@ -381,6 +384,105 @@ export async function runWorkerLoop({watch = false, intervalSeconds = 60, maxTic
   return {protocol: WORKER_FEED_PROTOCOL, ok: true, mode: 'watch', interval_seconds: intervalSeconds, tick_count: ticks.length,
     worker_handle: workerHandle, origin: cleanOrig, scout_results: scoutResults, challenge_results: challengeResults,
     verify_request_results: verifyRequestResults, clearing_tick: clearingTick, summary: sum, ticks};
+}
+
+export async function runNode({handle = null, identityFile = null, repoMap = null, repo = null,
+  sandbox = 'auto', roBinds = [], registerHouse = false, houseName = null, houseHandle = null,
+  ecosystems = null, targetRepos = null, cap = DEFAULT_HOUSE_CAP_UNITS, quorum = 1, requireSandbox = false,
+  runtime = 'docker-node', description = null, homepage = null, clearTick = false, watch = false,
+  intervalSeconds = 60, maxTicks = null, maxScoutClaims = 3, maxChallenges = 3, maxVerifyRequests = 3,
+  fulfillRequests = true, claim = true, postChallenges = true, network = null, origin = DEFAULT_ORIGIN,
+  cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch, sleepImpl = undefined} = {}) {
+  const cleanRoBinds = validateRoBinds(roBinds);
+  const resolvedSandbox = resolveSandboxMode(sandbox, env);
+  const mapObj = normalizeMapInput(repoMap, cwd);
+  const configured = Object.keys(mapObj).length;
+  if (!configured && !clearTick && !registerHouse) {
+    fail('usage', 'node run requires at least one configured repo (--repo-map or --repo/--test-cmd), --clear-tick, or --register-house');
+  }
+  const cleanOrig = cleanOrigin(origin);
+  let loaded, identityCreated = false;
+  try {
+    loaded = loadIdentity({cwd, env, identityFile});
+  } catch (err) {
+    if (err instanceof GitBillsError && err.code === 'identity_missing') {
+      await initIdentity({handle: handle ?? null, register: false, force: false, cwd, env, identityFile});
+      loaded = loadIdentity({cwd, env, identityFile});
+      identityCreated = true;
+    } else {
+      throw err;
+    }
+  }
+  const {path: identityPath, record: id} = loaded;
+  const effHouseHandle = houseHandle !== null && houseHandle !== undefined
+    ? cleanViewer(houseHandle) : (registerHouse ? id.handle : null);
+  let houseRegistration = null;
+  if (registerHouse) {
+    const house = createHouse({
+      network: network ?? id.network ?? 'valun-testnet-1',
+      house_handle: effHouseHandle,
+      display_name: houseName ?? `House ${id.handle}`,
+      focus_ecosystems: ecosystems ?? ['python'],
+      target_repos: targetRepos ?? Object.keys(mapObj),
+      max_credit_cap_units: cap,
+      min_quorum: quorum,
+      require_kernel_sandbox: Boolean(requireSandbox),
+      agent_runtime: runtime,
+      description,
+      homepage_url: homepage,
+    }, id);
+    const serverReceipt = await postHouse(house, {origin: cleanOrig, fetchImpl});
+    houseRegistration = {
+      protocol: HOUSE_PROTOCOL,
+      house,
+      posted: true,
+      tx_url: `${cleanOrig}/tx/${house.house_id}`,
+      badge_url: `${cleanOrig}/badge/house/${house.house_handle}.svg`,
+      server_receipt: serverReceipt,
+    };
+  }
+  let workerReport = null;
+  if (configured > 0 || clearTick) {
+    const common = {
+      repoMap: mapObj, repo, maxScoutClaims, maxChallenges, maxVerifyRequests, fulfillRequests,
+      postObservations: true, houseHandle: effHouseHandle, sandbox, roBinds: cleanRoBinds, clearTick,
+      claim, postChallenges, identityFile: identityPath, network, origin: cleanOrig, cwd, env, fetchImpl,
+    };
+    workerReport = watch
+      ? await runWorkerLoop({...common, watch: true, intervalSeconds, maxTicks, ...(sleepImpl ? {sleepImpl} : {})})
+      : await runWorkerTick(common);
+  }
+  return {
+    protocol: WORKER_FEED_PROTOCOL,
+    ok: true,
+    node_handle: id.handle,
+    identity_path: identityPath,
+    identity_created: identityCreated,
+    sandbox_mode: resolvedSandbox === 'bwrap' ? 'bwrap-no-net' : 'worktree',
+    origin: cleanOrig,
+    house_handle: effHouseHandle,
+    house_registration: houseRegistration,
+    worker: workerReport,
+    summary: workerReport ? workerReport.summary : {
+      scout_claimed_count: 0, scout_failed_count: 0, scout_skipped_count: 0,
+      challenges_posted_count: 0, challenges_failed_count: 0, challenges_skipped_count: 0,
+      verify_requests_fulfilled_count: 0, verify_requests_failed_count: 0, verify_requests_skipped_count: 0,
+      clearing_ticked: false,
+    },
+  };
+}
+
+export function formatNodeRunTerminal(report) {
+  const idTag = report.identity_created ? 'created' : 'loaded';
+  const lines = [
+    `GitBills Sovereign Node (@${report.node_handle}, sandbox=${report.sandbox_mode}, identity=${idTag})`,
+  ];
+  if (report.house_registration) {
+    const h = report.house_registration.house;
+    lines.push(`  House:      ${h.house_id} @${h.house_handle} "${h.display_name}" (posted -> ${report.house_registration.tx_url})`);
+  }
+  if (report.worker) lines.push(formatWorkerRunTerminal(report.worker));
+  return lines.join('\n');
 }
 
 export function formatWorkerFeedTerminal(feed) {

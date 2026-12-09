@@ -4,7 +4,9 @@ from .diff import MAX_DIFF_BYTES, is_unsafe_path, parse_diff
 from .local import collect_git_diff, detect_github_repo, find_executable, preflight_checkout, safe_read_file
 from .mcp import MCP_TOOLS, handle_mcp_message, serve_mcp
 from .policy import (POLICY_BLOCK, POLICY_HEADING, POLICY_PROTOCOL, append_policy_block, evaluate_policy,
-                     format_policy_terminal, matches_protected, parse_policy)
+                     format_policy_terminal, has_linked_issue, matches_protected, parse_policy)
+
+hasLinkedIssue = has_linked_issue
 from .prove import PROOF_PROTOCOL, classify_proof_files, format_proof_terminal, prove_checkout, prove_pull_request
 
 provePullRequest = prove_pull_request
@@ -132,7 +134,8 @@ runScoutMiner = run_scout_miner
 from .sandbox import (SANDBOX_CLI_MODES, SANDBOX_MODES, findBwrapExecutable, find_bwrap_executable,
                       hasBwrapSandbox, has_bwrap_sandbox, resolveSandboxMode, resolve_sandbox_mode,
                       validateRoBinds, validate_ro_binds, wrapBwrapCommand, wrap_bwrap_command)
-from .observatory import (DEFAULT_VERIFY_REWARD_UNITS, OBSERVATION_ID_RE, OBSERVATION_PROTOCOL,
+from .observatory import (AGENT_ATTRIBUTIONS, AGENT_LABELS, DEFAULT_VERIFY_REWARD_UNITS, OBSERVATION_ECOSYSTEMS,
+                          OBSERVATION_ID_RE, OBSERVATION_PROTOCOL,
                           OBSERVATION_SANDBOX_MODES, OBSERVATION_VERDICTS, OBSERVATORY_PROTOCOL,
                           RECIPROCITY_TIERS, VERIFY_REQUEST_ID_RE, VERIFY_REQUEST_PROTOCOL, VERIFY_REQUEST_STATUSES,
                           collectVerifyRequestObligations, collect_verify_request_obligations,
@@ -165,23 +168,34 @@ from .observatory import (DEFAULT_VERIFY_REWARD_UNITS, OBSERVATION_ID_RE, OBSERV
                           verifyRequestStatement, verify_request_statement,
                           verifyRequestToObligation, verify_request_to_obligation,
                           verifyVerifyRequest, verify_verify_request)
-from .worker import (WORKER_FEED_PROTOCOL, fetch_worker_feed, format_worker_feed_terminal,
-                     format_worker_run_terminal, load_repo_command_map, normalize_worker_feed, run_worker_loop,
-                     run_worker_tick)
+from .house import (DEFAULT_HOUSE_CAP_UNITS, HOUSE_AGENT_RUNTIMES, HOUSE_ECOSYSTEMS, HOUSE_ID_RE, HOUSE_PROTOCOL,
+                    MAX_HOUSE_CAP_UNITS, MAX_HOUSE_TARGET_REPOS, createHouse, createHouseId,
+                    create_house, create_house_id, fetchHouses, fetch_houses, formatHouseListTerminal,
+                    formatHouseRegisterTerminal, formatHouseVerifyTerminal, format_house_list_terminal,
+                    format_house_register_terminal, format_house_verify_terminal, houseStatement, house_statement,
+                    normalizeHouses, normalize_houses, postHouse, post_house, signHouse, sign_house, verifyHouse,
+                    verify_house)
+from .worker import (WORKER_FEED_PROTOCOL, fetch_worker_feed, format_node_run_terminal, format_worker_feed_terminal,
+                     format_worker_run_terminal, load_repo_command_map, normalize_worker_feed, run_node,
+                     run_worker_loop, run_worker_tick)
 
 fetchWorkerFeed = fetch_worker_feed
 normalizeWorkerFeed = normalize_worker_feed
 loadRepoCommandMap = load_repo_command_map
 runWorkerTick = run_worker_tick
 runWorkerLoop = run_worker_loop
+runNode = run_node
 formatWorkerFeedTerminal = format_worker_feed_terminal
 formatWorkerRunTerminal = format_worker_run_terminal
+formatNodeRunTerminal = format_node_run_terminal
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
                      normalize_receipt, normalize_standing, normalize_triage, standing_tier)
 from .scan import REMEDIATIONS, RULE_IDS, RULES, looks_fake_secret, scan_diff
-from .slop import SLOP_POINTS, SLOP_THRESHOLD, evaluate_slop
+from .slop import SLOP_POINTS, SLOP_THRESHOLD, detect_control_char_artifacts, evaluate_slop
+
+detectControlCharArtifacts = detect_control_char_artifacts
 from .text import GitBillsError, ascii_json, display_text, md_code
 from .version import NPX_COMMAND, UVX_COMMAND, VERSION
 from .vouch import (clean_login, clean_repo, clean_sha, lookup_vouched_td, parse_pr_ref, parse_vouch_comment,
@@ -263,7 +277,8 @@ __all__ = [
     'SANDBOX_CLI_MODES', 'SANDBOX_MODES', 'findBwrapExecutable', 'find_bwrap_executable',
     'hasBwrapSandbox', 'has_bwrap_sandbox', 'resolveSandboxMode', 'resolve_sandbox_mode',
     'validateRoBinds', 'validate_ro_binds', 'wrapBwrapCommand', 'wrap_bwrap_command',
-    'DEFAULT_VERIFY_REWARD_UNITS', 'OBSERVATION_ID_RE', 'OBSERVATION_PROTOCOL',
+    'AGENT_ATTRIBUTIONS', 'AGENT_LABELS', 'DEFAULT_VERIFY_REWARD_UNITS', 'OBSERVATION_ECOSYSTEMS',
+    'OBSERVATION_ID_RE', 'OBSERVATION_PROTOCOL',
     'OBSERVATION_SANDBOX_MODES', 'OBSERVATION_VERDICTS', 'OBSERVATORY_PROTOCOL',
     'RECIPROCITY_TIERS', 'VERIFY_REQUEST_ID_RE', 'VERIFY_REQUEST_PROTOCOL', 'VERIFY_REQUEST_STATUSES',
     'collectVerifyRequestObligations', 'collect_verify_request_obligations',
@@ -296,17 +311,26 @@ __all__ = [
     'verifyRequestStatement', 'verify_request_statement',
     'verifyRequestToObligation', 'verify_request_to_obligation',
     'verifyVerifyRequest', 'verify_verify_request',
+    'DEFAULT_HOUSE_CAP_UNITS', 'HOUSE_AGENT_RUNTIMES', 'HOUSE_ECOSYSTEMS', 'HOUSE_ID_RE', 'HOUSE_PROTOCOL',
+    'MAX_HOUSE_CAP_UNITS', 'MAX_HOUSE_TARGET_REPOS', 'createHouse', 'createHouseId',
+    'create_house', 'create_house_id', 'fetchHouses', 'fetch_houses', 'formatHouseListTerminal',
+    'formatHouseRegisterTerminal', 'formatHouseVerifyTerminal', 'format_house_list_terminal',
+    'format_house_register_terminal', 'format_house_verify_terminal', 'houseStatement', 'house_statement',
+    'normalizeHouses', 'normalize_houses', 'postHouse', 'post_house', 'signHouse', 'sign_house', 'verifyHouse',
+    'verify_house',
     'WORKER_FEED_PROTOCOL', 'fetch_worker_feed', 'fetchWorkerFeed',
     'normalize_worker_feed', 'normalizeWorkerFeed', 'load_repo_command_map', 'loadRepoCommandMap',
-    'run_worker_tick', 'runWorkerTick', 'run_worker_loop', 'runWorkerLoop',
+    'run_worker_tick', 'runWorkerTick', 'run_worker_loop', 'runWorkerLoop', 'run_node', 'runNode',
     'format_worker_feed_terminal', 'formatWorkerFeedTerminal',
     'format_worker_run_terminal', 'formatWorkerRunTerminal',
+    'format_node_run_terminal', 'formatNodeRunTerminal',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
-    'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
+    'evaluate_policy', 'format_policy_terminal', 'has_linked_issue', 'hasLinkedIssue', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',
     'receipt_markdown', 'render_agent_rule', 'VERSION', 'breaker_health', 'fetch_receipt', 'fetch_remote_policy',
     'fetch_standing', 'fetch_triage', 'normalize_receipt', 'normalize_standing', 'normalize_triage', 'standing_tier', 'REMEDIATIONS',
-    'RULE_IDS', 'RULES', 'looks_fake_secret', 'scan_diff', 'SLOP_POINTS', 'SLOP_THRESHOLD', 'evaluate_slop',
+    'RULE_IDS', 'RULES', 'looks_fake_secret', 'scan_diff', 'SLOP_POINTS', 'SLOP_THRESHOLD',
+    'detect_control_char_artifacts', 'detectControlCharArtifacts', 'evaluate_slop',
     'GitBillsError', 'ascii_json', 'display_text', 'md_code', 'clean_login', 'clean_repo', 'clean_sha',
     'lookup_vouched_td', 'parse_pr_ref', 'parse_vouch_comment', 'parse_vouched_td', 'vouch_command', '__version__',
 ]

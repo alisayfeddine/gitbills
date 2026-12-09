@@ -39,8 +39,10 @@ import {OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_VERDICTS, VERIFY_RE
   formatObservatoryTerminal, formatObserveListTerminal, formatObserveRunTerminal, formatObserveVerifyTerminal,
   formatVerifyRequestListTerminal, formatVerifyRequestPostTerminal, formatVerifyRequestVerifyTerminal,
   postObservation, postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
-import {fetchWorkerFeed, formatWorkerFeedTerminal, formatWorkerRunTerminal, loadRepoCommandMap, runWorkerLoop,
-  runWorkerTick} from './worker.js';
+import {HOUSE_ID_RE, HOUSE_PROTOCOL, createHouse, fetchHouses, formatHouseListTerminal,
+  formatHouseRegisterTerminal, formatHouseVerifyTerminal, postHouse, verifyHouse} from './house.js';
+import {fetchWorkerFeed, formatNodeRunTerminal, formatWorkerFeedTerminal, formatWorkerRunTerminal, loadRepoCommandMap,
+  runNode, runWorkerLoop, runWorkerTick} from './worker.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -49,7 +51,7 @@ const USAGE = `gitbills ${VERSION}: PR security X-Ray, AGENTS.md policy, queue t
 
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
-                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--cwd DIR]
+                     [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--require-linked-issue] [--cwd DIR]
                      [--markdown [--author LOGIN] | --json | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
@@ -58,8 +60,10 @@ Usage:
   gitbills standing LOGIN [--json | --markdown]
   gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
-  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--limit N] [--origin URL] [--json]
-  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--post] [--json] [-- PROGRAM...]
+  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--agent SLUG] [--ecosystem LANG] [--house H] [--limit N] [--origin URL] [--json]
+  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--agent SLUG] [--ecosystem LANG] [--house H] [--post] [--json] [-- PROGRAM...]
+  gitbills house [register --name TEXT --ecosystems CSV | list | verify <FILE|->] [--post] [--json]
+  gitbills node [run] [--handle H] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE] [--sandbox auto|bwrap|none] [--register-house] [--clear-tick] [--once | --watch] [--json]
   gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
@@ -86,6 +90,7 @@ const HELP = {
   --title, --body    the pull request title and body (--body-file FILE|- reads the body)
   --repo, --pr       for the receipt link https://gitbills.com/OWNER/REPO/pull/N (repo default: the origin remote)
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
+  --require-linked-issue   require an issue link (#N or GitHub /issues/N) in the PR title or body (missing_linked_issue)
   --cwd DIR          run in DIR
   --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
   --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
@@ -104,14 +109,32 @@ The vouch comment for one exact 40-hex commit (short SHAs are refused); --post c
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.`,
   prove: `Usage: gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
 In a temporary worktree (optionally isolated inside a zero-network bwrap --unshare-net kernel sandbox), the committed change's test files alone must fail on the merge base, and the change merged onto the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.`,
-  observatory: `Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO] [--limit 1-100] [--origin URL] [--json]
-Query the live empirical sandbox execution Observatory (gitbills-observatory/1) on gitbills.com.`,
+  observatory: `Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO]
+                                  [--agent SLUG] [--ecosystem LANG] [--house HANDLE] [--limit 1-100] [--origin URL] [--json]
+Query the live empirical sandbox execution Observatory (gitbills-observatory/1), coding agent quality leaderboard, and ecosystem breakdown on gitbills.com.`,
   observe: `Usage: gitbills observe [run] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--base REF] [--head REF]
                              [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO] [--pr N|OWNER/REPO#N]
+                             [--agent SLUG] [--ecosystem LANG] [--house HANDLE]
                              [--id PATH] [--origin URL] [--post] [--json] -- PROGRAM [ARGS...]
        gitbills observe verify [FILE|-] [--json]
-       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE]
+                             [--agent SLUG] [--ecosystem LANG] [--house HANDLE] [--limit 1-100] [--origin URL] [--json]
 Sign, post, list or offline-verify empirical sandbox execution observations (gitbills-observation/1, gbo_...) across proven, tautological_test and fix_failed outcomes.`,
+  house: `Usage: gitbills house [list] [--ecosystem LANG] [--handle HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills house register --name <DISPLAY> --ecosystems <CSV> [--handle HANDLE] [--repos <CSV>]
+                               [--cap UNITS] [--quorum 1|2] [--require-sandbox] [--runtime RT]
+                               [--description TEXT] [--homepage URL] [--github-login LOGIN] [--node-count N]
+                               [--house-id gbh_...] [--network NET] [--id PATH] [--origin URL] [--post] [--json]
+       gitbills house verify [FILE|-] [--json]
+Permissionless Federated Acceptance Houses / Verification Guilds (gitbills-house/1, gbh_...).`,
+  node: `Usage: gitbills node [run] [--handle HANDLE] [--id PATH] [--repo OWNER/REPO --test-cmd "<CMD>" | --repo-map FILE]
+                          [--repo-dir DIR] [--base REF] [--test-file PATH]... [--timeout 1-600]
+                          [--sandbox auto|bwrap|none] [--ro-bind DIR]...
+                          [--register-house] [--house-name DISPLAY] [--house HANDLE] [--ecosystems CSV] [--repos CSV]
+                          [--cap UNITS] [--quorum 1|2] [--require-sandbox] [--runtime RT]
+                          [--clear-tick] [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
+                          [--origin URL] [--json]
+1-command sovereign verification node: auto-creates a local identity if missing, optionally registers a federated Acceptance House (gitbills-house/1), runs bounded sandboxed verification proofs with live observation posting, and ticks Suffolk clearing.`,
   'verify-request': `Usage: gitbills verify-request [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE] [--limit 1-100] [--origin URL] [--json]
        gitbills verify-request post --pr <OWNER/REPO#N | PR_URL | N> --head <40_HEX_SHA> [--repo OWNER/REPO]
                                     [--diff-sha256 HEX64] [--reward INT] [--expires-days 1-90] [--id PATH]
@@ -197,6 +220,7 @@ Exit 0: discovered, proven or claimed; 1: proof failed, missing identity or remo
   worker: `Usage: gitbills worker [feed] [--viewer HANDLE] [--repo OWNER/REPO] [--limit 1-100] [--id FILE] [--origin URL] [--json]
        gitbills worker run [--repo-map FILE] [--repo OWNER/REPO --repo-dir DIR --test-cmd "<CMD>"] [--base REF]
                            [--test-file PATH]... [--timeout 1-600] [--max-scout-claims 0-50] [--max-challenges 0-50]
+                           [--house HANDLE] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--post-observations]
                            [--clear-tick] [--claim | --no-claim] [--post-challenges | --no-post-challenges]
                            [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
                            [--id FILE] [--network NET] [--origin URL] [--json]
@@ -254,7 +278,7 @@ function readInput(src, ctx, max, what) {
 async function cmdPreflight(args, ctx) {
   const {opts, pos} = parseArgs(args, {
     values: ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd', '--author'],
-    bools: ['--json', '--markdown', '--claude-rule', '--no-policy']});
+    bools: ['--json', '--markdown', '--claude-rule', '--no-policy', '--require-linked-issue']});
   if (opts['--help']) { ctx.out(HELP.preflight); return 0; }
   if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
   for (const group of [['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']]) {
@@ -268,7 +292,7 @@ async function cmdPreflight(args, ctx) {
   if (opts['--repo'] !== undefined) repo = cleanRepo(opts['--repo']);
   else if (opts['--diff'] === undefined) { try { const d = detectGithubRepo(root); repo = d ? cleanRepo(d) : null; } catch { repo = null; } }
   if (opts['--claude-rule']) {
-    if (['--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy'].some(k => Object.hasOwn(opts, k))) {
+    if (['--diff', '--base', '--title', '--body', '--body-file', '--pr', '--policy', '--no-policy', '--require-linked-issue'].some(k => Object.hasOwn(opts, k))) {
       usage('--claude-rule takes only --repo and --cwd');
     }
     ctx.out(renderAgentRule({repo}));
@@ -303,7 +327,8 @@ async function cmdPreflight(args, ctx) {
     policyPath = file === null ? 'AGENTS.md' : repoPath(root, file);
   }
   const report = evaluatePreflight({diff, title: opts['--title'] ?? '', body, repo, prNumber, policy, policySource, policyPath,
-    knownAiConfigRoots: roots, origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), allowEmpty: true});
+    knownAiConfigRoots: roots, origin: cleanOrigin(ctx.env.GITBILLS_ORIGIN), allowEmpty: true,
+    requireLinkedIssue: Boolean(opts['--require-linked-issue'])});
   if (opts['--json']) ctx.out(asciiJson(report));
   else if (opts['--markdown']) {
     const s = author && await fetchStanding(author, remoteOpts(ctx)).catch(e => {
@@ -479,7 +504,10 @@ async function cmdProve(args, ctx) {
 }
 
 async function cmdObservatory(args, ctx) {
-  const {opts, pos} = parseArgs(args, {values: ['--verdict', '--repo', '--limit', '--origin'], bools: ['--json']});
+  const {opts, pos} = parseArgs(args, {
+    values: ['--verdict', '--repo', '--agent', '--ecosystem', '--house', '--limit', '--origin'],
+    bools: ['--json'],
+  });
   if (opts['--help']) { ctx.out(HELP.observatory); return 0; }
   if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
   const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
@@ -487,6 +515,9 @@ async function cmdObservatory(args, ctx) {
   const view = await fetchObservatory({
     verdict: opts['--verdict'] ?? null,
     repo: opts['--repo'] ?? null,
+    agent: opts['--agent'] ?? null,
+    ecosystem: opts['--ecosystem'] ?? null,
+    house: opts['--house'] ?? null,
     limit,
     origin: orig,
     fetchImpl: ctx.fetchImpl,
@@ -509,7 +540,7 @@ async function cmdObserve(args, ctx) {
   }
   if (head === 'list') {
     const {opts, pos} = parseArgs(args.slice(1), {
-      values: ['--repo', '--pr', '--verdict', '--observer', '--limit', '--origin'],
+      values: ['--repo', '--pr', '--verdict', '--observer', '--agent', '--ecosystem', '--house', '--limit', '--origin'],
       bools: ['--json'],
     });
     if (opts['--help']) { ctx.out(HELP.observe); return 0; }
@@ -523,6 +554,7 @@ async function cmdObserve(args, ctx) {
     const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
     const view = await fetchObservations({
       repo, pr, verdict: opts['--verdict'] ?? null, observer: opts['--observer'] ?? null,
+      agent: opts['--agent'] ?? null, ecosystem: opts['--ecosystem'] ?? null, house: opts['--house'] ?? null,
       limit, origin: orig, fetchImpl: ctx.fetchImpl,
     });
     ctx.out(opts['--json'] ? asciiJson(view) : formatObserveListTerminal(view));
@@ -531,8 +563,8 @@ async function cmdObserve(args, ctx) {
   const runArgs = head === 'run' ? args.slice(1) : args;
   const cut = runArgs.indexOf('--');
   const {opts, pos} = parseArgs(cut < 0 ? runArgs : runArgs.slice(0, cut), {
-    values: ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--id', '--identity',
-      '--network', '--observation-id', '--origin'],
+    values: ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--agent', '--ecosystem',
+      '--house', '--id', '--identity', '--network', '--observation-id', '--origin'],
     bools: ['--post', '--json'],
     multi: ['--test-file', '--ro-bind'],
   });
@@ -578,6 +610,9 @@ async function cmdObserve(args, ctx) {
     repo: resolvedRepo ?? r.repo,
     pr_number: prNumber,
     sandbox_mode: r.sandbox_mode,
+    agent_attribution: opts['--agent'] ?? null,
+    ecosystem: opts['--ecosystem'] ?? null,
+    house_handle: opts['--house'] ?? null,
   });
   const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
   const result = {
@@ -1100,8 +1135,8 @@ async function cmdWorker(args, ctx) {
   if (head === 'run') {
     const {opts, pos} = parseArgs(args.slice(1), {
       values: ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
-        '--max-challenges', '--max-verify-requests', '--sandbox', '--interval', '--max-ticks', '--id', '--identity',
-        '--network', '--origin'],
+        '--max-challenges', '--max-verify-requests', '--house', '--sandbox', '--interval', '--max-ticks', '--id',
+        '--identity', '--network', '--origin'],
       bools: ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges', '--no-post-challenges',
         '--fulfill-requests', '--no-fulfill-requests', '--post-observations', '--no-post-observations', '--json'],
       multi: ['--test-file', '--ro-bind'],
@@ -1126,7 +1161,7 @@ async function cmdWorker(args, ctx) {
     const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
     const common = {repoMap, repo: opts['--repo'] ?? null, maxScoutClaims, maxChallenges, maxVerifyRequests,
       fulfillRequests: !opts['--no-fulfill-requests'], postObservations: Boolean(opts['--post-observations']),
-      sandbox: opts['--sandbox'] ?? 'none', roBinds: opts['--ro-bind'] ?? [],
+      houseHandle: opts['--house'] ?? null, sandbox: opts['--sandbox'] ?? 'none', roBinds: opts['--ro-bind'] ?? [],
       clearTick: Boolean(opts['--clear-tick']), claim: !opts['--no-claim'], postChallenges: !opts['--no-post-challenges'],
       identityFile: opts['--id'] ?? opts['--identity'] ?? null, network: opts['--network'] ?? null, origin: orig,
       cwd: ctx.cwd, env: ctx.env, fetchImpl: ctx.fetchImpl};
@@ -1149,6 +1184,171 @@ async function cmdWorker(args, ctx) {
     return 0;
   }
   return usage(`unknown worker action ${displayText(head, 60)} (expected feed or run)`);
+}
+
+const csvList = raw => String(raw ?? '').split(',').map(s => s.trim()).filter(Boolean);
+const capOpt = raw => {
+  if (raw === undefined) return 1_000_000;
+  if (!/^(?:0|[1-9][0-9]{0,12})$/.test(raw) || Number(raw) > 1_000_000_000_000) {
+    fail('invalid_field', '--cap must be a whole number from 0 to 1000000000000');
+  }
+  return Number(raw);
+};
+
+async function cmdHouse(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP.house); return 0; }
+  if (head === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.house); return 0; }
+    if (pos.length > 1) usage('usage: gitbills house verify [FILE|-] [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'house JSON');
+    const res = verifyHouse(raw);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatHouseVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  if (head === 'register') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--name', '--ecosystems', '--handle', '--repos', '--cap', '--quorum', '--runtime', '--description',
+        '--homepage', '--github-login', '--node-count', '--house-id', '--network', '--id', '--identity', '--origin'],
+      bools: ['--require-sandbox', '--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.house); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    exclusive(opts, ['--id', '--identity']);
+    if (opts['--name'] === undefined || opts['--ecosystems'] === undefined) {
+      usage('house register requires --name <DISPLAY> and --ecosystems <CSV>');
+    }
+    const ecosystems = csvList(opts['--ecosystems']);
+    const repos = opts['--repos'] !== undefined ? csvList(opts['--repos']) : [];
+    const cap = capOpt(opts['--cap']);
+    const quorum = intOpt(opts['--quorum'], 1, 2, '--quorum must be 1 or 2') ?? 1;
+    const nodeCount = intOpt(opts['--node-count'], 1, 10000, '--node-count must be 1 to 10000');
+    const houseId = opts['--house-id'] ?? null;
+    if (houseId !== null && !HOUSE_ID_RE.test(houseId)) fail('invalid_field', '--house-id must match gbh_<16 lowercase hex>');
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--id'] ?? opts['--identity'] ?? null});
+    const rec = createHouse({
+      network: opts['--network'] ?? id.network ?? 'valun-testnet-1',
+      house_id: houseId ?? undefined,
+      house_handle: opts['--handle'] ?? id.handle,
+      display_name: opts['--name'],
+      focus_ecosystems: ecosystems,
+      target_repos: repos,
+      max_credit_cap_units: cap,
+      min_quorum: quorum,
+      require_kernel_sandbox: Boolean(opts['--require-sandbox']),
+      description: opts['--description'] ?? null,
+      homepage_url: opts['--homepage'] ?? null,
+      operator_github_login: opts['--github-login'] ?? null,
+      agent_runtime: opts['--runtime'] ?? null,
+      node_count: nodeCount,
+    }, id);
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const result = {protocol: HOUSE_PROTOCOL, house: rec, posted: false};
+    if (opts['--post']) {
+      const serverReceipt = await postHouse(rec, {origin: orig, fetchImpl: ctx.fetchImpl});
+      result.posted = true;
+      result.tx_url = `${orig}/tx/${rec.house_id}`;
+      result.badge_url = `${orig}/badge/house/${rec.house_handle}.svg`;
+      result.guilds_url = `${orig}/guilds`;
+      result.server_receipt = serverReceipt;
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatHouseRegisterTerminal(result));
+    return 0;
+  }
+  if (head === undefined || head === 'list' || head.startsWith('-')) {
+    const {opts, pos} = parseArgs(head === 'list' ? args.slice(1) : args, {
+      values: ['--ecosystem', '--handle', '--limit', '--origin'],
+      bools: ['--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.house); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 50;
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const view = await fetchHouses({
+      ecosystem: opts['--ecosystem'] ?? null,
+      handle: opts['--handle'] ?? null,
+      limit,
+      origin: orig,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatHouseListTerminal(view));
+    return 0;
+  }
+  return usage(`unknown house action ${displayText(head, 60)} (expected register, list or verify)`);
+}
+
+async function cmdNode(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP.node); return 0; }
+  const runArgs = head === 'run' ? args.slice(1) : args;
+  const {opts, pos} = parseArgs(runArgs, {
+    values: ['--handle', '--id', '--identity', '--repo', '--repo-dir', '--repo-map', '--test-cmd', '--base', '--timeout',
+      '--sandbox', '--house-name', '--house', '--ecosystems', '--repos', '--cap', '--quorum', '--runtime',
+      '--description', '--homepage', '--max-scout-claims', '--max-challenges', '--max-verify-requests', '--interval',
+      '--max-ticks', '--network', '--origin'],
+    bools: ['--require-sandbox', '--register-house', '--clear-tick', '--watch', '--once', '--claim', '--no-claim',
+      '--post-challenges', '--no-post-challenges', '--fulfill-requests', '--no-fulfill-requests', '--json'],
+    multi: ['--test-file', '--ro-bind'],
+  });
+  if (opts['--help']) { ctx.out(HELP.node); return 0; }
+  if (pos.length) usage(`unknown node action ${displayText(pos[0], 60)} (expected run)`);
+  for (const g of [['--id', '--identity'], ['--once', '--watch'], ['--claim', '--no-claim'],
+    ['--post-challenges', '--no-post-challenges'], ['--fulfill-requests', '--no-fulfill-requests']]) exclusive(opts, g);
+  if (!opts['--watch'] && (opts['--interval'] !== undefined || opts['--max-ticks'] !== undefined)) {
+    usage('--interval and --max-ticks require --watch');
+  }
+  const timeout = intOpt(opts['--timeout'], 1, 600, '--timeout must be 1 to 600 seconds') ?? 120;
+  const maxScoutClaims = intOpt(opts['--max-scout-claims'], 0, 50, '--max-scout-claims must be 0 to 50') ?? 3;
+  const maxChallenges = intOpt(opts['--max-challenges'], 0, 50, '--max-challenges must be 0 to 50') ?? 3;
+  const maxVerifyRequests = intOpt(opts['--max-verify-requests'], 0, 50, '--max-verify-requests must be 0 to 50') ?? 3;
+  const intervalSeconds = intOpt(opts['--interval'], 1, 3600, '--interval must be 1 to 3600 seconds') ?? 60;
+  const maxTicks = intOpt(opts['--max-ticks'], 1, 10000, '--max-ticks must be 1 to 10000');
+  const cap = capOpt(opts['--cap']);
+  const quorum = intOpt(opts['--quorum'], 1, 2, '--quorum must be 1 or 2') ?? 1;
+  const mapFile = opts['--repo-map'] ?? null;
+  const single = opts['--test-cmd'] !== undefined || opts['--repo-dir'] !== undefined;
+  const repoMap = (mapFile !== null || single)
+    ? loadRepoCommandMap({repoMapFile: mapFile, repo: single ? (opts['--repo'] ?? null) : null, repoDir: opts['--repo-dir'] ?? null,
+      testCmd: opts['--test-cmd'] ?? null, base: opts['--base'] ?? null, testFiles: opts['--test-file'] ?? null, timeout, cwd: ctx.cwd})
+    : {};
+  const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+  const report = await runNode({
+    handle: opts['--handle'] ?? null,
+    identityFile: opts['--id'] ?? opts['--identity'] ?? null,
+    repoMap,
+    repo: opts['--repo'] ?? null,
+    sandbox: opts['--sandbox'] ?? 'auto',
+    roBinds: opts['--ro-bind'] ?? [],
+    registerHouse: Boolean(opts['--register-house']),
+    houseName: opts['--house-name'] ?? null,
+    houseHandle: opts['--house'] ?? null,
+    ecosystems: opts['--ecosystems'] !== undefined ? csvList(opts['--ecosystems']) : null,
+    targetRepos: opts['--repos'] !== undefined ? csvList(opts['--repos']) : null,
+    cap,
+    quorum,
+    requireSandbox: Boolean(opts['--require-sandbox']),
+    runtime: opts['--runtime'] ?? 'docker-node',
+    description: opts['--description'] ?? null,
+    homepage: opts['--homepage'] ?? null,
+    clearTick: Boolean(opts['--clear-tick']),
+    watch: Boolean(opts['--watch']),
+    intervalSeconds,
+    maxTicks,
+    maxScoutClaims,
+    maxChallenges,
+    maxVerifyRequests,
+    fulfillRequests: !opts['--no-fulfill-requests'],
+    claim: !opts['--no-claim'],
+    postChallenges: !opts['--no-post-challenges'],
+    network: opts['--network'] ?? null,
+    origin: orig,
+    cwd: ctx.cwd,
+    env: ctx.env,
+    fetchImpl: ctx.fetchImpl,
+  });
+  ctx.out(opts['--json'] ? asciiJson(report) : formatNodeRunTerminal(report));
+  return 0;
 }
 
 async function cmdHook(args, ctx) {
@@ -1660,7 +1860,7 @@ async function cmdMcp(args, ctx) {
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
   prove: cmdProve, attest: cmdAttest, observatory: cmdObservatory, observe: cmdObserve, 'verify-request': cmdVerifyRequest,
-  hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
+  house: cmdHouse, node: cmdNode, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
   challenge: cmdChallenge, scout: cmdScout, worker: cmdWorker, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
