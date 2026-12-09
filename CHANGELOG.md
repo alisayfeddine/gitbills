@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 - 2026-12-09
+
+- Add zero-network Linux/WSL bubblewrap kernel sandbox runner (`src/sandbox.js`, `python/gitbills/sandbox.py`, `--sandbox none|bwrap|auto`, `--ro-bind DIR`) isolating test execution inside `--unshare-net --unshare-pid --unshare-ipc --die-with-parent` with `--tmpfs /tmp`, `--tmpfs /home`, `--clearenv`, and `sandbox_mode: 'bwrap-no-net' | 'worktree'` recorded on `gitbills-proof/1`.
+- Add empirical sandbox execution observations (`gitbills-observation/1`, `gbo_<16hex>`) and Live Execution Observatory (`gitbills-observatory/1`, `src/observatory.js`, `python/gitbills/observatory.py`, `gitbills observatory`, `gitbills observe [run | verify | list]`) signing and offline-verifying `proven`, `tautological_test`, and `fix_failed` sandbox execution outcomes with strict exit-code invariants.
+- Add reciprocal peer verification requests (`gitbills-verify-request/1`, `gbrq_<16hex>`, `gitbills verify-request [post | list | verify]`) integrated into `gitbills worker [feed | run]` and Suffolk multilateral par clearing (`OBLIGATION_KINDS` includes `'verify_request'`) so peer PR verification loops extinguish to `0` at par.
+- Expand MCP server from 14 to 16 byte-identical tools across Node and Python (`gitbills_observatory`, `gitbills_verify_request`, plus `sandbox` and `ro_binds` on `gitbills_prove` and `gitbills_worker_feed`).
+
 ## 0.8.0 - 2026-12-09
 
 - Add autonomous Proof-of-Useful-Work worker (`gitbills-worker-feed/1`, `src/worker.js`, `python/gitbills/worker.py`, `gitbills worker [feed | run]`) discovering open Scout Verification Bills, unchallenged execution attestations, and clearable Suffolk obligations (with automatic 404 fallback synthesis), and executing bounded `--once` or `--watch` ticks strictly from caller-configured `--repo-map` or `--test-cmd` (zero remote command auto-execution).

@@ -36,6 +36,7 @@ import threading
 import time
 
 from .local import AUTO_BASES, detect_github_repo, find_executable, find_repo_root, preflight_checkout, run_git
+from .sandbox import resolve_sandbox_mode, validate_ro_binds, wrap_bwrap_command
 from .scan import RULES
 from .text import decode_utf8, display_text, fail, has_lone_surrogate, js_len, js_trim, md_code
 from .version import UVX_COMMAND
@@ -180,7 +181,7 @@ def _rm_tree(path):
 
 
 def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_files=None, timeout=120, repo=None, env=None,
-                   head=None, always_run_pass_after=False) -> dict:
+                   head=None, always_run_pass_after=False, sandbox='none', ro_binds=()) -> dict:
     """Prove the change committed from the merge base with `base` to `head` (default HEAD): gitbills-proof/1 (see src/prove.js)."""
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
@@ -221,6 +222,9 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
         elif not re.match(r'GIT_', k, re.I | _A):
             clean[k] = v
     shown = display_text(_plain(_redact(shell_command if shell_command is not None else ' '.join(command), secrets)), 500)
+    clean_ro_binds = validate_ro_binds(ro_binds)
+    resolved_sandbox = resolve_sandbox_mode(sandbox, clean)
+    sandbox_mode = 'bwrap-no-net' if resolved_sandbox == 'bwrap' else 'worktree'
 
     git = find_executable('git', clean, (cwd, root, os.getcwd())) or fail('git_failed', 'git was not found on PATH (outside this checkout).')
 
@@ -320,7 +324,7 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
                 'exit_code': 0 if verdict == 'proven' else 2 if re.match(r'empty|no_', verdict) else 1, 'base_ref': base_ref,
                 'base_sha': base_sha, 'merge_base_sha': mb, 'head_sha': head, 'diff_sha256': None if pr is None else pr['diff_sha256'],
                 'repo': slug, 'test_command': shown, 'test_files': tests, 'impl_files': impl, 'fail_before': fb, 'pass_after': pa,
-                'preflight': pf,
+                'preflight': pf, 'sandbox_mode': sandbox_mode,
                 'markdown_receipt': receipt}
 
     if not deleted:
@@ -350,13 +354,41 @@ def prove_checkout(cwd=None, base=None, command=None, shell_command=None, test_f
         return _run_stage(launch, run_dir, dict(clean, CI='1', GIT_TERMINAL_PROMPT='0', NO_COLOR='1'), timeout, secrets)
 
     try:
-        if shell_command is not None:
+        extra_path_dirs = []
+        for rb in clean_ro_binds:
+            bin_sub = os.path.join(rb, 'bin')
+            if os.path.isdir(bin_sub):
+                extra_path_dirs.append(bin_sub)
+            extra_path_dirs.append(rb)
+        search_env = (dict(clean, PATH=os.pathsep.join([*extra_path_dirs, *(
+            [clean.get('PATH') or clean.get('Path')] if (clean.get('PATH') or clean.get('Path')) else [])]))
+                      if extra_path_dirs else clean)
+        if resolved_sandbox == 'bwrap':
+            if shell_command is not None:
+                inner_argv = ['/bin/sh', '-c', shell_command]
+            else:
+                name, args = command[0], list(command[1:])
+                file = (os.path.abspath(os.path.join(run_dir, name)) if re.search(r'[\\/]', name)
+                        else find_executable(name, search_env, (), ('',))
+                        or fail('usage', '%s was not found on PATH.' % display_text(name, 60)))
+                inner_argv = [file, *args]
+            wrapped = wrap_bwrap_command(
+                inner_argv,
+                worktree_dir=tmp,
+                chdir=run_dir,
+                ro_binds=clean_ro_binds,
+                extra_path_dirs=extra_path_dirs,
+                env_vars={'CI': '1'},
+                env=clean,
+            )
+            launch = (wrapped, None)
+        elif shell_command is not None:
             launch = ('%s /d /s /c "%s"' % (cmd, shell_command), cmd) if _WIN else (['/bin/sh', '-c', shell_command], None)
         else:
             name, args = command[0], list(command[1:])
             exts = ('.com', '.exe', '.bat', '.cmd') if _WIN and not re.search(r'\.(?:com|exe|bat|cmd)\Z', name, re.I) else ('',)
             file = (os.path.abspath(os.path.join(run_dir, name)) if re.search(r'[\\/]', name)
-                    else find_executable(name, clean, (), exts) or fail('usage', '%s was not found on PATH.' % display_text(name, 60)))
+                    else find_executable(name, search_env, (), exts) or fail('usage', '%s was not found on PATH.' % display_text(name, 60)))
             if not _WIN or not re.search(r'\.(?:bat|cmd)\Z', file, re.I):
                 launch = ([file, *args], None)
             elif any(re.search(r'["%!\r\n]', a) for a in [file, *args]):
@@ -407,6 +439,7 @@ def prove_pull_request(opts=None, **kwargs) -> dict:
         shell_cmd = merged.get('testCmd')
     test_files = merged.get('test_files') if 'test_files' in merged else merged.get('testFiles')
     always_pa = bool(merged.get('always_run_pass_after') or merged.get('alwaysRunPassAfter'))
+    ro_binds = merged.get('ro_binds') if 'ro_binds' in merged else (merged.get('roBinds') or ())
     return prove_checkout(
         cwd=cwd,
         base=merged.get('base'),
@@ -418,6 +451,8 @@ def prove_pull_request(opts=None, **kwargs) -> dict:
         env=merged.get('env'),
         head=merged.get('head'),
         always_run_pass_after=always_pa,
+        sandbox='none' if merged.get('sandbox') is None else merged['sandbox'],
+        ro_binds=ro_binds,
     )
 
 

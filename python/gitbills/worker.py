@@ -13,20 +13,27 @@ import re
 import time
 from urllib.parse import quote, urlsplit
 
-from .attest import compute_command_sha256, fetch_attestations, normalize_attestations, verify_attestation
+from .attest import (compute_command_sha256, create_attestation_from_proof, fetch_attestations,
+                     normalize_attestations, post_attestation, verify_attestation)
 from .bill import clean_bill_repo, fetch_scout_bills, normalize_scout_bills
 from .challenge import fetch_challenges, run_challenge
 from .clear import CLEARING_TICK_PROTOCOL, fetch_clearing, tick_clearing
+from .endorse import ZERO_HASH
 from .identity import HANDLE_RE, load_identity
 from .local import READ_ERRORS, safe_read_file
+from .observatory import (OBSERVATION_VERDICTS, _verify_request_sort_key, create_observation_from_proof,
+                          fetch_verify_requests, normalize_verify_requests, post_observation)
 from .preflight import DEFAULT_ORIGIN, clean_origin
+from .prove import prove_pull_request
 from .remote import request_json
+from .sandbox import resolve_sandbox_mode, validate_ro_binds
 from .scout import discover_scout_bills, run_scout_miner
 from .text import GitBillsError, decode_utf8, display_text, fail, js_trim
 
 WORKER_FEED_PROTOCOL = 'gitbills-worker-feed/1'
 
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}\Z', re.ASCII)
+_SHA40_LOWER_RE = re.compile(r'^[0-9a-f]{40}\Z', re.ASCII)
 _ISO_UTC_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z\Z', re.ASCII)
 _WORKER_PROTO_RE = re.compile(r'(?:worker|feed|scout|pilot|gitbills)', re.I)
 _SAFE_INT_MAX = 9007199254740991
@@ -112,6 +119,14 @@ def _is_self_attestation(att: dict, viewer_handle, viewer_pubkey) -> bool:
     return False
 
 
+def _is_self_verify_request(req: dict, viewer_handle, viewer_pubkey) -> bool:
+    if viewer_handle and isinstance(req.get('requester_handle'), str) and req['requester_handle'] == viewer_handle:
+        return True
+    if viewer_pubkey and isinstance(req.get('requester_pubkey'), str) and req['requester_pubkey'].lower() == viewer_pubkey.lower():
+        return True
+    return False
+
+
 def _normalize_clearing_window(raw) -> dict:
     cw = raw if _is_obj(raw) else {}
     obligation_count = _safe_non_neg_int(cw.get('obligation_count')) or 0
@@ -178,6 +193,23 @@ def normalize_worker_feed(root, origin: str = DEFAULT_ORIGIN, viewer_handle=None
         att_rows.append(row)
     bounded_atts = att_rows[:limit]
 
+    raw_req_list = (j['verification_requests'] if isinstance(j.get('verification_requests'), list)
+                    else j['verify_requests'] if isinstance(j.get('verify_requests'), list) else [])
+    norm_reqs = normalize_verify_requests(
+        {'verify_requests': raw_req_list}, origin=clean_orig, status='open', repo=repo_filter, limit=100,
+    )['verify_requests']
+    req_rows = []
+    for r in norm_reqs:
+        if r.get('status') != 'open':
+            continue
+        if r.get('signature') is not None and not r.get('signature_valid'):
+            continue
+        if filter_self and _is_self_verify_request(r, viewer_handle, viewer_pubkey):
+            continue
+        req_rows.append(dict(r))
+    req_rows.sort(key=_verify_request_sort_key)
+    bounded_reqs = req_rows[:limit]
+
     cw_src = j['clearing_window'] if _is_obj(j.get('clearing_window')) else (j['clearing'] if _is_obj(j.get('clearing')) else {})
     clearing_window = _normalize_clearing_window(cw_src)
 
@@ -190,11 +222,14 @@ def normalize_worker_feed(root, origin: str = DEFAULT_ORIGIN, viewer_handle=None
         'limit': limit,
         'open_scout_bills': bounded_scouts,
         'unchallenged_attestations': bounded_atts,
+        'verification_requests': bounded_reqs,
         'clearing_window': clearing_window,
         'summary': {
             'open_scout_count': len(bounded_scouts),
             'total_scout_reward_units': sum(r['amount_units'] for r in bounded_scouts),
             'unchallenged_attestation_count': len(bounded_atts),
+            'verification_request_count': len(bounded_reqs),
+            'total_verify_reward_units': sum(r['reward_units'] for r in bounded_reqs),
             'clearable_now': clearing_window['clearable_now'],
             'clearable_cycle_count': clearing_window['cycle_count'],
         },
@@ -211,6 +246,8 @@ def _check_worker_feed_shape(j) -> None:
             and not isinstance(j.get('scout_bills'), list)
             and not isinstance(j.get('unchallenged_attestations'), list)
             and not isinstance(j.get('attestations'), list)
+            and not isinstance(j.get('verification_requests'), list)
+            and not isinstance(j.get('verify_requests'), list)
             and not _is_obj(j.get('clearing_window'))
             and not _is_obj(j.get('clearing'))):
         fail('not_available', 'gitbills.com has no worker feed yet.')
@@ -285,7 +322,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
         _http_fail(res['status'], host, 'GitBills worker feed')
 
     # Graceful fallback for servers prior to /pilot/v1/gitbills/worker-feed
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_scout = pool.submit(
             _safe_fallback_call,
             lambda: (discover_scout_bills(repo=repo_filter, limit=100, identity_file=identity_file,
@@ -304,6 +341,11 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
             lambda: fetch_challenges(None, repo_filter, None, clean_orig, opener),
             {'challenges': []},
         )
+        f_vr = pool.submit(
+            _safe_fallback_call,
+            lambda: fetch_verify_requests(status='open', repo=repo_filter, limit=100, origin=clean_orig, opener=opener),
+            {'verify_requests': []},
+        )
         f_cl = pool.submit(
             _safe_fallback_call,
             lambda: fetch_clearing(clean_orig, opener),
@@ -312,6 +354,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
         scout_view = f_scout.result()
         att_view = f_att.result()
         ch_view = f_ch.result()
+        vr_view = f_vr.result()
         clearing_view = f_cl.result()
 
     challenged_ids = set()
@@ -327,6 +370,7 @@ def fetch_worker_feed(options=None, *, viewer=None, repo=None, limit: int = 20, 
         {
             'open_scout_bills': scout_view.get('scout_bills') or [],
             'unchallenged_attestations': unchallenged,
+            'verification_requests': vr_view.get('verify_requests') or [],
             'clearing_window': clearing_view or {},
         },
         origin=clean_orig,
@@ -454,6 +498,8 @@ def _normalize_repo_map_input(repo_map, cwd: str) -> dict:
 
 
 def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims: int = 3, max_challenges: int = 3,
+                    max_verify_requests: int = 3, fulfill_requests: bool = True, post_observations: bool = False,
+                    sandbox: str = 'none', ro_binds=(),
                     clear_tick: bool = False, claim: bool = True, post_challenges: bool = True,
                     identity_file=None, network=None, origin: str = DEFAULT_ORIGIN,
                     cwd=None, env=None, opener=None) -> dict:
@@ -462,6 +508,11 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
         repo = options.get('repo', repo)
         max_scout_claims = options.get('max_scout_claims', options.get('maxScoutClaims', max_scout_claims))
         max_challenges = options.get('max_challenges', options.get('maxChallenges', max_challenges))
+        max_verify_requests = options.get('max_verify_requests', options.get('maxVerifyRequests', max_verify_requests))
+        fulfill_requests = options.get('fulfill_requests', options.get('fulfillRequests', fulfill_requests))
+        post_observations = options.get('post_observations', options.get('postObservations', post_observations))
+        sandbox = options.get('sandbox', sandbox)
+        ro_binds = options.get('ro_binds', options.get('roBinds', ro_binds))
         clear_tick = options.get('clear_tick', options.get('clearTick', clear_tick))
         claim = options.get('claim', claim)
         post_challenges = options.get('post_challenges', options.get('postChallenges', post_challenges))
@@ -477,6 +528,10 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
         fail('invalid_field', 'maxScoutClaims must be a whole number from 0 to 50')
     if not _is_safe_int(max_challenges, 0, 50):
         fail('invalid_field', 'maxChallenges must be a whole number from 0 to 50')
+    if not _is_safe_int(max_verify_requests, 0, 50):
+        fail('invalid_field', 'maxVerifyRequests must be a whole number from 0 to 50')
+    clean_ro_binds = validate_ro_binds(ro_binds)
+    resolve_sandbox_mode(sandbox, env)
     map_obj = _normalize_repo_map_input(repo_map, cwd)
     configured_count = len(map_obj)
     if configured_count == 0 and not clear_tick:
@@ -486,7 +541,7 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
     repo_filter = clean_bill_repo(repo).lower() if repo is not None else None
     ident = load_identity(cwd, env, identity_file)['record']
 
-    feed_limit = min(100, max(20, max_scout_claims * 4, max_challenges * 4))
+    feed_limit = min(100, max(20, max_scout_claims * 4, max_challenges * 4, max_verify_requests * 4))
     feed = fetch_worker_feed(
         viewer=ident['handle'],
         repo=repo_filter,
@@ -548,19 +603,27 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
                     cwd=cwd,
                     env=env,
                     opener=opener,
+                    sandbox=sandbox,
+                    ro_binds=clean_ro_binds,
+                    post_observations=post_observations,
                 )
                 scout_claimed_count += 1
-                scout_results.append({
+                sr_row = {
                     'scout_bill_id': bill['scout_bill_id'],
                     'repo': entry['repo'],
                     'ok': True,
                     'skipped': False,
                     'settled': res['settled'],
                     'attestation_id': res['attestation_id'],
+                }
+                if res.get('observation_id'):
+                    sr_row['observation_id'] = res['observation_id']
+                sr_row.update({
                     'amount_units': res['amount_units'],
                     'tx_url': res['tx_url'],
                     'attestation_tx_url': res['attestation_tx_url'],
                 })
+                scout_results.append(sr_row)
             except GitBillsError as e:
                 scout_failed_count += 1
                 scout_results.append({
@@ -653,10 +716,115 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
                     'message': e.message,
                 })
 
+    verify_request_results = []
+    vr_fulfilled_count = 0
+    vr_failed_count = 0
+    vr_skipped_count = 0
+    attempted_vr = 0
+
+    if fulfill_requests and max_verify_requests > 0 and configured_count > 0:
+        for vr in (feed.get('verification_requests') or []):
+            if attempted_vr >= max_verify_requests:
+                break
+            vr_repo = vr['repo'].lower() if isinstance(vr.get('repo'), str) else ''
+            if _is_self_verify_request(vr, ident['handle'], ident['pubkey']):
+                vr_skipped_count += 1
+                verify_request_results.append({
+                    'request_id': vr['request_id'],
+                    'repo': vr_repo or None,
+                    'ok': False,
+                    'skipped': True,
+                    'reason': 'self_dealing',
+                })
+                continue
+            if not vr_repo or vr_repo not in map_obj:
+                vr_skipped_count += 1
+                verify_request_results.append({
+                    'request_id': vr['request_id'],
+                    'repo': vr_repo or None,
+                    'ok': False,
+                    'skipped': True,
+                    'reason': 'repo_not_configured',
+                })
+                continue
+            entry = map_obj[vr_repo]
+            attempted_vr += 1
+            try:
+                target_head = vr.get('target_head_sha')
+                if not isinstance(target_head, str) or not _SHA40_LOWER_RE.match(target_head):
+                    fail('invalid_sha', 'verify request %s holds an invalid target_head_sha' % vr['request_id'])
+                proof = prove_pull_request(
+                    cwd=entry['repo_dir'],
+                    base=entry['base'],
+                    head=target_head,
+                    shell_command=entry['test_cmd'],
+                    test_files=entry['test_files'],
+                    timeout=entry['timeout'],
+                    repo=entry['repo'],
+                    env=env,
+                    sandbox=sandbox,
+                    ro_binds=clean_ro_binds,
+                    always_run_pass_after=True,
+                )
+                target_diff = vr.get('target_diff_sha256')
+                if isinstance(target_diff, str) and target_diff != ZERO_HASH and proof.get('diff_sha256') != target_diff:
+                    fail('diff_mismatch', 'observed diff_sha256 does not match verify request target_diff_sha256')
+                fb_to = _is_obj(proof.get('fail_before')) and proof['fail_before'].get('timed_out')
+                pa_to = _is_obj(proof.get('pass_after')) and proof['pass_after'].get('timed_out')
+                if proof.get('verdict') not in OBSERVATION_VERDICTS or fb_to or pa_to:
+                    fail('proof_failed', 'sandbox execution did not produce a clean observation (%s)' % proof.get('verdict'))
+                net = network or vr.get('network') or ident.get('network') or 'valun-testnet-1'
+                obs = create_observation_from_proof(
+                    proof,
+                    ident,
+                    network=net,
+                    repo=entry['repo'],
+                    pr_number=vr['pr_number'],
+                    sandbox_mode=proof.get('sandbox_mode'),
+                )
+                att = None
+                if claim:
+                    post_observation(obs, clean_orig, opener)
+                if proof.get('verdict') == 'proven':
+                    att = create_attestation_from_proof(
+                        proof,
+                        ident,
+                        network=net,
+                        repo=entry['repo'],
+                        pr_number=vr['pr_number'],
+                    )
+                    if claim:
+                        post_attestation(att, clean_orig, opener)
+                vr_fulfilled_count += 1
+                verify_request_results.append({
+                    'request_id': vr['request_id'],
+                    'repo': entry['repo'],
+                    'pr_number': vr['pr_number'],
+                    'ok': True,
+                    'skipped': False,
+                    'posted': bool(claim),
+                    'verdict': obs['verdict'],
+                    'sandbox_mode': obs['sandbox_mode'],
+                    'observation_id': obs['observation_id'],
+                    'attestation_id': att['attestation_id'] if att else None,
+                    'reward_units': vr['reward_units'],
+                    'tx_url': '%s/tx/%s' % (clean_orig, obs['observation_id']),
+                })
+            except GitBillsError as e:
+                vr_failed_count += 1
+                verify_request_results.append({
+                    'request_id': vr['request_id'],
+                    'repo': entry['repo'],
+                    'ok': False,
+                    'skipped': False,
+                    'error': e.code,
+                    'message': e.message,
+                })
+
     clearing_tick = None
     clearing_ticked = False
     cw = feed.get('clearing_window')
-    if clear_tick and _is_obj(cw) and (cw.get('clearable_now') or (cw.get('cycle_count') or 0) > 0):
+    if clear_tick and (vr_fulfilled_count > 0 or (_is_obj(cw) and (cw.get('clearable_now') or (cw.get('cycle_count') or 0) > 0))):
         try:
             clearing_tick = tick_clearing(network=network, origin=clean_orig, opener=opener)
             clearing_ticked = bool(clearing_tick.get('ok'))
@@ -676,6 +844,7 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
         'origin': clean_orig,
         'scout_results': scout_results,
         'challenge_results': challenge_results,
+        'verify_request_results': verify_request_results,
         'clearing_tick': clearing_tick,
         'summary': {
             'scout_claimed_count': scout_claimed_count,
@@ -684,6 +853,9 @@ def run_worker_tick(options=None, *, repo_map=None, repo=None, max_scout_claims:
             'challenges_posted_count': challenges_posted_count,
             'challenges_failed_count': challenges_failed_count,
             'challenges_skipped_count': challenges_skipped_count,
+            'verify_requests_fulfilled_count': vr_fulfilled_count,
+            'verify_requests_failed_count': vr_failed_count,
+            'verify_requests_skipped_count': vr_skipped_count,
             'clearing_ticked': clearing_ticked,
         },
     }
@@ -724,6 +896,7 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
     ticks = []
     all_scout_results = []
     all_challenge_results = []
+    all_vr_results = []
     last_clearing_tick = None
     scout_claimed = 0
     scout_failed = 0
@@ -731,6 +904,9 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
     challenges_posted = 0
     challenges_failed = 0
     challenges_skipped = 0
+    vr_fulfilled = 0
+    vr_failed = 0
+    vr_skipped = 0
     any_clearing_ticked = False
     worker_handle = None
     clean_orig = clean_origin(tick_opts.get('origin') or DEFAULT_ORIGIN)
@@ -742,6 +918,7 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
         clean_orig = tick['origin']
         all_scout_results.extend(tick['scout_results'])
         all_challenge_results.extend(tick['challenge_results'])
+        all_vr_results.extend(tick.get('verify_request_results') or [])
         if tick['clearing_tick'] is not None:
             last_clearing_tick = tick['clearing_tick']
         scout_claimed += tick['summary']['scout_claimed_count']
@@ -750,6 +927,9 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
         challenges_posted += tick['summary']['challenges_posted_count']
         challenges_failed += tick['summary']['challenges_failed_count']
         challenges_skipped += tick['summary']['challenges_skipped_count']
+        vr_fulfilled += tick['summary'].get('verify_requests_fulfilled_count', 0)
+        vr_failed += tick['summary'].get('verify_requests_failed_count', 0)
+        vr_skipped += tick['summary'].get('verify_requests_skipped_count', 0)
         if tick['summary']['clearing_ticked']:
             any_clearing_ticked = True
         if callable(on_tick):
@@ -767,6 +947,7 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
         'origin': clean_orig,
         'scout_results': all_scout_results,
         'challenge_results': all_challenge_results,
+        'verify_request_results': all_vr_results,
         'clearing_tick': last_clearing_tick,
         'summary': {
             'scout_claimed_count': scout_claimed,
@@ -775,6 +956,9 @@ def run_worker_loop(options=None, *, watch: bool = False, interval_seconds: int 
             'challenges_posted_count': challenges_posted,
             'challenges_failed_count': challenges_failed,
             'challenges_skipped_count': challenges_skipped,
+            'verify_requests_fulfilled_count': vr_fulfilled,
+            'verify_requests_failed_count': vr_failed,
+            'verify_requests_skipped_count': vr_skipped,
             'clearing_ticked': any_clearing_ticked,
         },
         'ticks': ticks,
@@ -792,10 +976,12 @@ def format_worker_feed_terminal(feed: dict) -> str:
         filter_parts.append('fallback')
     filter_note = (' [%s]' % ', '.join(filter_parts)) if filter_parts else ''
     clear_note = ('%d clearable cycle(s)' % s['clearable_cycle_count']) if s['clearable_now'] else 'no clearable cycles'
+    vr_cnt = s.get('verification_request_count') or 0
+    vr_note = (', %d verify request(s) (%d units)' % (vr_cnt, s.get('total_verify_reward_units') or 0)) if vr_cnt else ''
     lines = [
-        'GitBills worker feed (%s)%s: %d open Scout Bill(s) (%d units), %d unchallenged attestation(s), %s' % (
+        'GitBills worker feed (%s)%s: %d open Scout Bill(s) (%d units), %d unchallenged attestation(s)%s, %s' % (
             feed['protocol'], filter_note, s['open_scout_count'], s['total_scout_reward_units'],
-            s['unchallenged_attestation_count'], clear_note),
+            s['unchallenged_attestation_count'], vr_note, clear_note),
     ]
     for sb in feed['open_scout_bills'][:10]:
         head12 = sb['target_head_sha'][:12] if sb.get('target_head_sha') else '?'
@@ -808,6 +994,11 @@ def format_worker_feed_terminal(feed: dict) -> str:
         cmd12 = a['command_sha256'][:12] if a.get('command_sha256') else '?'
         lines.append('  [challenge] %s %s @ %s by @%s (cmd %s)' % (
             a['attestation_id'], target, head12, a.get('attester_handle') or '?', cmd12))
+    for vr in (feed.get('verification_requests') or [])[:10]:
+        head12 = vr['target_head_sha'][:12] if vr.get('target_head_sha') else '?'
+        lines.append('  [verify-req] %s %s#%d @ %s: %d units (%s) by @%s' % (
+            vr['request_id'], vr['repo'], vr['pr_number'], head12, vr['reward_units'],
+            vr['reciprocity_tier'], vr.get('requester_handle') or '?'))
     return '\n'.join(lines)
 
 
@@ -816,10 +1007,12 @@ def format_worker_run_terminal(report: dict) -> str:
     tc = report.get('tick_count')
     tick_note = (' (%d ticks)' % tc) if _is_safe_int(tc, 2) else ''
     clear_note = 'clearing ticked' if s['clearing_ticked'] else 'clearing idle'
+    vr_cnt = s.get('verify_requests_fulfilled_count') or 0
+    vr_note = (', %d verify request(s)' % vr_cnt) if vr_cnt else ''
     lines = [
-        'GitBills worker (@%s)%s: %d Scout claim(s), %d challenge(s), %s' % (
+        'GitBills worker (@%s)%s: %d Scout claim(s), %d challenge(s), %s%s' % (
             report.get('worker_handle') or '?', tick_note, s['scout_claimed_count'],
-            s['challenges_posted_count'], clear_note),
+            s['challenges_posted_count'], clear_note, vr_note),
     ]
     for sr in report['scout_results']:
         if sr.get('ok'):
@@ -841,6 +1034,16 @@ def format_worker_run_terminal(report: dict) -> str:
         else:
             lines.append('  [challenge fail] %s (%s): %s (%s)' % (
                 cr['attestation_id'], cr.get('repo') or '?', cr['error'], display_text(cr.get('message'), 80)))
+    for vr in (report.get('verify_request_results') or []):
+        if vr.get('ok'):
+            lines.append('  [verify-req ok] %s (%s#%d) -> %s [%s] (%d units)' % (
+                vr['request_id'], vr['repo'], vr['pr_number'], vr['observation_id'], vr['verdict'], vr['reward_units']))
+        elif vr.get('skipped'):
+            lines.append('  [verify-req skip] %s (%s): %s' % (
+                vr['request_id'], vr.get('repo') or '?', vr['reason']))
+        else:
+            lines.append('  [verify-req fail] %s (%s): %s (%s)' % (
+                vr['request_id'], vr.get('repo') or '?', vr['error'], display_text(vr.get('message'), 80)))
     ct = report.get('clearing_tick')
     if _is_obj(ct):
         if ct.get('ok'):

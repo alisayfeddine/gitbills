@@ -17,6 +17,8 @@ import {fetchChallenges, runChallenge, verifyChallenge} from './challenge.js';
 import {loadIdentity} from './identity.js';
 import {cleanOrigin} from './preflight.js';
 import {discoverScoutBills, runScoutMiner, verifyScoutClaimReady} from './scout.js';
+import {VERIFY_REQUEST_PROTOCOL, createVerifyRequest, fetchObservations, fetchObservatory, fetchVerifyRequests,
+  postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
 import {fetchWorkerFeed, loadRepoCommandMap, runWorkerTick} from './worker.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -42,7 +44,10 @@ export const MCP_TOOLS = [
     + 'base, and the change merged onto the base must pass. Returns gitbills-proof/1.',
   {cwd: str('Absolute path of a git checkout'), command: {type: 'array', items: {type: 'string', minLength: 1, maxLength: 512}, minItems: 1,
     maxItems: 32}, base: S, test_files: {type: 'array', items: S, maxItems: 64}, timeout: {type: 'integer', minimum: 1, maximum: 600,
-    default: 120}, repo: str('OWNER/REPO')}, ['cwd', 'command'], false, false),
+    default: 120}, repo: str('OWNER/REPO'),
+  sandbox: {type: 'string', enum: ['none', 'bwrap', 'auto'], description: 'Optional kernel sandbox mode (none, bwrap, or auto; default none)'},
+  ro_binds: {type: 'array', items: S, maxItems: 32, description: 'Optional read-only directory paths mounted inside bwrap'}},
+  ['cwd', 'command'], false, false),
   tool('gitbills_verify_bill', 'Verify a signed GitBill hop or multi-hop endorsement chain offline (valun-endorse/1, secp256k1 Basis '
     + 'Schnorr signatures, prev_hop_sha256 links, expiry, velocity_multiplier, and circular loop_closed set-off).',
   {hops: {type: 'array', items: {type: 'object'}, minItems: 1, maxItems: 32,
@@ -140,6 +145,11 @@ export const MCP_TOOLS = [
   timeout: {type: 'integer', minimum: 1, maximum: 600, default: 120},
   max_scout_claims: {type: 'integer', minimum: 0, maximum: 50, default: 3},
   max_challenges: {type: 'integer', minimum: 0, maximum: 50, default: 3},
+  max_verify_requests: {type: 'integer', minimum: 0, maximum: 50, default: 3},
+  fulfill_requests: {type: 'boolean', description: 'For run: fulfill open reciprocal peer verification requests (default true)'},
+  post_observations: {type: 'boolean', description: 'For run: POST gitbills-observation/1 on Scout proof runs (default false)'},
+  sandbox: {type: 'string', enum: ['none', 'bwrap', 'auto'], description: 'For run: kernel sandbox mode (none, bwrap, or auto; default none)'},
+  ro_binds: {type: 'array', items: S, maxItems: 32, description: 'For run: optional read-only directory paths mounted inside bwrap'},
   clear_tick: {type: 'boolean', description: 'For run: trigger Suffolk clearing tick when clearable cycles exist'},
   claim: {type: 'boolean', description: 'For run: POST Scout Bill claims to gitbills.com (default true)'},
   post_challenges: {type: 'boolean', description: 'For run: POST execution challenges to gitbills.com (default true)'},
@@ -154,6 +164,39 @@ export const MCP_TOOLS = [
   handle: str('For scorecard: optional agent or Acceptance House handle (3 to 24 chars)'),
   origin: str('Optional GitBills server origin URL'),
   network: str('For tick: optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_observatory', 'Query the live empirical sandbox execution Observatory (/pilot/v1/gitbills/observatory, '
+    + 'gitbills-observatory/1), list signed PR execution observations (proven, tautological_test, fix_failed), '
+    + 'or offline-verify a gitbills-observation/1 receipt.',
+  {action: {type: 'string', enum: ['summary', 'list', 'verify'],
+    description: 'summary to query the live Observatory, list to list execution observations, or verify to offline-verify an observation'},
+  observation: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify: signed gitbills-observation/1 object or JSON string'},
+  verdict: {type: 'string', enum: ['proven', 'tautological_test', 'fix_failed'],
+    description: 'Optional execution verdict filter'},
+  repo: str('Optional OWNER/REPO filter'),
+  pr: {type: 'integer', minimum: 1, description: 'For list: optional pull request number filter'},
+  observer: str('For list: optional observer handle filter'),
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  origin: str('Optional GitBills server origin URL')}, null, true),
+  tool('gitbills_verify_request', 'List, offline-verify, or post a reciprocal peer verification request (gitbills-verify-request/1, '
+    + 'gbrq_...) to get an open pull request verified in a clean sandbox and settled at par through Suffolk clearing.',
+  {action: {type: 'string', enum: ['list', 'verify', 'post'],
+    description: 'list live verification requests, verify a request offline, or post a signed verification request'},
+  verify_request: {anyOf: [{type: 'object'}, {type: 'string'}],
+    description: 'For verify: signed gitbills-verify-request/1 object or JSON string'},
+  status: {type: 'string', enum: ['open', 'fulfilled'], description: 'For list: optional request status filter'},
+  repo: str('OWNER/REPO (filter for list, or target repository for post)'),
+  pr: {type: 'integer', minimum: 1, description: 'For post: pull request number (1 to 10000000)'},
+  head_sha: str('For post: 40-lowercase-hex pull request head commit SHA'),
+  diff_sha256: str('For post: optional 64-lowercase-hex diff SHA-256 (defaults to 64 zeros)'),
+  reward_units: {type: 'integer', minimum: 1, default: 50000, description: 'For post: par credit reward units (default 50000)'},
+  expires_days: {type: 'integer', minimum: 1, maximum: 90, default: 30, description: 'For post: expiry window in days (1 to 90)'},
+  requester: str('For list: optional requester handle filter'),
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  identity_file: str('For post: optional path to identity.json'),
+  post: {type: 'boolean', description: 'For post: POST signed request to gitbills.com (default true)'},
+  origin: str('Optional GitBills server origin URL'),
+  network: str('For post: optional network identifier (default valun-testnet-1)')}, null, true, false),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -420,6 +463,12 @@ async function callTool(t, a, env, fetchImpl) {
       if (v('post_challenges') !== null && typeof v('post_challenges') !== 'boolean') {
         fail('invalid_field', 'post_challenges must be a boolean.');
       }
+      if (v('fulfill_requests') !== null && typeof v('fulfill_requests') !== 'boolean') {
+        fail('invalid_field', 'fulfill_requests must be a boolean.');
+      }
+      if (v('post_observations') !== null && typeof v('post_observations') !== 'boolean') {
+        fail('invalid_field', 'post_observations must be a boolean.');
+      }
       const repoDir = v('repo_dir') !== null ? absDir(v('repo_dir')) : null;
       const hasSingleCfg = testCmd !== null || repoDir !== null;
       const repoMap = (repoMapFile !== null || hasSingleCfg)
@@ -444,6 +493,11 @@ async function callTool(t, a, env, fetchImpl) {
         repo: v('repo'),
         maxScoutClaims: v('max_scout_claims') ?? 3,
         maxChallenges: v('max_challenges') ?? 3,
+        maxVerifyRequests: v('max_verify_requests') ?? 3,
+        fulfillRequests: v('fulfill_requests') === null ? true : v('fulfill_requests'),
+        postObservations: Boolean(v('post_observations')),
+        sandbox: v('sandbox') ?? 'none',
+        roBinds: v('ro_binds') ?? [],
         clearTick: Boolean(clearTickFlag),
         claim: v('claim') === null ? true : v('claim'),
         postChallenges: v('post_challenges') === null ? true : v('post_challenges'),
@@ -473,9 +527,101 @@ async function callTool(t, a, env, fetchImpl) {
     }
     return fail('invalid_field', 'action must be scorecard or tick.');
   }
+  if (t.name === 'gitbills_observatory') {
+    const obs = v('observation');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (obs !== null ? 'verify' : (v('pr') !== null || v('observer') !== null ? 'list' : 'summary'));
+    if (action === 'verify') {
+      if (obs === null) fail('invalid_field', 'verify requires observation.');
+      if (typeof obs !== 'string' && !isObj(obs)) fail('invalid_field', 'observation must be an object or string.');
+      return verifyObservation(obs);
+    }
+    const limit = v('limit') ?? 20;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+    }
+    if (action === 'list') {
+      if (obs !== null) fail('invalid_field', 'observation goes with action="verify".');
+      return fetchObservations({
+        repo: v('repo'),
+        pr: v('pr'),
+        verdict: v('verdict'),
+        observer: v('observer'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'summary') {
+      if (obs !== null || v('pr') !== null || v('observer') !== null) {
+        fail('invalid_field', 'observation, pr and observer do not go with action="summary".');
+      }
+      return fetchObservatory({
+        verdict: v('verdict'),
+        repo: v('repo'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    return fail('invalid_field', 'action must be summary, list or verify.');
+  }
+  if (t.name === 'gitbills_verify_request') {
+    const vr = v('verify_request');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (vr !== null ? 'verify' : (v('head_sha') !== null ? 'post' : 'list'));
+    if (action === 'verify') {
+      if (vr === null) fail('invalid_field', 'verify requires verify_request.');
+      if (typeof vr !== 'string' && !isObj(vr)) fail('invalid_field', 'verify_request must be an object or string.');
+      return verifyVerifyRequest(vr);
+    }
+    if (action === 'list') {
+      const limit = v('limit') ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      return fetchVerifyRequests({
+        status: v('status'),
+        repo: v('repo'),
+        requester: v('requester'),
+        limit,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'post') {
+      if (v('repo') === null || v('pr') === null || v('head_sha') === null) {
+        fail('invalid_field', 'post requires repo, pr and head_sha.');
+      }
+      if (v('post') !== null && typeof v('post') !== 'boolean') fail('invalid_field', 'post must be a boolean.');
+      const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
+      const req = createVerifyRequest({
+        network: v('network') ?? id.network ?? 'valun-testnet-1',
+        repo: v('repo'),
+        pr_number: v('pr'),
+        target_head_sha: v('head_sha'),
+        target_diff_sha256: v('diff_sha256') ?? undefined,
+        reward_units: v('reward_units') ?? 50000,
+        expires_days: v('expires_days') ?? 30,
+      }, id);
+      if (v('post') !== false) {
+        const serverReceipt = await postVerifyRequest(req, {origin: orig, fetchImpl: o.fetchImpl});
+        return {
+          protocol: VERIFY_REQUEST_PROTOCOL,
+          verify_request: req,
+          posted: true,
+          tx_url: `${orig}/tx/${req.request_id}`,
+          badge_url: `${orig}/badge/tx/${req.request_id}.svg`,
+          server_receipt: serverReceipt,
+        };
+      }
+      return {protocol: VERIFY_REQUEST_PROTOCOL, verify_request: req, posted: false};
+    }
+    return fail('invalid_field', 'action must be list, verify or post.');
+  }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,
-      repo: v('repo'), env});
+      repo: v('repo'), env, sandbox: v('sandbox') ?? 'none', roBinds: v('ro_binds') ?? []});
   }
   if (t.name === 'gitbills_triage') {
     const limit = v('limit') ?? 12;

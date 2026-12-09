@@ -45,7 +45,7 @@ export function fetchRemotePolicy(repo: string, options?: {origin?: string; gith
   Promise<{repo: string; source: string; text: string | null; server: Record<string, unknown> | null}>;
 export function proveCheckout(options: {cwd?: string; command?: string[]; shellCommand?: string; base?: string; head?: string;
   testFiles?: string[]; timeout?: number; repo?: string; env?: Record<string, string | undefined>;
-  alwaysRunPassAfter?: boolean}): Promise<Record<string, unknown>>;
+  alwaysRunPassAfter?: boolean; sandbox?: 'none' | 'bwrap' | 'auto'; roBinds?: string[]}): Promise<Record<string, unknown>>;
 export function provePullRequest(options: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function renderHookScript(hook?: 'pre-push' | 'pre-commit'): string;
 export function hookStatus(options?: {cwd?: string; hook?: 'pre-push' | 'pre-commit'; env?: Record<string, string | undefined>}): HookReport;
@@ -73,7 +73,17 @@ export const PAR_SCORECARD_PROTOCOL: 'gitbills-par-scorecard/1';
 export const WORKER_FEED_PROTOCOL: 'gitbills-worker-feed/1';
 export const CHALLENGE_PROTOCOL: 'gitbills-challenge/1';
 export const CHALLENGE_OUTCOMES: readonly ['corroborated', 'disputed'];
-export const OBLIGATION_KINDS: readonly ['issue_bill', 'scout_bill', 'endorsement'];
+export const OBLIGATION_KINDS: readonly ['issue_bill', 'scout_bill', 'endorsement', 'verify_request'];
+export const SANDBOX_MODES: readonly ['none', 'bwrap'];
+export const SANDBOX_CLI_MODES: readonly ['none', 'bwrap', 'auto'];
+export const OBSERVATION_PROTOCOL: 'gitbills-observation/1';
+export const OBSERVATORY_PROTOCOL: 'gitbills-observatory/1';
+export const VERIFY_REQUEST_PROTOCOL: 'gitbills-verify-request/1';
+export const OBSERVATION_SANDBOX_MODES: readonly ['bwrap-no-net', 'docker-no-net', 'worktree'];
+export const OBSERVATION_VERDICTS: readonly ['proven', 'tautological_test', 'fix_failed'];
+export const VERIFY_REQUEST_STATUSES: readonly ['open', 'fulfilled'];
+export const RECIPROCITY_TIERS: readonly ['reciprocal_peer', 'cold_start'];
+export const DEFAULT_VERIFY_REWARD_UNITS: 50000;
 export const BILL_BACKING_TIERS: readonly ['credit', 'portable_cover', 'pow_htlc'];
 export const BILL_STATUSES: readonly ['open', 'claimed_merged'];
 export const SCOUT_BILL_STATUSES: readonly ['open', 'claimed_attested', 'claimed'];
@@ -184,7 +194,7 @@ export function signHtlcReveal(fields: Record<string, unknown>, secretKey?: stri
   signOptions?: {deterministic?: boolean}): HtlcPreimageReveal;
 export function verifyHtlcReveal(reveal: unknown): Record<string, unknown>;
 export function postHtlcReveal(reveal: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
-export interface ClearingObligation {obligation_id: string; kind: 'issue_bill' | 'scout_bill' | 'endorsement';
+export interface ClearingObligation {obligation_id: string; kind: 'issue_bill' | 'scout_bill' | 'endorsement' | 'verify_request';
   debtor_handle: string; creditor_handle: string; amount_units: number; ref: string}
 export interface ClearingCycle {cycle_index: number; length: number; participants: string[];
   bottleneck_units: number; gross_extinguished_units: number}
@@ -244,5 +254,44 @@ export function runWorkerTick(options?: Record<string, unknown>): Promise<Record
 export function runWorkerLoop(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
 export function formatWorkerFeedTerminal(feed: Record<string, unknown>): string;
 export function formatWorkerRunTerminal(report: Record<string, unknown>): string;
+export function findBwrapExecutable(env?: Record<string, string | undefined>): string | null;
+export function hasBwrapSandbox(env?: Record<string, string | undefined>): boolean;
+export function validateRoBinds(roBinds?: string[]): string[];
+export function resolveSandboxMode(sandbox?: 'none' | 'bwrap' | 'auto', env?: Record<string, string | undefined>): 'none' | 'bwrap';
+export function wrapBwrapCommand(argv: string[], options: {worktreeDir: string; chdir?: string | null; roBinds?: string[];
+  extraPathDirs?: string[]; envVars?: Record<string, string>; bwrapPath?: string | null;
+  env?: Record<string, string | undefined>}): string[];
+export interface ExecutionObservation {protocol: 'gitbills-observation/1'; network: string; observation_id: string;
+  observer_handle: string; observer_pubkey: string; repo: string | null; pr_number: number; base_sha: string;
+  head_sha: string; diff_sha256: string; test_files: string[]; test_files_sha256: string; test_command: string;
+  command_sha256: string; sandbox_mode: 'bwrap-no-net' | 'docker-no-net' | 'worktree';
+  verdict: 'proven' | 'tautological_test' | 'fix_failed'; fail_before_exit: number; pass_after_exit: number;
+  risk_grade: 'A' | 'B' | 'C' | 'D' | 'F'; created_at: string; signature: string}
+export interface VerifyRequest {protocol: 'gitbills-verify-request/1'; network: string; request_id: string;
+  requester_handle: string; requester_pubkey: string; repo: string; pr_number: number; target_head_sha: string;
+  target_diff_sha256: string; reward_units: number; created_at: string; expires_at: string; signature: string}
+export function createObservationId(): string;
+export function observationStatement(obs: Record<string, unknown>): string;
+export function signObservation(fields: Record<string, unknown>, secretKey?: unknown,
+  signOptions?: {deterministic?: boolean}): ExecutionObservation;
+export function createObservationFromProof(proofResult: Record<string, unknown>, identity: unknown,
+  options?: Record<string, unknown>): ExecutionObservation;
+export function verifyObservation(input: unknown): Record<string, unknown>;
+export function postObservation(obs: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchObservations(options?: {repo?: string | null; pr?: number | null;
+  verdict?: 'proven' | 'tautological_test' | 'fix_failed' | null; observer?: string | null; limit?: number;
+  origin?: string}): Promise<Record<string, unknown>>;
+export function fetchObservatory(options?: {verdict?: 'proven' | 'tautological_test' | 'fix_failed' | null;
+  repo?: string | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
+export function createVerifyRequestId(): string;
+export function verifyRequestStatement(req: Record<string, unknown>): string;
+export function createVerifyRequest(fields: Record<string, unknown>, identity?: unknown,
+  signOptions?: {deterministic?: boolean}): VerifyRequest;
+export function verifyVerifyRequest(input: unknown, options?: {nowMs?: number | null}): Record<string, unknown>;
+export function verifyRequestToObligation(req: Record<string, unknown>): ClearingObligation | null;
+export function collectVerifyRequestObligations(requests: Record<string, unknown>[]): ClearingObligation[];
+export function postVerifyRequest(req: Record<string, unknown>, options?: string | {origin?: string}): Promise<Record<string, unknown>>;
+export function fetchVerifyRequests(options?: {status?: 'open' | 'fulfilled' | null; repo?: string | null;
+  requester?: string | null; limit?: number; origin?: string}): Promise<Record<string, unknown>>;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

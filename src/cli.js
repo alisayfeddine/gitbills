@@ -34,6 +34,11 @@ import {createResidualSettlement, fetchClearing, fetchParScorecard, fetchResidua
 import {fetchChallenges, formatChallengeListTerminal, formatChallengeRunTerminal, formatChallengeVerifyTerminal,
   runChallenge, verifyChallenge} from './challenge.js';
 import {discoverScoutBills, formatScoutDiscoverTerminal, formatScoutRunTerminal, runScoutMiner} from './scout.js';
+import {OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_VERDICTS, VERIFY_REQUEST_ID_RE, VERIFY_REQUEST_PROTOCOL,
+  createObservationFromProof, createVerifyRequest, fetchObservations, fetchObservatory, fetchVerifyRequests,
+  formatObservatoryTerminal, formatObserveListTerminal, formatObserveRunTerminal, formatObserveVerifyTerminal,
+  formatVerifyRequestListTerminal, formatVerifyRequestPostTerminal, formatVerifyRequestVerifyTerminal,
+  postObservation, postVerifyRequest, verifyObservation, verifyVerifyRequest} from './observatory.js';
 import {fetchWorkerFeed, formatWorkerFeedTerminal, formatWorkerRunTerminal, loadRepoCommandMap, runWorkerLoop,
   runWorkerTick} from './worker.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
@@ -51,8 +56,11 @@ Usage:
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
-  gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
+  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--limit N] [--origin URL] [--json]
+  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--post] [--json] [-- PROGRAM...]
+  gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
@@ -94,9 +102,22 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.`,
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
   standing: `Usage: gitbills standing LOGIN [--json | --markdown]
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.`,
-  prove: `Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
-In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
-the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.`,
+  prove: `Usage: gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
+In a temporary worktree (optionally isolated inside a zero-network bwrap --unshare-net kernel sandbox), the committed change's test files alone must fail on the merge base, and the change merged onto the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.`,
+  observatory: `Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO] [--limit 1-100] [--origin URL] [--json]
+Query the live empirical sandbox execution Observatory (gitbills-observatory/1) on gitbills.com.`,
+  observe: `Usage: gitbills observe [run] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--base REF] [--head REF]
+                             [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO] [--pr N|OWNER/REPO#N]
+                             [--id PATH] [--origin URL] [--post] [--json] -- PROGRAM [ARGS...]
+       gitbills observe verify [FILE|-] [--json]
+       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE] [--limit 1-100] [--origin URL] [--json]
+Sign, post, list or offline-verify empirical sandbox execution observations (gitbills-observation/1, gbo_...) across proven, tautological_test and fix_failed outcomes.`,
+  'verify-request': `Usage: gitbills verify-request [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills verify-request post --pr <OWNER/REPO#N | PR_URL | N> --head <40_HEX_SHA> [--repo OWNER/REPO]
+                                    [--diff-sha256 HEX64] [--reward INT] [--expires-days 1-90] [--id PATH]
+                                    [--origin URL] [--post] [--json]
+       gitbills verify-request verify [FILE|-] [--json]
+Sign, post, list or offline-verify reciprocal peer verification requests (gitbills-verify-request/1, gbrq_...) cleared at par via Suffolk multilateral set-off.`,
   attest: `Usage: gitbills attest [run] [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO]
                            [--pr N|OWNER/REPO#N] [--id PATH] [--trailer] [--post] [--claim-scout gbs_...]
                            [--json] -- PROGRAM [ARGS...]
@@ -440,8 +461,10 @@ async function cmdStanding(args, ctx) {
 
 async function cmdProve(args, ctx) {
   const cut = args.indexOf('--');
-  const {opts, pos} = parseArgs(cut < 0 ? args : args.slice(0, cut), {values: ['--base', '--test', '--timeout', '--repo'],
-    bools: ['--json', '--markdown'], multi: ['--test-file']});
+  const {opts, pos} = parseArgs(cut < 0 ? args : args.slice(0, cut), {
+    values: ['--base', '--test', '--timeout', '--repo', '--sandbox'],
+    bools: ['--json', '--markdown'], multi: ['--test-file', '--ro-bind'],
+  });
   if (opts['--help']) { ctx.out(HELP.prove); return 0; }
   if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
   exclusive(opts, ['--json', '--markdown']);
@@ -449,10 +472,217 @@ async function cmdProve(args, ctx) {
   if (!/^[0-9]{1,3}$/.test(opts['--timeout'] ?? '0')) usage('--timeout must be 1 to 600 seconds');
   const r = await proveCheckout({cwd: ctx.cwd, base: opts['--base'] ?? null, command: cut < 0 ? null : args.slice(cut + 1),
     shellCommand: opts['--test'] ?? null, testFiles: opts['--test-file'] ?? null, timeout: Number(opts['--timeout'] ?? 120),
-    repo: opts['--repo'] ?? null, env: ctx.env});
+    repo: opts['--repo'] ?? null, env: ctx.env, sandbox: opts['--sandbox'] ?? 'none', roBinds: opts['--ro-bind'] ?? []});
   ctx.out(opts['--json'] ? asciiJson(r) : opts['--markdown'] ? r.markdown_receipt : formatProofTerminal(r));
   if (r.verdict === 'no_test_changes') ctx.err('gitbills prove: add a regression test, or name one with --test-file PATH');
   return r.exit_code;
+}
+
+async function cmdObservatory(args, ctx) {
+  const {opts, pos} = parseArgs(args, {values: ['--verdict', '--repo', '--limit', '--origin'], bools: ['--json']});
+  if (opts['--help']) { ctx.out(HELP.observatory); return 0; }
+  if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+  const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
+  const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+  const view = await fetchObservatory({
+    verdict: opts['--verdict'] ?? null,
+    repo: opts['--repo'] ?? null,
+    limit,
+    origin: orig,
+    fetchImpl: ctx.fetchImpl,
+  });
+  ctx.out(opts['--json'] ? asciiJson(view) : formatObservatoryTerminal(view));
+  return 0;
+}
+
+async function cmdObserve(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP.observe); return 0; }
+  if (head === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.observe); return 0; }
+    if (pos.length > 1) usage('usage: gitbills observe verify [FILE|-] [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'observation JSON');
+    const res = verifyObservation(raw);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatObserveVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  if (head === 'list') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--repo', '--pr', '--verdict', '--observer', '--limit', '--origin'],
+      bools: ['--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.observe); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
+    let repo = opts['--repo'] ?? null, pr = null;
+    if (opts['--pr'] !== undefined) {
+      if (/^[1-9][0-9]{0,7}$/.test(opts['--pr']) && Number(opts['--pr']) <= 10_000_000) pr = Number(opts['--pr']);
+      else { const p = parseBillPrOption(opts['--pr'], repo); repo = p.repo; pr = p.pr_number; }
+    }
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const view = await fetchObservations({
+      repo, pr, verdict: opts['--verdict'] ?? null, observer: opts['--observer'] ?? null,
+      limit, origin: orig, fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatObserveListTerminal(view));
+    return 0;
+  }
+  const runArgs = head === 'run' ? args.slice(1) : args;
+  const cut = runArgs.indexOf('--');
+  const {opts, pos} = parseArgs(cut < 0 ? runArgs : runArgs.slice(0, cut), {
+    values: ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--id', '--identity',
+      '--network', '--observation-id', '--origin'],
+    bools: ['--post', '--json'],
+    multi: ['--test-file', '--ro-bind'],
+  });
+  if (opts['--help']) { ctx.out(HELP.observe); return 0; }
+  if (pos.length) usage(`unknown observe action ${displayText(pos[0], 60)} (expected run, verify or list)`);
+  exclusive(opts, ['--id', '--identity']);
+  if ((cut < 0) === (opts['--test'] === undefined)) usage('name the test command once: -- PROGRAM [ARGS...], or --test "COMMAND"');
+  if (!/^[0-9]{1,3}$/.test(opts['--timeout'] ?? '0')) usage('--timeout must be 1 to 600 seconds');
+  let resolvedRepo = opts['--repo'] !== undefined ? cleanBillRepo(opts['--repo']) : null;
+  let prNumber = 0;
+  if (opts['--pr'] !== undefined) {
+    const rawPr = opts['--pr'].trim();
+    if (/^[1-9][0-9]{0,7}$/.test(rawPr) && Number(rawPr) <= 10_000_000) prNumber = Number(rawPr);
+    else { const p = parseBillPrOption(rawPr, resolvedRepo); resolvedRepo = p.repo; prNumber = p.pr_number; }
+  }
+  const observationId = opts['--observation-id'] ?? null;
+  if (observationId !== null && !OBSERVATION_ID_RE.test(observationId)) {
+    fail('invalid_field', '--observation-id must match gbo_<16 lowercase hex>');
+  }
+  const r = await proveCheckout({
+    cwd: ctx.cwd,
+    base: opts['--base'] ?? null,
+    head: opts['--head'] ?? null,
+    command: cut < 0 ? null : runArgs.slice(cut + 1),
+    shellCommand: opts['--test'] ?? null,
+    testFiles: opts['--test-file'] ?? null,
+    timeout: Number(opts['--timeout'] ?? 120),
+    repo: resolvedRepo,
+    env: ctx.env,
+    alwaysRunPassAfter: true,
+    sandbox: opts['--sandbox'] ?? 'none',
+    roBinds: opts['--ro-bind'] ?? [],
+  });
+  if (!OBSERVATION_VERDICTS.includes(r.verdict) || r.fail_before?.timed_out || r.pass_after?.timed_out) {
+    ctx.out(opts['--json'] ? asciiJson(r) : formatProofTerminal(r));
+    return r.exit_code;
+  }
+  const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--id'] ?? opts['--identity'] ?? null});
+  const network = opts['--network'] ?? id.network ?? 'valun-testnet-1';
+  const obs = createObservationFromProof(r, id, {
+    network,
+    observation_id: observationId ?? undefined,
+    repo: resolvedRepo ?? r.repo,
+    pr_number: prNumber,
+    sandbox_mode: r.sandbox_mode,
+  });
+  const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+  const result = {
+    protocol: OBSERVATION_PROTOCOL,
+    observation: obs,
+    proof_verdict: obs.verdict,
+    sandbox_mode: obs.sandbox_mode,
+    posted: false,
+  };
+  if (opts['--post']) {
+    const serverReceipt = await postObservation(obs, {origin: orig, fetchImpl: ctx.fetchImpl});
+    result.posted = true;
+    result.tx_url = `${orig}/tx/${obs.observation_id}`;
+    result.badge_url = `${orig}/badge/tx/${obs.observation_id}.svg`;
+    result.server_receipt = serverReceipt;
+  }
+  ctx.out(opts['--json'] ? asciiJson(result) : formatObserveRunTerminal(result));
+  return 0;
+}
+
+async function cmdVerifyRequest(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP['verify-request']); return 0; }
+  if (head === 'verify') {
+    const {opts, pos} = parseArgs(args.slice(1), {bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP['verify-request']); return 0; }
+    if (pos.length > 1) usage('usage: gitbills verify-request verify [FILE|-] [--json]');
+    const raw = readInput(pos[0] ?? '-', ctx, 1_048_576, 'verify-request JSON');
+    const res = verifyVerifyRequest(raw);
+    ctx.out(opts['--json'] ? asciiJson(res) : formatVerifyRequestVerifyTerminal(res));
+    return res.ok ? 0 : 1;
+  }
+  if (head === 'post') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--pr', '--repo', '--head', '--commit', '--diff-sha256', '--target-diff-sha256', '--reward', '--amount',
+        '--expires-days', '--request-id', '--network', '--id', '--identity', '--origin'],
+      bools: ['--post', '--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP['verify-request']); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    for (const g of [['--head', '--commit'], ['--diff-sha256', '--target-diff-sha256'], ['--reward', '--amount'], ['--id', '--identity']]) {
+      exclusive(opts, g);
+    }
+    const rawHead = opts['--head'] ?? opts['--commit'];
+    if (opts['--pr'] === undefined || rawHead === undefined) {
+      usage('verify-request post requires --pr <OWNER/REPO#N | PR_URL | N> and --head <40_HEX_SHA>');
+    }
+    const {repo, pr_number: prNumber} = parseBillPrOption(opts['--pr'], opts['--repo'] ?? null);
+    const targetHeadSha = cleanSha(rawHead);
+    const rawReward = opts['--reward'] ?? opts['--amount'];
+    const rewardUnits = rawReward === undefined ? 50_000
+      : (/^[1-9][0-9]{0,12}$/.test(rawReward) && Number(rawReward) <= 1_000_000_000_000 ? Number(rawReward)
+        : fail('invalid_field', '--reward must be a whole number from 1 to 1000000000000'));
+    const expiresDays = opts['--expires-days'] === undefined ? 30
+      : (/^[1-9][0-9]?$/.test(opts['--expires-days']) && Number(opts['--expires-days']) <= 90 ? Number(opts['--expires-days'])
+        : fail('invalid_field', '--expires-days must be a whole number from 1 to 90'));
+    const requestId = opts['--request-id'] ?? null;
+    if (requestId !== null && !VERIFY_REQUEST_ID_RE.test(requestId)) {
+      fail('invalid_field', '--request-id must match gbrq_<16 lowercase hex>');
+    }
+    const {record: id} = loadIdentity({cwd: ctx.cwd, env: ctx.env, identityFile: opts['--id'] ?? opts['--identity'] ?? null});
+    const req = createVerifyRequest({
+      network: opts['--network'] ?? id.network ?? 'valun-testnet-1',
+      request_id: requestId ?? undefined,
+      requester_handle: id.handle,
+      repo,
+      pr_number: prNumber,
+      target_head_sha: targetHeadSha,
+      target_diff_sha256: (opts['--diff-sha256'] ?? opts['--target-diff-sha256']) ?? undefined,
+      reward_units: rewardUnits,
+      expires_days: expiresDays,
+    }, id.secret_key);
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const result = {protocol: VERIFY_REQUEST_PROTOCOL, verify_request: req, posted: false};
+    if (opts['--post']) {
+      const serverReceipt = await postVerifyRequest(req, {origin: orig, fetchImpl: ctx.fetchImpl});
+      result.posted = true;
+      result.tx_url = `${orig}/tx/${req.request_id}`;
+      result.badge_url = `${orig}/badge/tx/${req.request_id}.svg`;
+      result.server_receipt = serverReceipt;
+    }
+    ctx.out(opts['--json'] ? asciiJson(result) : formatVerifyRequestPostTerminal(result));
+    return 0;
+  }
+  if (head === undefined || head === 'list' || head.startsWith('-')) {
+    const {opts, pos} = parseArgs(head === 'list' ? args.slice(1) : args, {
+      values: ['--status', '--repo', '--requester', '--limit', '--origin'],
+      bools: ['--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP['verify-request']); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const view = await fetchVerifyRequests({
+      status: opts['--status'] ?? null,
+      repo: opts['--repo'] ?? null,
+      requester: opts['--requester'] ?? null,
+      limit,
+      origin: orig,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatVerifyRequestListTerminal(view));
+    return 0;
+  }
+  return usage(`unknown verify-request action ${displayText(head, 60)} (expected post, list or verify)`);
 }
 
 async function cmdAttest(args, ctx) {
@@ -870,17 +1100,22 @@ async function cmdWorker(args, ctx) {
   if (head === 'run') {
     const {opts, pos} = parseArgs(args.slice(1), {
       values: ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
-        '--max-challenges', '--interval', '--max-ticks', '--id', '--identity', '--network', '--origin'],
-      bools: ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges', '--no-post-challenges', '--json'],
-      multi: ['--test-file'],
+        '--max-challenges', '--max-verify-requests', '--sandbox', '--interval', '--max-ticks', '--id', '--identity',
+        '--network', '--origin'],
+      bools: ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges', '--no-post-challenges',
+        '--fulfill-requests', '--no-fulfill-requests', '--post-observations', '--no-post-observations', '--json'],
+      multi: ['--test-file', '--ro-bind'],
     });
     if (opts['--help']) { ctx.out(HELP.worker); return 0; }
     if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
-    for (const g of [['--id', '--identity'], ['--once', '--watch'], ['--claim', '--no-claim'], ['--post-challenges', '--no-post-challenges']]) exclusive(opts, g);
+    for (const g of [['--id', '--identity'], ['--once', '--watch'], ['--claim', '--no-claim'],
+      ['--post-challenges', '--no-post-challenges'], ['--fulfill-requests', '--no-fulfill-requests'],
+      ['--post-observations', '--no-post-observations']]) exclusive(opts, g);
     if (!opts['--watch'] && (opts['--interval'] !== undefined || opts['--max-ticks'] !== undefined)) usage('--interval and --max-ticks require --watch');
     const timeout = intOpt(opts['--timeout'], 1, 600, '--timeout must be 1 to 600 seconds') ?? 120;
     const maxScoutClaims = intOpt(opts['--max-scout-claims'], 0, 50, '--max-scout-claims must be 0 to 50') ?? 3;
     const maxChallenges = intOpt(opts['--max-challenges'], 0, 50, '--max-challenges must be 0 to 50') ?? 3;
+    const maxVerifyRequests = intOpt(opts['--max-verify-requests'], 0, 50, '--max-verify-requests must be 0 to 50') ?? 3;
     const intervalSeconds = intOpt(opts['--interval'], 1, 3600, '--interval must be 1 to 3600 seconds') ?? 60;
     const maxTicks = intOpt(opts['--max-ticks'], 1, 10000, '--max-ticks must be 1 to 10000');
     const mapFile = opts['--repo-map'] ?? null, single = opts['--test-cmd'] !== undefined || opts['--repo-dir'] !== undefined;
@@ -889,9 +1124,12 @@ async function cmdWorker(args, ctx) {
         testCmd: opts['--test-cmd'] ?? null, base: opts['--base'] ?? null, testFiles: opts['--test-file'] ?? null, timeout, cwd: ctx.cwd})
       : (opts['--clear-tick'] ? {} : loadRepoCommandMap({repo: opts['--repo'] ?? null, timeout, cwd: ctx.cwd}));
     const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
-    const common = {repoMap, repo: opts['--repo'] ?? null, maxScoutClaims, maxChallenges, clearTick: Boolean(opts['--clear-tick']),
-      claim: !opts['--no-claim'], postChallenges: !opts['--no-post-challenges'], identityFile: opts['--id'] ?? opts['--identity'] ?? null,
-      network: opts['--network'] ?? null, origin: orig, cwd: ctx.cwd, env: ctx.env, fetchImpl: ctx.fetchImpl};
+    const common = {repoMap, repo: opts['--repo'] ?? null, maxScoutClaims, maxChallenges, maxVerifyRequests,
+      fulfillRequests: !opts['--no-fulfill-requests'], postObservations: Boolean(opts['--post-observations']),
+      sandbox: opts['--sandbox'] ?? 'none', roBinds: opts['--ro-bind'] ?? [],
+      clearTick: Boolean(opts['--clear-tick']), claim: !opts['--no-claim'], postChallenges: !opts['--no-post-challenges'],
+      identityFile: opts['--id'] ?? opts['--identity'] ?? null, network: opts['--network'] ?? null, origin: orig,
+      cwd: ctx.cwd, env: ctx.env, fetchImpl: ctx.fetchImpl};
     const report = opts['--watch'] ? await runWorkerLoop({...common, watch: true, intervalSeconds, maxTicks}) : await runWorkerTick(common);
     ctx.out(opts['--json'] ? asciiJson(report) : formatWorkerRunTerminal(report));
     return 0;
@@ -1421,7 +1659,8 @@ async function cmdMcp(args, ctx) {
 }
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
-  prove: cmdProve, attest: cmdAttest, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
+  prove: cmdProve, attest: cmdAttest, observatory: cmdObservatory, observe: cmdObserve, 'verify-request': cmdVerifyRequest,
+  hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
   challenge: cmdChallenge, scout: cmdScout, worker: cmdWorker, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {

@@ -87,13 +87,14 @@ class McpTests(unittest.TestCase):
         self.assertEqual([t['name'] for t in r[2]['result']['tools']],
                          ['gitbills_preflight', 'gitbills_policy', 'gitbills_triage', 'gitbills_standing', 'gitbills_prove',
                           'gitbills_verify_bill', 'gitbills_credit', 'gitbills_bills', 'gitbills_attest', 'gitbills_clear',
-                          'gitbills_challenge', 'gitbills_scout', 'gitbills_worker_feed', 'gitbills_par_scorecard'])
+                          'gitbills_challenge', 'gitbills_scout', 'gitbills_worker_feed', 'gitbills_par_scorecard',
+                          'gitbills_observatory', 'gitbills_verify_request'])
         for t in r[2]['result']['tools']:
             self.assertEqual((t['inputSchema']['type'], t['inputSchema']['additionalProperties']), ('object', False))
             self.assertEqual(t['annotations'], {
                 'readOnlyHint': t['name'] not in (
                     'gitbills_prove', 'gitbills_clear', 'gitbills_challenge', 'gitbills_scout',
-                    'gitbills_worker_feed', 'gitbills_par_scorecard',
+                    'gitbills_worker_feed', 'gitbills_par_scorecard', 'gitbills_verify_request',
                 ),
                 'destructiveHint': False,
                 'openWorldHint': t['name'] not in ('gitbills_preflight', 'gitbills_prove', 'gitbills_verify_bill'),
@@ -226,7 +227,7 @@ class McpTests(unittest.TestCase):
         self.assertIsNone(handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'result': {}}))
         self.assertEqual(handle_mcp_message(None), {'jsonrpc': '2.0', 'id': None, 'error': {'code': -32600, 'message': 'Invalid Request'}})
         self.assertEqual(handle_mcp_message({'jsonrpc': '1.0', 'id': 1, 'method': 'ping'})['error']['code'], -32600)
-        self.assertEqual(len(MCP_TOOLS), 14)
+        self.assertEqual(len(MCP_TOOLS), 16)
 
     @unittest.skipUnless(shutil.which('git'), 'git is not installed')
     def test_preflight_a_git_checkout_against_its_base(self):

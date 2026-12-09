@@ -67,9 +67,11 @@ class ScanTests(unittest.TestCase):
         self.assertIn('diff.submodule=short', GIT_PRE)
         git = find_executable('git')
         if git:
-            root = str(vectors.ROOT)
-            self.assertEqual(run_git(git, ['rev-parse', '--git-dir'], root, max_bytes=2), {'ok': False, 'over': True})
-            self.assertTrue(run_git(git, ['rev-parse', '--git-dir'], root)['ok'])
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp:
+                self.assertTrue(run_git(git, ['init'], tmp)['ok'])
+                self.assertEqual(run_git(git, ['rev-parse', '--git-dir'], tmp, max_bytes=2), {'ok': False, 'over': True})
+                self.assertTrue(run_git(git, ['rev-parse', '--git-dir'], tmp)['ok'])
 
     def test_linear_time_on_a_hostile_diff(self):
         lines = ['(' * 40 + 'curl ' + 'x' * 30 + ' SELECT ' + 'a ' * 10 for _ in range(6000)]

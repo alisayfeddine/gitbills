@@ -1,19 +1,26 @@
 // Autonomous Proof-of-Useful-Work Worker (gitbills worker, gitbills-worker-feed/1). Python twin: python/gitbills/worker.py.
 import fs from 'node:fs';
 import path from 'node:path';
-import {computeCommandSha256, fetchAttestations, normalizeAttestations, verifyAttestation} from './attest.js';
+import {computeCommandSha256, createAttestationFromProof, fetchAttestations, normalizeAttestations,
+  postAttestation, verifyAttestation} from './attest.js';
 import {cleanBillRepo, fetchScoutBills, normalizeScoutBills} from './bill.js';
 import {fetchChallenges, runChallenge} from './challenge.js';
 import {CLEARING_TICK_PROTOCOL, fetchClearing, tickClearing} from './clear.js';
+import {ZERO_HASH} from './endorse.js';
 import {HANDLE_RE, loadIdentity} from './identity.js';
 import {READ_ERRORS, safeReadFile} from './local.js';
+import {OBSERVATION_VERDICTS, compareVerifyRequests, createObservationFromProof, fetchVerifyRequests,
+  normalizeVerifyRequests, postObservation} from './observatory.js';
 import {DEFAULT_ORIGIN, cleanOrigin} from './preflight.js';
+import {provePullRequest} from './prove.js';
 import {requestJson} from './remote.js';
+import {resolveSandboxMode, validateRoBinds} from './sandbox.js';
 import {compareScoutBills, discoverScoutBills, runScoutMiner, tryLoadOptionalIdentity} from './scout.js';
 import {GitBillsError, decodeUtf8, displayText, fail} from './text.js';
 
 export const WORKER_FEED_PROTOCOL = 'gitbills-worker-feed/1';
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const SHA40_LOWER_RE = /^[0-9a-f]{40}$/;
 const WORKER_PROTO_RE = /(?:worker|feed|scout|pilot|gitbills)/i;
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const nonNegInt = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
@@ -67,14 +74,24 @@ export function normalizeWorkerFeed(root, {origin = DEFAULT_ORIGIN, viewerHandle
       && (!filterSelf || !isSelf(a.attester_handle, a.attester_pubkey, viewerHandle, viewerPubkey)))
     .map(a => ({...a, tx_url: `${cleanOrig}/tx/${a.attestation_id}`}))
     .slice(0, limit);
+  const rawReqs = Array.isArray(j.verification_requests) ? j.verification_requests
+    : Array.isArray(j.verify_requests) ? j.verify_requests : [];
+  const reqRows = normalizeVerifyRequests({verify_requests: rawReqs}, {origin: cleanOrig, repo: repoFilter, status: 'open', limit: 100})
+    .verify_requests
+    .filter(r => r.status === 'open' && (r.signature === null || r.signature_valid)
+      && (!filterSelf || !isSelf(r.requester_handle, r.requester_pubkey, viewerHandle, viewerPubkey)))
+    .sort(compareVerifyRequests)
+    .slice(0, limit);
   const cw = normalizeClearingWindow(isObj(j.clearing_window) ? j.clearing_window : j.clearing);
   return {
     protocol: WORKER_FEED_PROTOCOL, origin: cleanOrig, source, viewer_handle: viewerHandle, repo: repoFilter, limit,
-    open_scout_bills: scoutRows, unchallenged_attestations: attRows, clearing_window: cw,
+    open_scout_bills: scoutRows, unchallenged_attestations: attRows, verification_requests: reqRows, clearing_window: cw,
     summary: {
       open_scout_count: scoutRows.length,
       total_scout_reward_units: scoutRows.reduce((s, r) => s + r.amount_units, 0),
       unchallenged_attestation_count: attRows.length,
+      verification_request_count: reqRows.length,
+      total_verify_reward_units: reqRows.reduce((s, r) => s + r.reward_units, 0),
       clearable_now: cw.clearable_now, clearable_cycle_count: cw.cycle_count,
     },
   };
@@ -109,24 +126,27 @@ export async function fetchWorkerFeed({viewer = null, repo = null, limit = 20, i
     if ((typeof j.protocol === 'string' && !WORKER_PROTO_RE.test(j.protocol))
       || (!Array.isArray(j.open_scout_bills) && !Array.isArray(j.scout_bills)
         && !Array.isArray(j.unchallenged_attestations) && !Array.isArray(j.attestations)
+        && !Array.isArray(j.verification_requests) && !Array.isArray(j.verify_requests)
         && !isObj(j.clearing_window) && !isObj(j.clearing))) {
       fail('not_available', 'gitbills.com has no worker feed yet.');
     }
     return normalizeWorkerFeed(j, {origin: cleanOrig, viewerHandle, viewerPubkey, repo: repoFilter, limit, source: 'worker_feed', filterSelf});
   }
   if (res.status !== 404) httpFail(res.status, host);
-  const [scouts, atts, chs, clr] = await Promise.all([
+  const [scouts, atts, chs, vreqs, clr] = await Promise.all([
     fallback(() => (filterSelf
       ? discoverScoutBills({repo: repoFilter, limit: 100, identityFile, cwd, env, origin: cleanOrig, fetchImpl})
       : fetchScoutBills({repo: repoFilter, status: 'open', origin: cleanOrig, fetchImpl})), {scout_bills: []}),
     fallback(() => fetchAttestations({repo: repoFilter, origin: cleanOrig, fetchImpl}), {attestations: []}),
     fallback(() => fetchChallenges({repo: repoFilter, origin: cleanOrig, fetchImpl}), {challenges: []}),
+    fallback(() => fetchVerifyRequests({status: 'open', repo: repoFilter, limit: 100, origin: cleanOrig, fetchImpl}), {verify_requests: []}),
     fallback(() => fetchClearing({origin: cleanOrig, fetchImpl}), null),
   ]);
   const done = new Set((chs.challenges ?? []).filter(c => c.signature === null || c.signature_valid).map(c => c.target_attestation_id));
   return normalizeWorkerFeed({
     open_scout_bills: scouts.scout_bills ?? [],
     unchallenged_attestations: (atts.attestations ?? []).filter(a => !done.has(a.attestation_id)),
+    verification_requests: vreqs.verify_requests ?? [],
     clearing_window: clr ?? {},
   }, {origin: cleanOrig, viewerHandle, viewerPubkey, repo: repoFilter, limit, source: 'synthesized_fallback', filterSelf});
 }
@@ -189,20 +209,25 @@ function normalizeMapInput(repoMap, cwd) {
 }
 
 export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims = 3, maxChallenges = 3,
+  maxVerifyRequests = 3, fulfillRequests = true, postObservations = false, sandbox = 'none', roBinds = [],
   clearTick = false, claim = true, postChallenges = true, identityFile = null, network = null,
   origin = DEFAULT_ORIGIN, cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch} = {}) {
   if (!Number.isSafeInteger(maxScoutClaims) || maxScoutClaims < 0 || maxScoutClaims > 50) fail('invalid_field', 'maxScoutClaims must be a whole number from 0 to 50');
   if (!Number.isSafeInteger(maxChallenges) || maxChallenges < 0 || maxChallenges > 50) fail('invalid_field', 'maxChallenges must be a whole number from 0 to 50');
+  if (!Number.isSafeInteger(maxVerifyRequests) || maxVerifyRequests < 0 || maxVerifyRequests > 50) fail('invalid_field', 'maxVerifyRequests must be a whole number from 0 to 50');
+  const cleanRoBinds = validateRoBinds(roBinds);
+  resolveSandboxMode(sandbox, env);
   const mapObj = normalizeMapInput(repoMap, cwd), configured = Object.keys(mapObj).length;
   if (!configured && !clearTick) fail('usage', 'worker run requires at least one configured repo (--repo-map or --repo/--test-cmd) or --clear-tick');
   const cleanOrig = cleanOrigin(origin), repoFilter = repo !== null && repo !== undefined ? cleanBillRepo(repo).toLowerCase() : null;
   const {record: id} = loadIdentity({cwd, env, identityFile});
   const feed = await fetchWorkerFeed({
-    viewer: id.handle, repo: repoFilter, limit: Math.min(100, Math.max(20, maxScoutClaims * 4, maxChallenges * 4)),
+    viewer: id.handle, repo: repoFilter,
+    limit: Math.min(100, Math.max(20, maxScoutClaims * 4, maxChallenges * 4, maxVerifyRequests * 4)),
     identityFile, cwd, env, origin: cleanOrig, fetchImpl, filterSelf: false,
   });
 
-  const scoutResults = [], challengeResults = [];
+  const scoutResults = [], challengeResults = [], verifyRequestResults = [];
   let scoutClaimed = 0, scoutFailed = 0, scoutSkipped = 0, ranScout = 0;
   if (maxScoutClaims > 0 && configured > 0) {
     for (const b of feed.open_scout_bills) {
@@ -214,10 +239,12 @@ export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims
       ranScout++;
       try {
         const res = await runScoutMiner({billId: b.scout_bill_id, repo: e.repo, repoDir: e.repo_dir, base: e.base,
-          testCmd: e.test_cmd, testFiles: e.test_files, timeout: e.timeout, identityFile, network, origin: cleanOrig, claim, cwd, env, fetchImpl});
+          testCmd: e.test_cmd, testFiles: e.test_files, timeout: e.timeout, identityFile, network, origin: cleanOrig,
+          claim, sandbox, roBinds: cleanRoBinds, postObservations, cwd, env, fetchImpl});
         scoutClaimed++;
         scoutResults.push({scout_bill_id: b.scout_bill_id, repo: e.repo, ok: true, skipped: false, settled: res.settled,
-          attestation_id: res.attestation_id, amount_units: res.amount_units, tx_url: res.tx_url, attestation_tx_url: res.attestation_tx_url});
+          attestation_id: res.attestation_id, ...(res.observation_id ? {observation_id: res.observation_id} : {}),
+          amount_units: res.amount_units, tx_url: res.tx_url, attestation_tx_url: res.attestation_tx_url});
       } catch (err) {
         if (!(err instanceof GitBillsError)) throw err;
         scoutFailed++;
@@ -251,8 +278,59 @@ export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims
     }
   }
 
+  let vrFulfilled = 0, vrFailed = 0, vrSkipped = 0, ranVr = 0;
+  if (fulfillRequests && maxVerifyRequests > 0 && configured > 0) {
+    for (const vr of feed.verification_requests ?? []) {
+      if (ranVr >= maxVerifyRequests) break;
+      const r = typeof vr.repo === 'string' ? vr.repo.toLowerCase() : '';
+      const skip = isSelf(vr.requester_handle, vr.requester_pubkey, id.handle, id.pubkey) ? 'self_dealing'
+        : (!r || !Object.hasOwn(mapObj, r)) ? 'repo_not_configured' : null;
+      if (skip) { vrSkipped++; verifyRequestResults.push({request_id: vr.request_id, repo: r || null, ok: false, skipped: true, reason: skip}); continue; }
+      const e = mapObj[r];
+      ranVr++;
+      try {
+        if (typeof vr.target_head_sha !== 'string' || !SHA40_LOWER_RE.test(vr.target_head_sha)) {
+          fail('invalid_sha', `verify request ${vr.request_id} holds an invalid target_head_sha`);
+        }
+        const proof = await provePullRequest({
+          cwd: e.repo_dir, base: e.base, head: vr.target_head_sha, shellCommand: e.test_cmd,
+          testFiles: e.test_files, timeout: e.timeout, repo: e.repo, env,
+          sandbox, roBinds: cleanRoBinds, alwaysRunPassAfter: true,
+        });
+        if (typeof vr.target_diff_sha256 === 'string' && vr.target_diff_sha256 !== ZERO_HASH
+          && proof.diff_sha256 !== vr.target_diff_sha256) {
+          fail('diff_mismatch', 'observed diff_sha256 does not match verify request target_diff_sha256');
+        }
+        if (!OBSERVATION_VERDICTS.includes(proof.verdict) || proof.fail_before?.timed_out || proof.pass_after?.timed_out) {
+          fail('proof_failed', `sandbox execution did not produce a clean observation (${proof.verdict})`);
+        }
+        const net = network ?? vr.network ?? id.network ?? 'valun-testnet-1';
+        const obs = createObservationFromProof(proof, id, {
+          network: net, repo: e.repo, pr_number: vr.pr_number, sandbox_mode: proof.sandbox_mode,
+        });
+        let att = null;
+        if (claim) await postObservation(obs, {origin: cleanOrig, fetchImpl});
+        if (proof.verdict === 'proven') {
+          att = createAttestationFromProof(proof, id, {network: net, repo: e.repo, pr_number: vr.pr_number});
+          if (claim) await postAttestation(att, {origin: cleanOrig, fetchImpl});
+        }
+        vrFulfilled++;
+        verifyRequestResults.push({
+          request_id: vr.request_id, repo: e.repo, pr_number: vr.pr_number, ok: true, skipped: false,
+          posted: Boolean(claim), verdict: obs.verdict, sandbox_mode: obs.sandbox_mode,
+          observation_id: obs.observation_id, attestation_id: att ? att.attestation_id : null,
+          reward_units: vr.reward_units, tx_url: `${cleanOrig}/tx/${obs.observation_id}`,
+        });
+      } catch (err) {
+        if (!(err instanceof GitBillsError)) throw err;
+        vrFailed++;
+        verifyRequestResults.push({request_id: vr.request_id, repo: e.repo, ok: false, skipped: false, error: err.code, message: err.message});
+      }
+    }
+  }
+
   let clearingTick = null, clearingTicked = false;
-  if (clearTick && feed.clearing_window && (feed.clearing_window.clearable_now || feed.clearing_window.cycle_count > 0)) {
+  if (clearTick && (vrFulfilled > 0 || (feed.clearing_window && (feed.clearing_window.clearable_now || feed.clearing_window.cycle_count > 0)))) {
     try {
       clearingTick = await tickClearing({network, origin: cleanOrig, fetchImpl});
       clearingTicked = Boolean(clearingTick.ok);
@@ -263,9 +341,11 @@ export async function runWorkerTick({repoMap = null, repo = null, maxScoutClaims
   }
   return {
     protocol: WORKER_FEED_PROTOCOL, ok: true, worker_handle: id.handle, origin: cleanOrig,
-    scout_results: scoutResults, challenge_results: challengeResults, clearing_tick: clearingTick,
+    scout_results: scoutResults, challenge_results: challengeResults, verify_request_results: verifyRequestResults,
+    clearing_tick: clearingTick,
     summary: {scout_claimed_count: scoutClaimed, scout_failed_count: scoutFailed, scout_skipped_count: scoutSkipped,
       challenges_posted_count: chPosted, challenges_failed_count: chFailed, challenges_skipped_count: chSkipped,
+      verify_requests_fulfilled_count: vrFulfilled, verify_requests_failed_count: vrFailed, verify_requests_skipped_count: vrSkipped,
       clearing_ticked: clearingTicked},
   };
 }
@@ -281,23 +361,26 @@ export async function runWorkerLoop({watch = false, intervalSeconds = 60, maxTic
   if (!Number.isSafeInteger(intervalSeconds) || intervalSeconds < 1 || intervalSeconds > 3600) fail('invalid_field', 'interval must be 1 to 3600 seconds');
   const total = maxTicks === null || maxTicks === undefined ? 10000 : maxTicks;
   if (!Number.isSafeInteger(total) || total < 1 || total > 10000) fail('invalid_field', 'maxTicks must be 1 to 10000');
-  const ticks = [], scoutResults = [], challengeResults = [];
+  const ticks = [], scoutResults = [], challengeResults = [], verifyRequestResults = [];
   let clearingTick = null, workerHandle = null, cleanOrig = cleanOrigin(tickOpts.origin ?? DEFAULT_ORIGIN);
   const sum = {scout_claimed_count: 0, scout_failed_count: 0, scout_skipped_count: 0,
-    challenges_posted_count: 0, challenges_failed_count: 0, challenges_skipped_count: 0, clearing_ticked: false};
+    challenges_posted_count: 0, challenges_failed_count: 0, challenges_skipped_count: 0,
+    verify_requests_fulfilled_count: 0, verify_requests_failed_count: 0, verify_requests_skipped_count: 0,
+    clearing_ticked: false};
   for (let i = 0; i < total; i++) {
     const t = await runWorkerTick(tickOpts);
     ticks.push(t); workerHandle = t.worker_handle; cleanOrig = t.origin;
     scoutResults.push(...t.scout_results); challengeResults.push(...t.challenge_results);
+    verifyRequestResults.push(...(t.verify_request_results ?? []));
     if (t.clearing_tick !== null) clearingTick = t.clearing_tick;
-    for (const k of Object.keys(sum)) if (k !== 'clearing_ticked') sum[k] += t.summary[k];
+    for (const k of Object.keys(sum)) if (k !== 'clearing_ticked') sum[k] += t.summary[k] ?? 0;
     if (t.summary.clearing_ticked) sum.clearing_ticked = true;
     if (typeof onTick === 'function') onTick(t, i + 1);
     if (i + 1 < total) await sleepImpl(intervalSeconds * 1000);
   }
   return {protocol: WORKER_FEED_PROTOCOL, ok: true, mode: 'watch', interval_seconds: intervalSeconds, tick_count: ticks.length,
     worker_handle: workerHandle, origin: cleanOrig, scout_results: scoutResults, challenge_results: challengeResults,
-    clearing_tick: clearingTick, summary: sum, ticks};
+    verify_request_results: verifyRequestResults, clearing_tick: clearingTick, summary: sum, ticks};
 }
 
 export function formatWorkerFeedTerminal(feed) {
@@ -305,7 +388,8 @@ export function formatWorkerFeedTerminal(feed) {
   const parts = [feed.repo, feed.viewer_handle && `viewer=@${feed.viewer_handle}`, feed.source === 'synthesized_fallback' && 'fallback'].filter(Boolean);
   const note = parts.length ? ` [${parts.join(', ')}]` : '';
   const clr = s.clearable_now ? `${s.clearable_cycle_count} clearable cycle(s)` : 'no clearable cycles';
-  const lines = [`GitBills worker feed (${feed.protocol})${note}: ${s.open_scout_count} open Scout Bill(s) (${s.total_scout_reward_units} units), ${s.unchallenged_attestation_count} unchallenged attestation(s), ${clr}`];
+  const vrNote = s.verification_request_count ? `, ${s.verification_request_count} verify request(s) (${s.total_verify_reward_units} units)` : '';
+  const lines = [`GitBills worker feed (${feed.protocol})${note}: ${s.open_scout_count} open Scout Bill(s) (${s.total_scout_reward_units} units), ${s.unchallenged_attestation_count} unchallenged attestation(s)${vrNote}, ${clr}`];
   for (const sb of feed.open_scout_bills.slice(0, 10)) {
     lines.push(`  [scout] ${sb.scout_bill_id} ${sb.repo}#${sb.pr_number} @ ${(sb.target_head_sha ?? '?').slice(0, 12)}: ${sb.amount_units} units${sb.issuer_handle ? ` by @${sb.issuer_handle}` : ''} -- ${sb.tx_url}`);
   }
@@ -313,12 +397,16 @@ export function formatWorkerFeedTerminal(feed) {
     const tgt = a.repo ? (a.pr_number > 0 ? `${a.repo}#${a.pr_number}` : a.repo) : 'local';
     lines.push(`  [challenge] ${a.attestation_id} ${tgt} @ ${(a.head_sha ?? '?').slice(0, 12)} by @${a.attester_handle ?? '?'} (cmd ${(a.command_sha256 ?? '?').slice(0, 12)})`);
   }
+  for (const vr of (feed.verification_requests ?? []).slice(0, 10)) {
+    lines.push(`  [verify-req] ${vr.request_id} ${vr.repo}#${vr.pr_number} @ ${(vr.target_head_sha ?? '?').slice(0, 12)}: ${vr.reward_units} units (${vr.reciprocity_tier}) by @${vr.requester_handle ?? '?'}`);
+  }
   return lines.join('\n');
 }
 
 export function formatWorkerRunTerminal(report) {
   const s = report.summary, tn = Number.isSafeInteger(report.tick_count) && report.tick_count > 1 ? ` (${report.tick_count} ticks)` : '';
-  const lines = [`GitBills worker (@${report.worker_handle ?? '?'})${tn}: ${s.scout_claimed_count} Scout claim(s), ${s.challenges_posted_count} challenge(s), ${s.clearing_ticked ? 'clearing ticked' : 'clearing idle'}`];
+  const vrNote = s.verify_requests_fulfilled_count ? `, ${s.verify_requests_fulfilled_count} verify request(s)` : '';
+  const lines = [`GitBills worker (@${report.worker_handle ?? '?'})${tn}: ${s.scout_claimed_count} Scout claim(s), ${s.challenges_posted_count} challenge(s), ${s.clearing_ticked ? 'clearing ticked' : 'clearing idle'}${vrNote}`];
   for (const r of report.scout_results) {
     lines.push(r.ok ? `  [scout ok] ${r.scout_bill_id} (${r.repo}) -> ${r.attestation_id} (${r.amount_units} units)`
       : r.skipped ? `  [scout skip] ${r.scout_bill_id} (${r.repo ?? '?'}): ${r.reason}`
@@ -328,6 +416,11 @@ export function formatWorkerRunTerminal(report) {
     lines.push(r.ok ? `  [challenge ok] ${r.attestation_id} (${r.repo}) -> ${r.challenge_id} [${r.outcome}]`
       : r.skipped ? `  [challenge skip] ${r.attestation_id} (${r.repo ?? '?'}): ${r.reason}`
       : `  [challenge fail] ${r.attestation_id} (${r.repo ?? '?'}): ${r.error} (${displayText(r.message, 80)})`);
+  }
+  for (const r of report.verify_request_results ?? []) {
+    lines.push(r.ok ? `  [verify-req ok] ${r.request_id} (${r.repo}#${r.pr_number}) -> ${r.observation_id} [${r.verdict}] (${r.reward_units} units)`
+      : r.skipped ? `  [verify-req skip] ${r.request_id} (${r.repo ?? '?'}): ${r.reason}`
+      : `  [verify-req fail] ${r.request_id} (${r.repo ?? '?'}): ${r.error} (${displayText(r.message, 80)})`);
   }
   if (isObj(report.clearing_tick)) {
     lines.push(report.clearing_tick.ok

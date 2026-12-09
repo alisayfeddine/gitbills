@@ -10,6 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 from .attest import compute_command_sha256, create_attestation_from_proof
+from .observatory import create_observation_from_proof, post_observation
 from .bill import (SCOUT_BILL_ID_RE, SCOUT_BILL_PROTOCOL, claim_scout_bill, clean_bill_repo, fetch_scout_bills,
                    verify_scout_bundle)
 from .endorse import ZERO_HASH
@@ -126,7 +127,8 @@ def verify_scout_claim_ready(bundle, options=None, *, now_ms=None) -> dict:
 
 def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None, test_files=None,
                     timeout: int = 120, identity_file=None, network=None, origin: str = DEFAULT_ORIGIN,
-                    claim: bool = True, cwd=None, env=None, opener=None) -> dict:
+                    claim: bool = True, cwd=None, env=None, opener=None,
+                    sandbox: str = 'none', ro_binds=(), post_observations: bool = False) -> dict:
     cwd = cwd or os.getcwd()
     env = os.environ if env is None else env
     if not isinstance(test_cmd, str) or not js_trim(test_cmd):
@@ -181,6 +183,8 @@ def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None,
         timeout=timeout,
         repo=target_bill['repo'],
         env=env,
+        sandbox=sandbox,
+        ro_binds=ro_binds,
     )
 
     if proof.get('verdict') != 'proven':
@@ -206,7 +210,7 @@ def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None,
             clean_orig,
             opener,
         )
-        return {
+        out = {
             'ok': True,
             'settled': True,
             'scout_bill_id': target_bill['scout_bill_id'],
@@ -217,6 +221,18 @@ def run_scout_miner(test_cmd, bill_id=None, repo=None, repo_dir=None, base=None,
             'claim_response': claim_response,
             'attestation': attestation,
         }
+        if post_observations:
+            obs = create_observation_from_proof(
+                proof,
+                ident,
+                network=attestation['network'],
+                repo=target_bill['repo'],
+                pr_number=target_bill['pr_number'],
+                sandbox_mode=proof.get('sandbox_mode'),
+            )
+            post_observation(obs, clean_orig, opener)
+            out['observation_id'] = obs['observation_id']
+        return out
 
     return {
         'ok': True,

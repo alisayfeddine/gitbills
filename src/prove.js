@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {AUTO_BASES, detectGithubRepo, findExecutable, findRepoRoot, preflightCheckout, runGit} from './local.js';
+import {resolveSandboxMode, validateRoBinds, wrapBwrapCommand} from './sandbox.js';
 import {RULES} from './scan.js';
 import {cleanRepo} from './vouch.js';
 import {decodeUtf8, displayText, fail, hasLoneSurrogate, mdCode} from './text.js';
@@ -64,7 +65,8 @@ function runStage([file, args, verbatim], cwd, env, ms, secrets) {
 
 /** Prove the change committed from the merge base with `base` to `head` (default HEAD): gitbills-proof/1 (docs/usage.md). */
 export async function proveCheckout({cwd = process.cwd(), base = null, head: headOption = null, command = null, shellCommand = null,
-  testFiles = null, timeout = 120, repo = null, env = process.env, alwaysRunPassAfter = false} = {}) {
+  testFiles = null, timeout = 120, repo = null, env = process.env, alwaysRunPassAfter = false,
+  sandbox = 'none', roBinds = []} = {}) {
   const bad = m => fail('invalid_field', m);
   const ok = (s, n) => typeof s === 'string' && s.trim() !== '' && s.length <= n && !s.includes('\0') && !hasLoneSurrogate(s);
   if (shellCommand === null ? !(Array.isArray(command) && command.length && command.length <= 32 && command.every(a => ok(a, 512)))
@@ -90,6 +92,9 @@ export async function proveCheckout({cwd = process.cwd(), base = null, head: hea
     else if (!/^GIT_/i.test(k)) clean[k] = v;
   }
   const shown = displayText(plain(redact(shellCommand ?? command.join(' '), secrets)), 500);
+  const cleanRoBinds = validateRoBinds(roBinds);
+  const resolvedSandbox = resolveSandboxMode(sandbox, clean);
+  const sandboxMode = resolvedSandbox === 'bwrap' ? 'bwrap-no-net' : 'worktree';
 
   const git = findExecutable('git', clean, [cwd, root, process.cwd()]) ?? fail('git_failed', 'git was not found on PATH (outside this checkout).');
   const g = (args, o) => runGit(git, args, {cwd: root, env: clean, ...o});
@@ -150,7 +155,7 @@ export async function proveCheckout({cwd = process.cwd(), base = null, head: hea
     ].join('\n');
     return {protocol: PROOF_PROTOCOL, verdict, exit_code: verdict === 'proven' ? 0 : /^(?:empty|no_)/.test(verdict) ? 2 : 1, base_ref: baseRef,
       base_sha: baseSha, merge_base_sha: mb, head_sha: head, diff_sha256: pr?.diff_sha256 ?? null, repo: slug, test_command: shown, test_files,
-      impl_files, fail_before: fb, pass_after: pa, preflight: pf,
+      impl_files, fail_before: fb, pass_after: pa, preflight: pf, sandbox_mode: sandboxMode,
       markdown_receipt: details ? `${headLine}\n${details}` : headLine};
   };
   if (!deleted.size) return proof('empty_diff');
@@ -173,10 +178,39 @@ export async function proveCheckout({cwd = process.cwd(), base = null, head: hea
       ?? fail('interrupted', 'Interrupted: the test command was stopped.');
   };
   try {
-    if (shellCommand !== null) launch = WIN ? [cmd, ['/d', '/s', '/c', `"${shellCommand}"`], true] : ['/bin/sh', ['-c', shellCommand]];
-    else {
+    const extraPathDirs = [];
+    for (const rb of cleanRoBinds) {
+      const binSub = path.join(rb, 'bin');
+      try { if (fs.statSync(binSub).isDirectory()) extraPathDirs.push(binSub); } catch { /* no bin */ }
+      extraPathDirs.push(rb);
+    }
+    const searchEnv = extraPathDirs.length
+      ? {...clean, PATH: [...extraPathDirs, clean.PATH ?? clean.Path ?? ''].filter(Boolean).join(path.delimiter)}
+      : clean;
+    if (resolvedSandbox === 'bwrap') {
+      let innerArgv;
+      if (shellCommand !== null) innerArgv = ['/bin/sh', '-c', shellCommand];
+      else {
+        const [name, ...args] = command;
+        const file = /[\\/]/.test(name)
+          ? path.resolve(dir, name)
+          : findExecutable(name, searchEnv, [], ['']) ?? fail('usage', `${displayText(name, 60)} was not found on PATH.`);
+        innerArgv = [file, ...args];
+      }
+      const wrapped = wrapBwrapCommand(innerArgv, {
+        worktreeDir: tmp,
+        chdir: dir,
+        roBinds: cleanRoBinds,
+        extraPathDirs,
+        envVars: {CI: '1'},
+        env: clean,
+      });
+      launch = [wrapped[0], wrapped.slice(1)];
+    } else if (shellCommand !== null) {
+      launch = WIN ? [cmd, ['/d', '/s', '/c', `"${shellCommand}"`], true] : ['/bin/sh', ['-c', shellCommand]];
+    } else {
       const [name, ...args] = command;
-      const file = /[\\/]/.test(name) ? path.resolve(dir, name) : findExecutable(name, clean, [],
+      const file = /[\\/]/.test(name) ? path.resolve(dir, name) : findExecutable(name, searchEnv, [],
         WIN && !/\.(?:com|exe|bat|cmd)$/i.test(name) ? ['.com', '.exe', '.bat', '.cmd'] : ['']) ?? fail('usage', `${displayText(name, 60)} was not found on PATH.`);
       launch = !WIN || !/\.(?:bat|cmd)$/i.test(file) ? [file, args] : [file, ...args].some(a => /["%!\r\n]/.test(a))
         ? bad('A .bat or .cmd program cannot take ", %, ! or a line break.')
@@ -220,6 +254,8 @@ export async function provePullRequest(opts = {}) {
     repo: opts.repo ?? null,
     env: opts.env ?? process.env,
     alwaysRunPassAfter: Boolean(opts.alwaysRunPassAfter ?? opts.always_run_pass_after),
+    sandbox: opts.sandbox ?? 'none',
+    roBinds: opts.roBinds ?? opts.ro_binds ?? [],
   });
 }
 

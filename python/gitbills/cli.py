@@ -28,6 +28,13 @@ from .clear import (create_residual_settlement, fetch_clearing, fetch_par_scorec
 from .challenge import (fetch_challenges, format_challenge_list_terminal, format_challenge_run_terminal,
                         format_challenge_verify_terminal, run_challenge, verify_challenge)
 from .scout import discover_scout_bills, format_scout_discover_terminal, format_scout_run_terminal, run_scout_miner
+from .observatory import (OBSERVATION_ID_RE, OBSERVATION_PROTOCOL, OBSERVATION_VERDICTS, VERIFY_REQUEST_ID_RE,
+                          VERIFY_REQUEST_PROTOCOL, create_observation_from_proof, create_verify_request,
+                          fetch_observations, fetch_observatory, fetch_verify_requests, format_observatory_terminal,
+                          format_observe_list_terminal, format_observe_run_terminal, format_observe_verify_terminal,
+                          format_verify_request_list_terminal, format_verify_request_post_terminal,
+                          format_verify_request_verify_terminal, post_observation, post_verify_request,
+                          verify_observation, verify_verify_request)
 from .worker import (fetch_worker_feed, format_worker_feed_terminal, format_worker_run_terminal,
                      load_repo_command_map, run_worker_loop, run_worker_tick)
 from .credit import fetch_credit, format_credit_terminal
@@ -64,8 +71,11 @@ Usage:
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
-  gitbills prove [--base REF] [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
+  gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
+  gitbills observatory [--verdict V] [--repo OWNER/REPO] [--limit N] [--origin URL] [--json]
+  gitbills observe [run | verify <FILE|-> | list] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--pr N|OWNER/REPO#N] [--post] [--json] [-- PROGRAM...]
+  gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->] [--reward INT] [--post] [--json]
   gitbills id [show | init | sign <MSG> | verify <PK> <MSG> <SIG> | bind-github --login L | verify-github [FILE|-]] [--json]
   gitbills endorse [--to HANDLE --origin REF --target REF | verify [FILE|-]] [--amount N] [--purpose P] [--post] [--json]
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
@@ -107,9 +117,22 @@ A pull request's commit-pinned GitBills receipt and badge Markdown.""",
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.""",
     'standing': """Usage: gitbills standing LOGIN [--json | --markdown]
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.""",
-    'prove': """Usage: gitbills prove [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
-In a temporary worktree, the committed change's test files alone must fail on the merge base, and the change merged onto
-the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
+    'prove': """Usage: gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
+In a temporary worktree (optionally isolated inside a zero-network bwrap --unshare-net kernel sandbox), the committed change's test files alone must fail on the merge base, and the change merged onto the base must pass. --test "CMD" runs a shell command instead. Exit 0: proven; 1: not proven; 2: nothing to prove.""",
+    'observatory': """Usage: gitbills observatory [--verdict proven|tautological_test|fix_failed] [--repo OWNER/REPO] [--limit 1-100] [--origin URL] [--json]
+Query the live empirical sandbox execution Observatory (gitbills-observatory/1) on gitbills.com.""",
+    'observe': """Usage: gitbills observe [run] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--base REF] [--head REF]
+                             [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO] [--pr N|OWNER/REPO#N]
+                             [--id PATH] [--origin URL] [--post] [--json] -- PROGRAM [ARGS...]
+       gitbills observe verify [FILE|-] [--json]
+       gitbills observe list [--repo OWNER/REPO] [--pr N] [--verdict V] [--observer HANDLE] [--limit 1-100] [--origin URL] [--json]
+Sign, post, list or offline-verify empirical sandbox execution observations (gitbills-observation/1, gbo_...) across proven, tautological_test and fix_failed outcomes.""",
+    'verify-request': """Usage: gitbills verify-request [list] [--status open|fulfilled] [--repo OWNER/REPO] [--requester HANDLE] [--limit 1-100] [--origin URL] [--json]
+       gitbills verify-request post --pr <OWNER/REPO#N | PR_URL | N> --head <40_HEX_SHA> [--repo OWNER/REPO]
+                                    [--diff-sha256 HEX64] [--reward INT] [--expires-days 1-90] [--id PATH]
+                                    [--origin URL] [--post] [--json]
+       gitbills verify-request verify [FILE|-] [--json]
+Sign, post, list or offline-verify reciprocal peer verification requests (gitbills-verify-request/1, gbrq_...) cleared at par via Suffolk multilateral set-off.""",
     'attest': """Usage: gitbills attest [run] [--base REF] [--test-file PATH]... [--timeout 1-600] [--repo OWNER/REPO]
                            [--pr N|OWNER/REPO#N] [--id PATH] [--trailer] [--post] [--claim-scout gbs_...]
                            [--json] -- PROGRAM [ARGS...]
@@ -524,8 +547,8 @@ def _cmd_standing(args, ctx):
 
 def _cmd_prove(args, ctx):
     cut = args.index('--') if '--' in args else -1
-    opts, pos = _parse_args(args if cut < 0 else args[:cut], ['--base', '--test', '--timeout', '--repo'], ['--json', '--markdown'],
-                            ['--test-file'])
+    opts, pos = _parse_args(args if cut < 0 else args[:cut], ['--base', '--test', '--timeout', '--repo', '--sandbox'],
+                            ['--json', '--markdown'], ['--test-file', '--ro-bind'])
     if opts.get('--help'):
         ctx['out'](HELP['prove'])
         return 0
@@ -537,11 +560,268 @@ def _cmd_prove(args, ctx):
     if not re.match(r'^[0-9]{1,3}\Z', opts.get('--timeout', '0'), re.ASCII):
         _usage('--timeout must be 1 to 600 seconds')
     r = prove_checkout(ctx['cwd'], opts.get('--base'), None if cut < 0 else args[cut + 1:], opts.get('--test'), opts.get('--test-file'),
-                       int(opts.get('--timeout', '120')), opts.get('--repo'), ctx['env'])
+                       int(opts.get('--timeout', '120')), opts.get('--repo'), ctx['env'],
+                       sandbox=opts.get('--sandbox', 'none'), ro_binds=opts.get('--ro-bind') or ())
     ctx['out'](ascii_json(r) if opts.get('--json') else r['markdown_receipt'] if opts.get('--markdown') else format_proof_terminal(r))
     if r['verdict'] == 'no_test_changes':
         ctx['err']('gitbills prove: add a regression test, or name one with --test-file PATH')
     return r['exit_code']
+
+
+def _cmd_observatory(args, ctx):
+    opts, pos = _parse_args(args, ['--verdict', '--repo', '--limit', '--origin'], ['--json'])
+    if opts.get('--help'):
+        ctx['out'](HELP['observatory'])
+        return 0
+    if pos:
+        _usage('unexpected argument %s' % display_text(pos[0], 60))
+    limit = 20
+    if '--limit' in opts:
+        if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--limit'], re.ASCII) or int(opts['--limit']) > 100:
+            _usage('--limit must be 1 to 100')
+        limit = int(opts['--limit'])
+    orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+    view = fetch_observatory(
+        verdict=opts.get('--verdict'),
+        repo=opts.get('--repo'),
+        limit=limit,
+        origin=orig,
+        opener=ctx['opener'],
+    )
+    ctx['out'](ascii_json(view) if opts.get('--json') else format_observatory_terminal(view))
+    return 0
+
+
+def _cmd_observe(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['observe'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['observe'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills observe verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'observation JSON')
+        res = verify_observation(raw)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_observe_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'list':
+        opts, pos = _parse_args(args[1:], ['--repo', '--pr', '--verdict', '--observer', '--limit', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['observe'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        limit = 20
+        if '--limit' in opts:
+            if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--limit'], re.ASCII) or int(opts['--limit']) > 100:
+                _usage('--limit must be 1 to 100')
+            limit = int(opts['--limit'])
+        repo = opts.get('--repo')
+        pr = None
+        if '--pr' in opts:
+            if re.match(r'^[1-9][0-9]{0,7}\Z', opts['--pr'], re.ASCII) and int(opts['--pr']) <= 10_000_000:
+                pr = int(opts['--pr'])
+            else:
+                parsed_pr = parse_bill_pr_option(opts['--pr'], repo)
+                repo = parsed_pr['repo']
+                pr = parsed_pr['pr_number']
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_observations(
+            repo=repo,
+            pr=pr,
+            verdict=opts.get('--verdict'),
+            observer=opts.get('--observer'),
+            limit=limit,
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_observe_list_terminal(view))
+        return 0
+
+    run_args = args[1:] if head == 'run' else args
+    cut = run_args.index('--') if '--' in run_args else -1
+    opts, pos = _parse_args(
+        run_args if cut < 0 else run_args[:cut],
+        ['--sandbox', '--base', '--head', '--test', '--timeout', '--repo', '--pr', '--id', '--identity',
+         '--network', '--observation-id', '--origin'],
+        ['--post', '--json'],
+        ['--test-file', '--ro-bind'],
+    )
+    if opts.get('--help'):
+        ctx['out'](HELP['observe'])
+        return 0
+    if pos:
+        _usage('unknown observe action %s (expected run, verify or list)' % display_text(pos[0], 60))
+    _exclusive(opts, ['--id', '--identity'])
+    if (cut < 0) == ('--test' not in opts):
+        _usage('name the test command once: -- PROGRAM [ARGS...], or --test "COMMAND"')
+    if not re.match(r'^[0-9]{1,3}\Z', opts.get('--timeout', '0'), re.ASCII):
+        _usage('--timeout must be 1 to 600 seconds')
+    resolved_repo = clean_bill_repo(opts['--repo']) if '--repo' in opts else None
+    pr_number = 0
+    if '--pr' in opts:
+        raw_pr = opts['--pr'].strip()
+        if re.match(r'^[1-9][0-9]{0,7}\Z', raw_pr, re.ASCII) and int(raw_pr) <= 10_000_000:
+            pr_number = int(raw_pr)
+        else:
+            parsed_pr = parse_bill_pr_option(raw_pr, resolved_repo)
+            resolved_repo = parsed_pr['repo']
+            pr_number = parsed_pr['pr_number']
+    obs_id = opts.get('--observation-id')
+    if obs_id is not None and not OBSERVATION_ID_RE.match(obs_id):
+        fail('invalid_field', '--observation-id must match gbo_<16 lowercase hex>')
+    r = prove_checkout(
+        ctx['cwd'],
+        opts.get('--base'),
+        None if cut < 0 else run_args[cut + 1:],
+        opts.get('--test'),
+        opts.get('--test-file'),
+        int(opts.get('--timeout', '120')),
+        resolved_repo,
+        ctx['env'],
+        head=opts.get('--head'),
+        always_run_pass_after=True,
+        sandbox=opts.get('--sandbox', 'none'),
+        ro_binds=opts.get('--ro-bind') or (),
+    )
+    fb_to = isinstance(r.get('fail_before'), dict) and r['fail_before'].get('timed_out')
+    pa_to = isinstance(r.get('pass_after'), dict) and r['pass_after'].get('timed_out')
+    if r['verdict'] not in OBSERVATION_VERDICTS or fb_to or pa_to:
+        ctx['out'](ascii_json(r) if opts.get('--json') else format_proof_terminal(r))
+        return r['exit_code']
+    identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+    ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+    network = opts.get('--network') or ident.get('network') or 'valun-testnet-1'
+    obs = create_observation_from_proof(
+        r,
+        ident,
+        network=network,
+        observation_id=obs_id,
+        repo=resolved_repo if resolved_repo is not None else r['repo'],
+        pr_number=pr_number,
+        sandbox_mode=r['sandbox_mode'],
+    )
+    orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+    result = {
+        'protocol': OBSERVATION_PROTOCOL,
+        'observation': obs,
+        'proof_verdict': obs['verdict'],
+        'sandbox_mode': obs['sandbox_mode'],
+        'posted': False,
+    }
+    if opts.get('--post'):
+        server_receipt = post_observation(obs, orig, ctx['opener'])
+        result['posted'] = True
+        result['tx_url'] = '%s/tx/%s' % (orig, obs['observation_id'])
+        result['badge_url'] = '%s/badge/tx/%s.svg' % (orig, obs['observation_id'])
+        result['server_receipt'] = server_receipt
+    ctx['out'](ascii_json(result) if opts.get('--json') else format_observe_run_terminal(result))
+    return 0
+
+
+def _cmd_verify_request(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['verify-request'])
+        return 0
+    if head == 'verify':
+        opts, pos = _parse_args(args[1:], (), ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['verify-request'])
+            return 0
+        if len(pos) > 1:
+            _usage('usage: gitbills verify-request verify [FILE|-] [--json]')
+        raw = _read_input(pos[0] if pos else '-', ctx, 1_048_576, 'verify-request JSON')
+        res = verify_verify_request(raw)
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_verify_request_verify_terminal(res))
+        return 0 if res.get('ok') else 1
+    if head == 'post':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--pr', '--repo', '--head', '--commit', '--diff-sha256', '--target-diff-sha256', '--reward', '--amount',
+             '--expires-days', '--request-id', '--network', '--id', '--identity', '--origin'],
+            ['--post', '--json'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['verify-request'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        for g in (['--head', '--commit'], ['--diff-sha256', '--target-diff-sha256'], ['--reward', '--amount'], ['--id', '--identity']):
+            _exclusive(opts, g)
+        raw_head = opts.get('--head') if '--head' in opts else opts.get('--commit')
+        if '--pr' not in opts or raw_head is None:
+            _usage('verify-request post requires --pr <OWNER/REPO#N | PR_URL | N> and --head <40_HEX_SHA>')
+        pr_info = parse_bill_pr_option(opts['--pr'], opts.get('--repo'))
+        target_head_sha = clean_sha(raw_head)
+        raw_reward = opts.get('--reward') if '--reward' in opts else opts.get('--amount')
+        if raw_reward is None:
+            reward_units = 50_000
+        elif re.match(r'^[1-9][0-9]{0,12}\Z', raw_reward, re.ASCII) and int(raw_reward) <= 1_000_000_000_000:
+            reward_units = int(raw_reward)
+        else:
+            fail('invalid_field', '--reward must be a whole number from 1 to 1000000000000')
+        if '--expires-days' not in opts:
+            expires_days = 30
+        elif re.match(r'^[1-9][0-9]?\Z', opts['--expires-days'], re.ASCII) and int(opts['--expires-days']) <= 90:
+            expires_days = int(opts['--expires-days'])
+        else:
+            fail('invalid_field', '--expires-days must be a whole number from 1 to 90')
+        req_id = opts.get('--request-id')
+        if req_id is not None and not VERIFY_REQUEST_ID_RE.match(req_id):
+            fail('invalid_field', '--request-id must match gbrq_<16 lowercase hex>')
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        ident = load_identity(ctx['cwd'], ctx['env'], identity_file)['record']
+        req = create_verify_request({
+            'network': opts.get('--network') or ident.get('network') or 'valun-testnet-1',
+            'request_id': req_id,
+            'requester_handle': ident['handle'],
+            'repo': pr_info['repo'],
+            'pr_number': pr_info['pr_number'],
+            'target_head_sha': target_head_sha,
+            'target_diff_sha256': opts.get('--diff-sha256') if '--diff-sha256' in opts else opts.get('--target-diff-sha256'),
+            'reward_units': reward_units,
+            'expires_days': expires_days,
+        }, ident['secret_key'])
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        result = {'protocol': VERIFY_REQUEST_PROTOCOL, 'verify_request': req, 'posted': False}
+        if opts.get('--post'):
+            server_receipt = post_verify_request(req, orig, ctx['opener'])
+            result['posted'] = True
+            result['tx_url'] = '%s/tx/%s' % (orig, req['request_id'])
+            result['badge_url'] = '%s/badge/tx/%s.svg' % (orig, req['request_id'])
+            result['server_receipt'] = server_receipt
+        ctx['out'](ascii_json(result) if opts.get('--json') else format_verify_request_post_terminal(result))
+        return 0
+    if head is None or head == 'list' or head.startswith('-'):
+        list_args = args[1:] if head == 'list' else args
+        opts, pos = _parse_args(list_args, ['--status', '--repo', '--requester', '--limit', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['verify-request'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        limit = 20
+        if '--limit' in opts:
+            if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--limit'], re.ASCII) or int(opts['--limit']) > 100:
+                _usage('--limit must be 1 to 100')
+            limit = int(opts['--limit'])
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        view = fetch_verify_requests(
+            status=opts.get('--status'),
+            repo=opts.get('--repo'),
+            requester=opts.get('--requester'),
+            limit=limit,
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_verify_request_list_terminal(view))
+        return 0
+    _usage('unknown verify-request action %s (expected post, list or verify)' % display_text(head, 60))
 
 
 def _cmd_attest(args, ctx):
@@ -971,10 +1251,12 @@ def _cmd_worker(args, ctx):
         opts, pos = _parse_args(
             args[1:],
             ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
-             '--max-challenges', '--interval', '--max-ticks', '--id', '--identity', '--network', '--origin'],
+             '--max-challenges', '--max-verify-requests', '--sandbox', '--interval', '--max-ticks', '--id',
+             '--identity', '--network', '--origin'],
             ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges',
-             '--no-post-challenges', '--json'],
-            ['--test-file'],
+             '--no-post-challenges', '--fulfill-requests', '--no-fulfill-requests', '--post-observations',
+             '--no-post-observations', '--json'],
+            ['--test-file', '--ro-bind'],
         )
         if opts.get('--help'):
             ctx['out'](HELP['worker'])
@@ -985,6 +1267,8 @@ def _cmd_worker(args, ctx):
         _exclusive(opts, ['--once', '--watch'])
         _exclusive(opts, ['--claim', '--no-claim'])
         _exclusive(opts, ['--post-challenges', '--no-post-challenges'])
+        _exclusive(opts, ['--fulfill-requests', '--no-fulfill-requests'])
+        _exclusive(opts, ['--post-observations', '--no-post-observations'])
         if not opts.get('--watch') and ('--interval' in opts or '--max-ticks' in opts):
             _usage('--interval and --max-ticks require --watch')
         timeout = 120
@@ -1002,6 +1286,11 @@ def _cmd_worker(args, ctx):
             if not re.match(r'^[0-9]{1,2}\Z', opts['--max-challenges'], re.ASCII) or int(opts['--max-challenges']) > 50:
                 _usage('--max-challenges must be 0 to 50')
             max_challenges = int(opts['--max-challenges'])
+        max_verify_requests = 3
+        if '--max-verify-requests' in opts:
+            if not re.match(r'^[0-9]{1,2}\Z', opts['--max-verify-requests'], re.ASCII) or int(opts['--max-verify-requests']) > 50:
+                _usage('--max-verify-requests must be 0 to 50')
+            max_verify_requests = int(opts['--max-verify-requests'])
         interval_seconds = 60
         if '--interval' in opts:
             if not re.match(r'^[1-9][0-9]{0,3}\Z', opts['--interval'], re.ASCII) or int(opts['--interval']) > 3600:
@@ -1043,6 +1332,11 @@ def _cmd_worker(args, ctx):
             'repo': opts.get('--repo'),
             'max_scout_claims': max_scout_claims,
             'max_challenges': max_challenges,
+            'max_verify_requests': max_verify_requests,
+            'fulfill_requests': False if opts.get('--no-fulfill-requests') else True,
+            'post_observations': bool(opts.get('--post-observations')),
+            'sandbox': opts.get('--sandbox', 'none'),
+            'ro_binds': opts.get('--ro-bind') or (),
             'clear_tick': bool(opts.get('--clear-tick')),
             'claim': False if opts.get('--no-claim') else True,
             'post_challenges': False if opts.get('--no-post-challenges') else True,
@@ -1619,6 +1913,7 @@ def _cmd_mcp(args, ctx):
 
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
+             'observatory': _cmd_observatory, 'observe': _cmd_observe, 'verify-request': _cmd_verify_request,
              'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
              'challenge': _cmd_challenge, 'scout': _cmd_scout, 'worker': _cmd_worker, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 

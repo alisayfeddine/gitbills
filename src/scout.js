@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {computeCommandSha256, createAttestationFromProof} from './attest.js';
+import {createObservationFromProof, postObservation} from './observatory.js';
 import {SCOUT_BILL_ID_RE, SCOUT_BILL_PROTOCOL, claimScoutBill, cleanBillRepo, fetchScoutBills,
   verifyScoutBundle} from './bill.js';
 import {ZERO_HASH} from './endorse.js';
@@ -111,7 +112,8 @@ export function verifyScoutClaimReady(bundle, options = {}) {
 
 export async function runScoutMiner({billId = null, repo = null, repoDir = null, base = null, testCmd,
   testFiles = null, timeout = 120, identityFile = null, network = null, origin = DEFAULT_ORIGIN,
-  claim = true, cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch} = {}) {
+  claim = true, sandbox = 'none', roBinds = [], postObservations = false,
+  cwd = process.cwd(), env = process.env, fetchImpl = globalThis.fetch} = {}) {
   if (typeof testCmd !== 'string' || !testCmd.trim()) {
     fail('usage', 'scout run requires explicit local --test-cmd "<COMMAND>"');
   }
@@ -170,6 +172,8 @@ export async function runScoutMiner({billId = null, repo = null, repoDir = null,
     timeout,
     repo: targetBill.repo,
     env,
+    sandbox,
+    roBinds,
   });
 
   if (proof.verdict !== 'proven') {
@@ -195,11 +199,23 @@ export async function runScoutMiner({billId = null, repo = null, repoDir = null,
       {scout_bill_id: targetBill.scout_bill_id, attestation},
       {origin: cleanOrig, fetchImpl},
     );
+    let observationId = null;
+    if (postObservations) {
+      const obs = createObservationFromProof(proof, id, {
+        network: attestation.network,
+        repo: targetBill.repo,
+        pr_number: targetBill.pr_number,
+        sandbox_mode: proof.sandbox_mode,
+      });
+      await postObservation(obs, {origin: cleanOrig, fetchImpl});
+      observationId = obs.observation_id;
+    }
     return {
       ok: true,
       settled: true,
       scout_bill_id: targetBill.scout_bill_id,
       attestation_id: attestation.attestation_id,
+      ...(observationId ? {observation_id: observationId} : {}),
       amount_units: targetBill.amount_units,
       tx_url: txUrl,
       attestation_tx_url: attestationTxUrl,
