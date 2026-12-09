@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import {evaluatePreflight, evaluatePolicy, parsePolicy, parseVouchedTd, lookupVouchedTd, parseVouchComment, requestJson,
   cleanApiBase, cleanRepo, cleanOrigin, mdCode, displayText, MAX_DIFF_BYTES, POLICY_MAX_BYTES, POLICY_REMEDIATIONS,
-  VOUCH_FILES, VERSION, GitBillsError} from '../src/index.js';
+  VOUCH_FILES, VERSION, GitBillsError, provePullRequest, createAttestationFromProof, formatAttestationTrailer,
+  generateIdentity} from '../src/index.js';
 
 export const MARKER = '<!-- gitbills-pr-gate -->';
 export const STATUS_CONTEXT = 'gitbills/pr-gate';
@@ -150,11 +151,14 @@ function policyFromFiles(rules, pr, files, {title, body, policyPath}) {
   return [...out, ...evaluatePolicy(parsed, {...rules, max_files_changed: null, max_lines_changed: null}, {title, body, policyPath})];
 }
 
-function summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned}) {
+function summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned,
+  proveSummary = null, proveRan = false, proveVerdict = 'not_run'}) {
   const safeRepo = cleanRepo(repo);
   if (!Number.isSafeInteger(number) || number < 1) throw new GitBillsError('invalid_input', 'PR number must be a positive integer.');
   const safeOrigin = cleanOrigin(origin);
   const prReceiptUrl = `${safeOrigin}/${safeRepo}/pull/${number}`;
+  const prBadgeUrl = `${safeOrigin}/badge/pr/${safeRepo}/${number}.svg`;
+  const prBadgeMd = `[![GitBills PR](${prBadgeUrl})](${prReceiptUrl})`;
   const queueUrl = `${safeOrigin}/${safeRepo}`;
   const head = standing.head ? standing.head.slice(0, 12) : '?';
   const policy = !report.policy.found ? 'none' : report.policy.violations.length ? `${report.policy.violations.length} violation(s)` : 'met';
@@ -186,18 +190,30 @@ function summaryMarkdown({repo, number, origin, report, standing, effective, ver
     if (hiddenAboveInfo > 0) lines.push('', `_${hiddenAboveInfo} more finding(s) omitted; open the full PR receipt below._`);
     lines.push('');
   } else if (scanned) lines.push('No findings above info: the 14 security rules, the slop heuristics and the AGENTS.md policy all pass.', '');
+  if (proveSummary) {
+    lines.push(
+      `**Verified Execution Proof:** \`proven\` (\`${proveSummary.attestation_id}\` by \`@${proveSummary.attester_handle}\`, fail-before exit ${proveSummary.fail_before_exit} -> pass-after exit ${proveSummary.pass_after_exit})`,
+      `\`${proveSummary.trailer}\``,
+      '',
+    );
+  }
   if ((effective === 'newcomer' || effective === 'bot') && standing.head) {
     lines.push(`Not vouched for yet: a maintainer who has read commit [\`${head}\`](${commitLink(safeRepo, number, standing.head)}) can fast-track it by commenting \`/gitbills vouch ${standing.head}\`.`, '');
   }
   if (standing.vouched_by.length) lines.push(`Vouched for this commit by ${standing.vouched_by.map(l => mdCode(l, 40)).join(', ')}.`, '');
   if (standing.scouts.length) lines.push(`Scout co-signs for this commit: ${standing.scouts.map(l => mdCode(l, 40)).join(', ')}.`, '');
   lines.push(`**Maintainer Cockpit:** [Open PR Receipt on GitBills](${prReceiptUrl}) | [Triage ${safeRepo} Open PR Queue](${queueUrl}) | CLI: \`gh extension install fitzss/gh-bills\``, '');
-  lines.push(`<sub>GitBills PR Gate ${VERSION} (${report.protocol}, ${report.rules_checked} security rules) read ${safeRepo}#${number} through the GitHub API: no checkout, no code run. [Receipt](${prReceiptUrl})</sub>`);
+  lines.push(`**PR Badge:** ${prBadgeMd} | Embed: \`${prBadgeMd}\``, '');
+  const modeFoot = proveRan
+    ? `checked ${safeRepo}#${number} with local prove-command (${mdCode(proveVerdict, 32)}). [Receipt](${prReceiptUrl})`
+    : `read ${safeRepo}#${number} through the GitHub API: no checkout, no code run. [Receipt](${prReceiptUrl})`;
+  lines.push(`<sub>GitBills PR Gate ${VERSION} (${report.protocol}, ${report.rules_checked} security rules) ${modeFoot}</sub>`);
   return lines.join('\n');
 }
 
 /** Run the gate: returns the exit code (0 pass, 1 fail per fail-on or an error). */
-export async function runAction({env = process.env, fetchImpl = globalThis.fetch, log = s => process.stdout.write(`${s}\n`)} = {}) {
+export async function runAction({env = process.env, fetchImpl = globalThis.fetch, proveImpl = provePullRequest,
+  log = s => process.stdout.write(`${s}\n`)} = {}) {
   const api = cleanApiBase(env.GITHUB_API_URL);
   const token = (env.GITBILLS_TOKEN || env.GITHUB_TOKEN || '').trim();
   const failOn = (env.GITBILLS_FAIL_ON || 'blocked').trim().toLowerCase();
@@ -206,6 +222,17 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   if (!['blocked', 'review', 'never'].includes(failOn)) throw new GitBillsError('invalid_input', 'fail-on must be blocked, review or never.');
   if (!['auto', 'true', 'false'].includes(commentMode)) throw new GitBillsError('invalid_input', 'comment must be auto, true or false.');
   if (!['block', 'review'].includes(onTooLarge)) throw new GitBillsError('invalid_input', 'on-too-large must be block or review.');
+  const proveCommand = (env.GITBILLS_PROVE_COMMAND || '').trim();
+  const rawProveTimeout = (env.GITBILLS_PROVE_TIMEOUT || '120').trim();
+  if (!/^[1-9][0-9]{0,2}$/.test(rawProveTimeout) || Number(rawProveTimeout) > 600) {
+    throw new GitBillsError('invalid_input', 'prove-timeout must be 1 to 600 seconds.');
+  }
+  const proveTimeout = Number(rawProveTimeout);
+  const rawAllowForkProve = (env.GITBILLS_ALLOW_FORK_PROVE || 'false').trim().toLowerCase();
+  if (!['true', 'false'].includes(rawAllowForkProve)) {
+    throw new GitBillsError('invalid_input', 'allow-fork-prove must be true or false.');
+  }
+  const allowForkProve = rawAllowForkProve === 'true';
   const policyPath = safePath(env.GITBILLS_POLICY_FILE, 'AGENTS.md');
   const vouchPaths = env.GITBILLS_VOUCH_FILE && env.GITBILLS_VOUCH_FILE.trim() ? [safePath(env.GITBILLS_VOUCH_FILE, null)] : [...VOUCH_FILES];
   const requireVouchInput = (env.GITBILLS_REQUIRE_VOUCH || 'false').trim().toLowerCase() === 'true';
@@ -414,13 +441,87 @@ export async function runAction({env = process.env, fetchImpl = globalThis.fetch
   if (now !== headSha) {
     extra.unshift(`The pull request moved to ${now ? `\`${now.slice(0, 12)}\`` : 'an unknown commit'} while this run read \`${headSha.slice(0, 12)}\`: this report is stale, so the run fails. The new head gets its own run.`);
   }
-  const summary = summaryMarkdown({repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned: !tooLarge});
+
+  const prBadgeUrl = `${origin}/badge/pr/${repo}/${number}.svg`;
+  let proveVerdict = 'not_run';
+  let attestationId = '';
+  let attestationTrailer = '';
+  let proveSummary = null;
+  let proveRan = false;
+
+  if (proveCommand && now === headSha) {
+    const headRepoFull = isObj(pr.head) && isObj(pr.head.repo) && typeof pr.head.repo.full_name === 'string'
+      ? pr.head.repo.full_name : '';
+    const isFork = !headRepoFull || headRepoFull.toLowerCase() !== repo.toLowerCase();
+    if (isFork && !allowForkProve) {
+      proveVerdict = 'skipped_fork';
+      extra.push('Execution proof (`prove-command`) skipped on external fork pull request for RCE protection (set `allow-fork-prove: \'true\'` only in an isolated sandbox).');
+    } else {
+      proveRan = true;
+      const proof = await proveImpl({
+        cwd: env.GITBILLS_PROVE_CWD || env.GITHUB_WORKSPACE || process.cwd(),
+        base: baseSha,
+        head: headSha,
+        shellCommand: proveCommand,
+        timeout: proveTimeout,
+        repo,
+        env,
+      });
+      proveVerdict = isObj(proof) && typeof proof.verdict === 'string' && /^[\x21-\x7e]{1,48}$/.test(proof.verdict)
+        ? proof.verdict : 'failed';
+      if (isObj(proof) && proof.verdict === 'proven') {
+        const rawKey = (env.GITBILLS_SIGNING_KEY || '').trim();
+        const rawHandle = (env.GITBILLS_SIGNER_HANDLE || '').trim().replace(/^@/, '') || 'gh-actions-runner';
+        const network = (env.GITBILLS_NETWORK || '').trim() || 'valun-testnet-1';
+        const signer = rawKey
+          ? {secret_key: rawKey, handle: rawHandle, network}
+          : generateIdentity({handle: rawHandle, network});
+        const att = createAttestationFromProof({...proof, test_command: proof.test_command ?? proveCommand}, signer, {
+          attester_handle: rawHandle,
+          repo,
+          pr_number: number,
+          network,
+        });
+        const fullTrailer = formatAttestationTrailer(att);
+        const singleLineTrailer = fullTrailer.split('\n').find(l => l.startsWith('GitBills-Attestation: '))
+          ?? fullTrailer.replace(/[\r\n]+/g, ' ');
+        proveVerdict = 'proven';
+        attestationId = att.attestation_id;
+        attestationTrailer = singleLineTrailer;
+        proveSummary = {
+          verdict: 'proven',
+          attestation_id: att.attestation_id,
+          attester_handle: att.attester_handle,
+          fail_before_exit: att.fail_before_exit,
+          pass_after_exit: att.pass_after_exit,
+          trailer: singleLineTrailer,
+        };
+      } else {
+        extra.push(`Execution proof (\`prove-command\`) finished with verdict ${mdCode(proveVerdict, 40)} (no attestation signed).`);
+      }
+    }
+  }
+
+  const summary = summaryMarkdown({
+    repo, number, origin, report, standing, effective, verdict, extra, vouchSource, scanned: !tooLarge,
+    proveSummary, proveRan, proveVerdict,
+  });
   if (env.GITHUB_STEP_SUMMARY) appendSafeFile(env.GITHUB_STEP_SUMMARY, `${summary}\n`, 'GITHUB_STEP_SUMMARY');
   if (env.GITHUB_OUTPUT) {
     const q = v => (tooLarge ? '?' : v);
-    appendSafeFile(env.GITHUB_OUTPUT, [`verdict=${verdict}`, `risk-grade=${q(report.risk_grade)}`, `risk-score=${q(report.risk_score)}`,
-      `slop-score=${q(report.slop_score)}`, `standing=${standing.standing}`, `head-sha=${headSha}`,
-      `receipt-url=${report.receipt_url ?? ''}`].join('\n') + '\n', 'GITHUB_OUTPUT');
+    appendSafeFile(env.GITHUB_OUTPUT, [
+      `verdict=${verdict}`,
+      `risk-grade=${q(report.risk_grade)}`,
+      `risk-score=${q(report.risk_score)}`,
+      `slop-score=${q(report.slop_score)}`,
+      `standing=${standing.standing}`,
+      `head-sha=${headSha}`,
+      `receipt-url=${report.receipt_url ?? ''}`,
+      `pr-badge-url=${prBadgeUrl}`,
+      `prove-verdict=${proveVerdict}`,
+      `attestation-id=${attestationId}`,
+      `attestation-trailer=${attestationTrailer}`,
+    ].join('\n') + '\n', 'GITHUB_OUTPUT');
   }
   if (now !== headSha) {
     log(`::error title=GitBills PR Gate::${escData(`${repo}#${number} moved from ${headSha} to ${now ?? 'an unknown commit'} during this run: re-run the gate on the new head.`)}`);

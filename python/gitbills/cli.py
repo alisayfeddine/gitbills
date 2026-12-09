@@ -20,13 +20,16 @@ from .bill import (ANY_BILL_ID_RE, BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL
 from .attest import (ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, extract_attestation_object, fetch_attestations,
                      format_attest_list_terminal, format_attest_run_terminal, format_attest_verify_terminal,
                      format_attestation_trailer, post_attestation, sign_proof_attestation, verify_attestation)
-from .clear import (create_residual_settlement, fetch_clearing, fetch_residual_settlements,
-                    format_clearing_batch_terminal, format_clearing_verify_terminal, format_residual_list_terminal,
-                    format_residual_settle_terminal, format_residual_verify_terminal, post_residual_settlement,
-                    solve_multilateral_clearing, verify_clearing_batch, verify_residual_settlement)
+from .clear import (create_residual_settlement, fetch_clearing, fetch_par_scorecard, fetch_residual_settlements,
+                    format_clearing_batch_terminal, format_clearing_tick_terminal, format_clearing_verify_terminal,
+                    format_par_scorecard_terminal, format_residual_list_terminal, format_residual_settle_terminal,
+                    format_residual_verify_terminal, post_residual_settlement, solve_multilateral_clearing,
+                    tick_clearing, verify_clearing_batch, verify_residual_settlement)
 from .challenge import (fetch_challenges, format_challenge_list_terminal, format_challenge_run_terminal,
                         format_challenge_verify_terminal, run_challenge, verify_challenge)
 from .scout import discover_scout_bills, format_scout_discover_terminal, format_scout_run_terminal, run_scout_miner
+from .worker import (fetch_worker_feed, format_worker_feed_terminal, format_worker_run_terminal,
+                     load_repo_command_map, run_worker_loop, run_worker_tick)
 from .credit import fetch_credit, format_credit_terminal
 from .diff import MAX_DIFF_BYTES
 from .endorse import (ENDORSE_PROTOCOL, ZERO_HASH, endorse_hop_digest, format_endorse_verify_terminal,
@@ -68,7 +71,8 @@ Usage:
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
   gitbills scout [discover | run --test-cmd "<CMD>"] [--bill-id gbs_...] [--repo OWNER/REPO] [--origin URL] [--json]
   gitbills challenge [run --attestation <ID|FILE> --test-cmd "<CMD>" | verify <FILE|-> | list] [--post] [--json]
-  gitbills clear [status | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]
+  gitbills worker [feed | run] [--repo-map FILE | --repo OWNER/REPO --test-cmd "<CMD>"] [--clear-tick] [--json]
+  gitbills clear [status | tick | scorecard | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -155,6 +159,8 @@ Sign, claim, reveal HTLC preimages, list or offline-verify atomic issue-to-merge
 Scout Verification Bills (gitbills-scout-bill/1), and HTLC preimage reveals (gitbills-htlc-reveal/1).
 Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.""",
     'clear': """Usage: gitbills clear [status] [--origin URL] [--json]
+       gitbills clear tick [--network NET] [--origin URL] [--json]
+       gitbills clear scorecard [--handle HANDLE] [--origin URL] [--json]
        gitbills clear solve <FILE|-> [--network NET] [--json]
        gitbills clear verify <FILE|-> [--json]
        gitbills clear settle-residual --batch-sha256 <HEX64> --debtor <HANDLE> --creditor <HANDLE> --amount <INT>
@@ -163,6 +169,7 @@ Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signa
        gitbills clear verify-residual <FILE|-> [--json]
        gitbills clear residuals [--batch-sha256 <HEX64>] [--origin URL] [--json]
 Solve or offline-verify deterministic multilateral cycle-canceling par set-off batches (gitbills-clearing-batch/1),
+trigger Suffolk clearing window ticks (gitbills-clearing-tick/1), inspect Suffolk par scorecards (gitbills-par-scorecard/1),
 sign/verify/list atomic residual HTLC settlements (gitbills-residual-settle/1), or read live clearing status.
 Exit 0: solved, signed, fetched or valid; 1: invalid payload or remote failure; 2: bad usage.""",
     'challenge': """Usage: gitbills challenge [run] --attestation <gba_id_or_file> --test-cmd "<CMD>" [--repo-dir DIR]
@@ -179,6 +186,15 @@ Exit 0: signed, listed or valid; 1: missing identity, invalid challenge or remot
 Discover open non-self Scout Verification Bills sorted by reward, or run a two-worktree FAIL->PASS execution proof with an
 explicit local --test-cmd, sign gitbills-attestation/1, and claim par credit on gitbills.com.
 Exit 0: discovered, proven or claimed; 1: proof failed, missing identity or remote failure; 2: bad usage.""",
+    'worker': """Usage: gitbills worker [feed] [--viewer HANDLE] [--repo OWNER/REPO] [--limit 1-100] [--id FILE] [--origin URL] [--json]
+       gitbills worker run [--repo-map FILE] [--repo OWNER/REPO --repo-dir DIR --test-cmd "<CMD>"] [--base REF]
+                           [--test-file PATH]... [--timeout 1-600] [--max-scout-claims 0-50] [--max-challenges 0-50]
+                           [--clear-tick] [--claim | --no-claim] [--post-challenges | --no-post-challenges]
+                           [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
+                           [--id FILE] [--network NET] [--origin URL] [--json]
+Autonomous Proof-of-Useful-Work worker (gitbills-worker-feed/1): read open Scout Bills, unchallenged attestations,
+and clearable Suffolk cycles, or run bounded local execution proofs and challenges strictly from caller-supplied test commands.
+Exit 0: fetched or completed; 1: missing identity or remote failure; 2: bad usage.""",
     'mcp': 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 }
 
@@ -763,6 +779,29 @@ def _cmd_clear(args, ctx):
         view = fetch_residual_settlements(opts.get('--batch-sha256'), orig, ctx['opener'])
         ctx['out'](ascii_json(view) if opts.get('--json') else format_residual_list_terminal(view))
         return 0
+    if head == 'tick':
+        opts, pos = _parse_args(args[1:], ['--network', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        res = tick_clearing(network=opts.get('--network'), origin=orig, opener=ctx['opener'])
+        ctx['out'](ascii_json(res) if opts.get('--json') else format_clearing_tick_terminal(res))
+        return 0
+    if head == 'scorecard':
+        opts, pos = _parse_args(args[1:], ['--handle', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['clear'])
+            return 0
+        if len(pos) > 1 or (len(pos) == 1 and '--handle' in opts):
+            _usage('usage: gitbills clear scorecard [--handle HANDLE] [--origin URL] [--json]')
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        handle = opts['--handle'] if '--handle' in opts else (pos[0] if pos else None)
+        view = fetch_par_scorecard(handle=handle, origin=orig, opener=ctx['opener'])
+        ctx['out'](ascii_json(view) if opts.get('--json') else format_par_scorecard_terminal(view))
+        return 0
     if head is None or head == 'status' or head.startswith('-'):
         status_args = args[1:] if head == 'status' else args
         opts, pos = _parse_args(status_args, ['--origin'], ['--json'])
@@ -775,7 +814,7 @@ def _cmd_clear(args, ctx):
         view = fetch_clearing(orig, ctx['opener'])
         ctx['out'](ascii_json(view) if opts.get('--json') else format_clearing_batch_terminal(view))
         return 0
-    _usage('unknown clear action %s (expected status, solve, verify, settle-residual, verify-residual or residuals)' % display_text(head, 60))
+    _usage('unknown clear action %s (expected status, tick, scorecard, solve, verify, settle-residual, verify-residual or residuals)' % display_text(head, 60))
 
 
 def _cmd_challenge(args, ctx):
@@ -921,6 +960,134 @@ def _cmd_scout(args, ctx):
         ctx['out'](ascii_json(view) if opts.get('--json') else format_scout_discover_terminal(view))
         return 0
     _usage('unknown scout action %s (expected discover or run)' % display_text(head, 60))
+
+
+def _cmd_worker(args, ctx):
+    head = args[0] if args else None
+    if head in ('--help', '-h'):
+        ctx['out'](HELP['worker'])
+        return 0
+    if head == 'run':
+        opts, pos = _parse_args(
+            args[1:],
+            ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
+             '--max-challenges', '--interval', '--max-ticks', '--id', '--identity', '--network', '--origin'],
+            ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges',
+             '--no-post-challenges', '--json'],
+            ['--test-file'],
+        )
+        if opts.get('--help'):
+            ctx['out'](HELP['worker'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        _exclusive(opts, ['--once', '--watch'])
+        _exclusive(opts, ['--claim', '--no-claim'])
+        _exclusive(opts, ['--post-challenges', '--no-post-challenges'])
+        if not opts.get('--watch') and ('--interval' in opts or '--max-ticks' in opts):
+            _usage('--interval and --max-ticks require --watch')
+        timeout = 120
+        if '--timeout' in opts:
+            if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--timeout'], re.ASCII) or int(opts['--timeout']) > 600:
+                _usage('--timeout must be 1 to 600 seconds')
+            timeout = int(opts['--timeout'])
+        max_scout_claims = 3
+        if '--max-scout-claims' in opts:
+            if not re.match(r'^[0-9]{1,2}\Z', opts['--max-scout-claims'], re.ASCII) or int(opts['--max-scout-claims']) > 50:
+                _usage('--max-scout-claims must be 0 to 50')
+            max_scout_claims = int(opts['--max-scout-claims'])
+        max_challenges = 3
+        if '--max-challenges' in opts:
+            if not re.match(r'^[0-9]{1,2}\Z', opts['--max-challenges'], re.ASCII) or int(opts['--max-challenges']) > 50:
+                _usage('--max-challenges must be 0 to 50')
+            max_challenges = int(opts['--max-challenges'])
+        interval_seconds = 60
+        if '--interval' in opts:
+            if not re.match(r'^[1-9][0-9]{0,3}\Z', opts['--interval'], re.ASCII) or int(opts['--interval']) > 3600:
+                _usage('--interval must be 1 to 3600 seconds')
+            interval_seconds = int(opts['--interval'])
+        max_ticks = None
+        if '--max-ticks' in opts:
+            if not re.match(r'^[1-9][0-9]{0,4}\Z', opts['--max-ticks'], re.ASCII) or int(opts['--max-ticks']) > 10000:
+                _usage('--max-ticks must be 1 to 10000')
+            max_ticks = int(opts['--max-ticks'])
+        repo_map_file = opts.get('--repo-map')
+        has_single_cfg = '--test-cmd' in opts or '--repo-dir' in opts
+        if repo_map_file is not None or has_single_cfg:
+            repo_map = load_repo_command_map(
+                repo_map_file=repo_map_file,
+                repo=opts.get('--repo') if has_single_cfg else None,
+                repo_dir=opts.get('--repo-dir'),
+                test_cmd=opts.get('--test-cmd'),
+                base=opts.get('--base'),
+                test_files=opts.get('--test-file'),
+                timeout=timeout,
+                cwd=ctx['cwd'],
+            )
+        elif opts.get('--clear-tick'):
+            repo_map = {}
+        else:
+            repo_map = load_repo_command_map(
+                repo_map_file=None,
+                repo=opts.get('--repo'),
+                repo_dir=None,
+                test_cmd=None,
+                timeout=timeout,
+                cwd=ctx['cwd'],
+            )
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        common = {
+            'repo_map': repo_map,
+            'repo': opts.get('--repo'),
+            'max_scout_claims': max_scout_claims,
+            'max_challenges': max_challenges,
+            'clear_tick': bool(opts.get('--clear-tick')),
+            'claim': False if opts.get('--no-claim') else True,
+            'post_challenges': False if opts.get('--no-post-challenges') else True,
+            'identity_file': identity_file,
+            'network': opts.get('--network'),
+            'origin': orig,
+            'cwd': ctx['cwd'],
+            'env': ctx['env'],
+            'opener': ctx['opener'],
+        }
+        if opts.get('--watch'):
+            report = run_worker_loop(watch=True, interval_seconds=interval_seconds, max_ticks=max_ticks, **common)
+        else:
+            report = run_worker_tick(**common)
+        ctx['out'](ascii_json(report) if opts.get('--json') else format_worker_run_terminal(report))
+        return 0
+    if head is None or head == 'feed' or head.startswith('-'):
+        feed_args = args[1:] if head == 'feed' else args
+        opts, pos = _parse_args(feed_args, ['--viewer', '--repo', '--limit', '--id', '--identity', '--origin'], ['--json'])
+        if opts.get('--help'):
+            ctx['out'](HELP['worker'])
+            return 0
+        if pos:
+            _usage('unexpected argument %s' % display_text(pos[0], 60))
+        _exclusive(opts, ['--id', '--identity'])
+        limit = 20
+        if '--limit' in opts:
+            if not re.match(r'^[1-9][0-9]{0,2}\Z', opts['--limit'], re.ASCII) or int(opts['--limit']) > 100:
+                _usage('--limit must be 1 to 100')
+            limit = int(opts['--limit'])
+        orig = clean_origin(opts['--origin']) if '--origin' in opts else _remote_opts(ctx)['origin']
+        identity_file = opts.get('--id') if '--id' in opts else opts.get('--identity')
+        feed = fetch_worker_feed(
+            viewer=opts.get('--viewer'),
+            repo=opts.get('--repo'),
+            limit=limit,
+            identity_file=identity_file,
+            cwd=ctx['cwd'],
+            env=ctx['env'],
+            origin=orig,
+            opener=ctx['opener'],
+        )
+        ctx['out'](ascii_json(feed) if opts.get('--json') else format_worker_feed_terminal(feed))
+        return 0
+    _usage('unknown worker action %s (expected feed or run)' % display_text(head, 60))
 
 
 def _cmd_hook(args, ctx):
@@ -1453,7 +1620,7 @@ def _cmd_mcp(args, ctx):
 _COMMANDS = {'preflight': _cmd_preflight, 'policy': _cmd_policy, 'triage': _cmd_triage, 'receipt': _cmd_receipt,
              'vouch': _cmd_vouch, 'standing': _cmd_standing, 'prove': _cmd_prove, 'attest': _cmd_attest,
              'hook': _cmd_hook, 'id': _cmd_id, 'endorse': _cmd_endorse, 'bill': _cmd_bill, 'clear': _cmd_clear,
-             'challenge': _cmd_challenge, 'scout': _cmd_scout, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
+             'challenge': _cmd_challenge, 'scout': _cmd_scout, 'worker': _cmd_worker, 'credit': _cmd_credit, 'mcp': _cmd_mcp}
 
 
 def _print_to(stream):

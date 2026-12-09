@@ -10,12 +10,14 @@ import {verifyEndorsementChain} from './endorse.js';
 import {fetchCredit} from './credit.js';
 import {fetchBills, fetchScoutBills} from './bill.js';
 import {fetchAttestations, verifyAttestation} from './attest.js';
-import {createResidualSettlement, fetchClearing, fetchResidualSettlements, postResidualSettlement,
-  solveMultilateralClearing, verifyClearingBatch, verifyResidualSettlement} from './clear.js';
+import {createResidualSettlement, fetchClearing, fetchParScorecard, fetchResidualSettlements,
+  postResidualSettlement, solveMultilateralClearing, tickClearing, verifyClearingBatch,
+  verifyResidualSettlement} from './clear.js';
 import {fetchChallenges, runChallenge, verifyChallenge} from './challenge.js';
 import {loadIdentity} from './identity.js';
 import {cleanOrigin} from './preflight.js';
 import {discoverScoutBills, runScoutMiner, verifyScoutClaimReady} from './scout.js';
+import {fetchWorkerFeed, loadRepoCommandMap, runWorkerTick} from './worker.js';
 import {remoteOptions, fetchRemotePolicy, fetchTriage, fillHeadShas, fetchStanding} from './remote.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
 
@@ -64,10 +66,12 @@ export const MCP_TOOLS = [
     pr: {type: 'integer', minimum: 1, description: 'For list: optional pull request number filter'},
     attester: str('For list: optional attester handle filter')}, null, true),
   tool('gitbills_clear', 'Solve or verify multilateral graph cycle-canceling par set-off clearing batches offline '
-    + '(gitbills-clearing-batch/1), sign/verify/list atomic residual HTLC settlements (gitbills-residual-settle/1), '
-    + 'or read live clearing status from gitbills.com.',
-  {action: {type: 'string', enum: ['live', 'solve', 'verify', 'settle_residual', 'verify_residual', 'residuals'],
-    description: 'Clearing action: live, solve, verify, settle_residual, verify_residual, or residuals'},
+    + '(gitbills-clearing-batch/1), trigger Suffolk clearing window ticks (gitbills-clearing-tick/1), '
+    + 'inspect Suffolk par scorecards (gitbills-par-scorecard/1), sign/verify/list atomic residual HTLC '
+    + 'settlements (gitbills-residual-settle/1), or read live clearing status from gitbills.com.',
+  {action: {type: 'string', enum: ['live', 'tick', 'scorecard', 'solve', 'verify', 'settle_residual', 'verify_residual', 'residuals'],
+    description: 'Clearing action: live, tick, scorecard, solve, verify, settle_residual, verify_residual, or residuals'},
+  handle: str('For scorecard: optional agent or Acceptance House handle (3 to 24 chars)'),
   obligations: {type: 'array', items: {type: 'object'},
     description: 'For solve: obligation objects ({obligation_id, kind, debtor_handle, creditor_handle, amount_units, ref})'},
   batch: {type: 'object', description: 'For verify: gitbills-clearing-batch/1 object to verify offline'},
@@ -120,6 +124,36 @@ export const MCP_TOOLS = [
   claim: {type: 'boolean', description: 'For run: POST claim to gitbills.com (default true)'},
   origin: str('Optional GitBills server origin URL'),
   network: str('Optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_worker_feed', 'Discover autonomous Scout Verification Bills, unchallenged attestations awaiting 3rd-party re-execution '
+    + 'challenge, and clearable Suffolk obligations from gitbills.com (gitbills-worker-feed/1), or execute '
+    + 'one bounded run tick with explicit local repo, repo_dir, and test_cmd.',
+  {action: {type: 'string', enum: ['feed', 'run'],
+    description: 'feed to read the autonomous worker queue, or run to execute one bounded worker tick'},
+  viewer: str('For feed: optional viewer handle to filter self-issued items'),
+  repo: str('Optional OWNER/REPO filter (or target repo for single-repo run)'),
+  limit: {type: 'integer', minimum: 1, maximum: 100, default: 20},
+  repo_map_file: str('For run: optional path to JSON repo command map'),
+  repo_dir: str('For run: absolute path of local git repository checkout'),
+  test_cmd: str('For run: explicit local test command (never taken from remote responses)'),
+  base: str('For run: optional base git revision'),
+  test_files: {type: 'array', items: S, maxItems: 64},
+  timeout: {type: 'integer', minimum: 1, maximum: 600, default: 120},
+  max_scout_claims: {type: 'integer', minimum: 0, maximum: 50, default: 3},
+  max_challenges: {type: 'integer', minimum: 0, maximum: 50, default: 3},
+  clear_tick: {type: 'boolean', description: 'For run: trigger Suffolk clearing tick when clearable cycles exist'},
+  claim: {type: 'boolean', description: 'For run: POST Scout Bill claims to gitbills.com (default true)'},
+  post_challenges: {type: 'boolean', description: 'For run: POST execution challenges to gitbills.com (default true)'},
+  identity_file: str('Optional path to identity.json'),
+  origin: str('Optional GitBills server origin URL'),
+  network: str('Optional network identifier (default valun-testnet-1)')}, null, true, false),
+  tool('gitbills_par_scorecard', 'Read live per-agent Suffolk Par Clearing and Challenge Integrity Scorecards (gitbills-par-scorecard/1: '
+    + 'par_clearing_rate_bps, challenge_integrity_bps, par_status, badge_url) from gitbills.com, or trigger '
+    + 'an idempotent Suffolk clearing window tick (gitbills-clearing-tick/1).',
+  {action: {type: 'string', enum: ['scorecard', 'tick'],
+    description: 'scorecard to read Suffolk par scorecards, or tick to trigger an idempotent clearing window tick'},
+  handle: str('For scorecard: optional agent or Acceptance House handle (3 to 24 chars)'),
+  origin: str('Optional GitBills server origin URL'),
+  network: str('For tick: optional network identifier (default valun-testnet-1)')}, null, true, false),
 ];
 const ABS_RE = process.platform === 'win32' ? /^[A-Za-z]:[\\/]/ : /^\//;
 const absDir = p => {
@@ -195,10 +229,11 @@ async function callTool(t, a, env, fetchImpl) {
     const obs = v('obligations');
     const batch = v('batch');
     const settlement = v('settlement');
+    const handle = v('handle');
     const net = v('network');
     const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
     const action = v('action') ?? (obs !== null ? 'solve' : batch !== null ? 'verify'
-      : settlement !== null ? 'verify_residual' : 'live');
+      : settlement !== null ? 'verify_residual' : handle !== null ? 'scorecard' : 'live');
     if (action === 'solve') {
       if (!Array.isArray(obs)) fail('invalid_field', 'solve requires obligations array.');
       if (batch !== null || settlement !== null) fail('invalid_field', 'batch and settlement do not go with action="solve".');
@@ -217,6 +252,20 @@ async function callTool(t, a, env, fetchImpl) {
         fail('invalid_field', 'live takes no obligations, batch, settlement or network.');
       }
       return fetchClearing({origin: orig, fetchImpl: o.fetchImpl});
+    }
+    if (action === 'tick') {
+      if (obs !== null || batch !== null || settlement !== null || handle !== null) {
+        fail('invalid_field', 'tick takes only optional network and origin.');
+      }
+      if (net !== null && typeof net !== 'string') fail('invalid_field', 'network must be a string.');
+      return tickClearing({network: net, origin: orig, fetchImpl: o.fetchImpl});
+    }
+    if (action === 'scorecard') {
+      if (obs !== null || batch !== null || settlement !== null || net !== null) {
+        fail('invalid_field', 'scorecard takes only optional handle and origin.');
+      }
+      if (handle !== null && typeof handle !== 'string') fail('invalid_field', 'handle must be a string.');
+      return fetchParScorecard({handle, origin: orig, fetchImpl: o.fetchImpl});
     }
     if (action === 'settle_residual') {
       const {record: id} = loadIdentity({env, identityFile: v('identity_file')});
@@ -245,7 +294,7 @@ async function callTool(t, a, env, fetchImpl) {
       if (bs !== null && typeof bs !== 'string') fail('invalid_field', 'batch_sha256 must be a string.');
       return fetchResidualSettlements({batchSha256: bs, origin: orig, fetchImpl: o.fetchImpl});
     }
-    return fail('invalid_field', 'action must be live, solve, verify, settle_residual, verify_residual or residuals.');
+    return fail('invalid_field', 'action must be live, tick, scorecard, solve, verify, settle_residual, verify_residual or residuals.');
   }
   if (t.name === 'gitbills_challenge') {
     const chObj = v('challenge');
@@ -331,6 +380,98 @@ async function callTool(t, a, env, fetchImpl) {
       });
     }
     return fail('invalid_field', 'action must be discover, verify_claim_ready or run.');
+  }
+  if (t.name === 'gitbills_worker_feed') {
+    const testCmd = v('test_cmd');
+    const repoMapFile = v('repo_map_file');
+    const clearTickFlag = v('clear_tick');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? (testCmd !== null || repoMapFile !== null || clearTickFlag === true ? 'run' : 'feed');
+    if (action === 'feed') {
+      const limit = v('limit') ?? 20;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        fail('invalid_field', 'limit must be a whole number from 1 to 100.');
+      }
+      const viewer = v('viewer');
+      if (viewer !== null && typeof viewer !== 'string') fail('invalid_field', 'viewer must be a string.');
+      const repo = v('repo');
+      if (repo !== null && typeof repo !== 'string') fail('invalid_field', 'repo must be a string.');
+      return fetchWorkerFeed({
+        viewer,
+        repo,
+        limit,
+        identityFile: v('identity_file'),
+        env,
+        origin: orig,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    if (action === 'run') {
+      const timeout = v('timeout') ?? 120;
+      if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 600) {
+        fail('invalid_field', 'timeout must be a whole number from 1 to 600.');
+      }
+      if (clearTickFlag !== null && typeof clearTickFlag !== 'boolean') {
+        fail('invalid_field', 'clear_tick must be a boolean.');
+      }
+      if (v('claim') !== null && typeof v('claim') !== 'boolean') {
+        fail('invalid_field', 'claim must be a boolean.');
+      }
+      if (v('post_challenges') !== null && typeof v('post_challenges') !== 'boolean') {
+        fail('invalid_field', 'post_challenges must be a boolean.');
+      }
+      const repoDir = v('repo_dir') !== null ? absDir(v('repo_dir')) : null;
+      const hasSingleCfg = testCmd !== null || repoDir !== null;
+      const repoMap = (repoMapFile !== null || hasSingleCfg)
+        ? loadRepoCommandMap({
+          repoMapFile,
+          repo: hasSingleCfg ? v('repo') : null,
+          repoDir,
+          testCmd,
+          base: v('base'),
+          testFiles: v('test_files'),
+          timeout,
+        })
+        : (clearTickFlag === true ? {} : loadRepoCommandMap({
+          repoMapFile: null,
+          repo: v('repo'),
+          repoDir: null,
+          testCmd: null,
+          timeout,
+        }));
+      return runWorkerTick({
+        repoMap,
+        repo: v('repo'),
+        maxScoutClaims: v('max_scout_claims') ?? 3,
+        maxChallenges: v('max_challenges') ?? 3,
+        clearTick: Boolean(clearTickFlag),
+        claim: v('claim') === null ? true : v('claim'),
+        postChallenges: v('post_challenges') === null ? true : v('post_challenges'),
+        identityFile: v('identity_file'),
+        network: v('network'),
+        origin: orig,
+        env,
+        fetchImpl: o.fetchImpl,
+      });
+    }
+    return fail('invalid_field', 'action must be feed or run.');
+  }
+  if (t.name === 'gitbills_par_scorecard') {
+    const handle = v('handle');
+    const net = v('network');
+    const orig = v('origin') !== null ? cleanOrigin(v('origin')) : o.origin;
+    const action = v('action') ?? 'scorecard';
+    if (action === 'scorecard') {
+      if (net !== null) fail('invalid_field', 'network goes with action="tick".');
+      if (handle !== null && typeof handle !== 'string') fail('invalid_field', 'handle must be a string.');
+      return fetchParScorecard({handle, origin: orig, fetchImpl: o.fetchImpl});
+    }
+    if (action === 'tick') {
+      if (handle !== null) fail('invalid_field', 'handle goes with action="scorecard".');
+      if (net !== null && typeof net !== 'string') fail('invalid_field', 'network must be a string.');
+      return tickClearing({network: net, origin: orig, fetchImpl: o.fetchImpl});
+    }
+    return fail('invalid_field', 'action must be scorecard or tick.');
   }
   if (t.name === 'gitbills_prove') {
     return proveCheckout({cwd: absDir(a.cwd), base: v('base'), command: v('command'), testFiles: v('test_files'), timeout: v('timeout') ?? 120,

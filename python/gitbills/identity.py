@@ -349,6 +349,34 @@ def _now_iso() -> str:
     return dt.strftime('%Y-%m-%dT%H:%M:%S.') + '%03dZ' % (dt.microsecond // 1000)
 
 
+def generate_identity(options=None, *, handle=None, network=None, created_at=None) -> dict:
+    if isinstance(options, dict):
+        handle = options.get('handle', handle)
+        network = options.get('network', network)
+        created_at = options.get('created_at', options.get('createdAt', created_at))
+    clean = DEFAULT_LOCAL_HANDLE if handle is None else clean_handle(handle, 'handle')
+    if network is not None and (not isinstance(network, str) or not _SAFE_NET_RE.match(network)):
+        fail('invalid_field', 'network must be 2 to 64 ASCII letters, digits, ., _ or -')
+    ts = _now_iso() if created_at is None else created_at
+    if not _is_valid_iso_utc(ts):
+        fail('invalid_field', 'invalid created_at')
+    sk = generate_secret_key()
+    pk = derive_public_key(sk)
+    return {
+        'protocol': IDENTITY_PROTOCOL,
+        'handle': clean,
+        'pubkey': pk,
+        'secret_key': sk,
+        'created_at': ts,
+        'participant_id': None,
+        'network': network,
+        'registered_origin': None,
+    }
+
+
+generateIdentity = generate_identity
+
+
 def init_identity(handle=None, register: bool = False, force: bool = False, cwd=None, env=None,
                   identity_file=None, origin=None, opener=None) -> dict:
     env = os.environ if env is None else env

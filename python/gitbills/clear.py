@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import re
 import secrets
 import time
@@ -15,10 +16,12 @@ from urllib.parse import quote, urlsplit
 from .preflight import DEFAULT_ORIGIN, clean_origin
 from .remote import request_json
 from .schnorr import derive_public_key, is_valid_public_key, schnorr_sign, schnorr_verify
-from .text import ascii_json, display_text, fail, js_trim, sha256_hex
+from .text import ascii_json, display_text, fail, js_num, js_trim, sha256_hex
 
 CLEARING_BATCH_PROTOCOL = 'gitbills-clearing-batch/1'
 RESIDUAL_SETTLE_PROTOCOL = 'gitbills-residual-settle/1'
+CLEARING_TICK_PROTOCOL = 'gitbills-clearing-tick/1'
+PAR_SCORECARD_PROTOCOL = 'gitbills-par-scorecard/1'
 RESIDUAL_ID_RE = re.compile(r'^gbr_[0-9a-f]{16}\Z', re.ASCII)
 OBLIGATION_KINDS = ('issue_bill', 'scout_bill', 'endorsement')
 MAX_CLEARING_OBLIGATIONS = 4096
@@ -33,7 +36,9 @@ _OB_ID_RE = re.compile(r'^[\x20-\x7e]{1,80}\Z', re.ASCII)
 _REF_RE = re.compile(r'^[\x20-\x7e]{1,120}\Z', re.ASCII)
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}\Z', re.ASCII)
 _ISO_UTC_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z\Z', re.ASCII)
-_CLEAR_PROTO_RE = re.compile(r'(?:clear|batch|residual|pilot|gitbills)', re.I)
+_CLEAR_PROTO_RE = re.compile(r'(?:clear|batch|residual|tick|par|scorecard|pilot|gitbills)', re.I)
+_SAFE_STATUS_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,48}\Z', re.ASCII)
+_SAFE_URL_CHARS_RE = re.compile(r'^[\x21-\x7e]{1,256}\Z', re.ASCII)
 _MAX_AMOUNT_UNITS = 1_000_000_000_000
 _SAFE_INT_MAX = 9007199254740991
 _EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
@@ -886,4 +891,345 @@ def format_residual_list_terminal(view: dict) -> str:
         lines.append('  [%s] %s @%s -> @%s: %d units (%s)' % (
             tag, r['residual_id'], r['debtor_handle'] or '?', r['creditor_handle'] or '?',
             r['amount_units'], r['tx_url']))
+    return '\n'.join(lines)
+
+
+def _safe_non_neg_int(v):
+    return v if _is_safe_int(v, 0) else None
+
+
+def _finite_non_neg_num(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    if not math.isfinite(f) or f < 0:
+        return None
+    return int(f) if isinstance(v, float) and f.is_integer() and abs(f) <= _SAFE_INT_MAX else v
+
+
+def _round_hundredths(numerator: int, denominator: int):
+    if denominator <= 0:
+        return None
+    hundredths = math.floor((numerator / denominator) * 100 + 0.5)
+    return hundredths // 100 if hundredths % 100 == 0 else hundredths / 100
+
+
+def _safe_same_origin_url(raw, clean_orig: str, fallback):
+    if isinstance(raw, str) and _SAFE_URL_CHARS_RE.match(raw):
+        if raw.startswith(clean_orig + '/'):
+            return raw
+        if raw.startswith('/') and not raw.startswith('//'):
+            return clean_orig + raw
+    return fallback
+
+
+def normalize_clearing_tick(root, origin: str = DEFAULT_ORIGIN, network=None) -> dict:
+    j = root if _is_obj(root) else {}
+    clean_orig = clean_origin(origin)
+    src = j['tick'] if _is_obj(j.get('tick')) else j
+    sum_src = src['summary'] if _is_obj(src.get('summary')) else (src['batch'] if _is_obj(src.get('batch')) else {})
+    if isinstance(src.get('network'), str) and _NET_RE.match(src['network']):
+        resolved_net = src['network']
+    elif isinstance(network, str) and _NET_RE.match(network):
+        resolved_net = network
+    else:
+        resolved_net = 'valun-testnet-1'
+    if isinstance(src.get('batch_sha256'), str) and _HEX64_RE.match(src['batch_sha256']):
+        batch_sha256 = src['batch_sha256']
+    elif (_is_obj(src.get('batch'))
+          and isinstance(src['batch'].get('batch_sha256'), str)
+          and _HEX64_RE.match(src['batch']['batch_sha256'])):
+        batch_sha256 = src['batch']['batch_sha256']
+    else:
+        batch_sha256 = None
+    obligation_count = _first_not_none(
+        _safe_non_neg_int(src.get('obligation_count')),
+        _safe_non_neg_int(sum_src.get('obligation_count')),
+        0,
+    )
+    cycle_count = _first_not_none(
+        _safe_non_neg_int(src.get('cycle_count')),
+        _safe_non_neg_int(sum_src.get('cycle_count')),
+        0,
+    )
+    residual_count = _first_not_none(
+        _safe_non_neg_int(src.get('residual_count')),
+        _safe_non_neg_int(sum_src.get('residual_count')),
+        0,
+    )
+    gross_units = _first_not_none(
+        _safe_non_neg_int(sum_src.get('gross_obligations_units')),
+        _safe_non_neg_int(src.get('gross_obligations_units')),
+        0,
+    )
+    extinguished_units = _first_not_none(
+        _safe_non_neg_int(sum_src.get('total_extinguished_units')),
+        _safe_non_neg_int(src.get('total_extinguished_units')),
+        0,
+    )
+    net_residual_units = _first_not_none(
+        _safe_non_neg_int(sum_src.get('net_residual_units')),
+        _safe_non_neg_int(src.get('net_residual_units')),
+        max(0, gross_units - extinguished_units),
+    )
+    computed_eff = 0 if gross_units == 0 else (extinguished_units * 10000 + gross_units // 2) // gross_units
+    efficiency_bps = _first_not_none(
+        _safe_non_neg_int(sum_src.get('clearing_efficiency_bps')),
+        _safe_non_neg_int(src.get('clearing_efficiency_bps')),
+        computed_eff,
+    )
+    remaining_residual_units = _first_not_none(
+        _safe_non_neg_int(src.get('remaining_residual_units')),
+        _safe_non_neg_int(sum_src.get('remaining_residual_units')),
+        net_residual_units,
+    )
+    if isinstance(src.get('full_finality_reached'), bool):
+        full_finality_reached = src['full_finality_reached']
+    elif isinstance(sum_src.get('full_finality_reached'), bool):
+        full_finality_reached = sum_src['full_finality_reached']
+    else:
+        full_finality_reached = obligation_count > 0 and remaining_residual_units == 0
+    capital_multiplier = _first_not_none(
+        _finite_non_neg_num(src.get('capital_multiplier')),
+        _finite_non_neg_num(sum_src.get('capital_multiplier')),
+        _round_hundredths(gross_units, remaining_residual_units) if remaining_residual_units > 0 and gross_units > 0 else None,
+    )
+    tx_url = _safe_same_origin_url(src.get('tx_url'), clean_orig,
+                                   ('%s/tx/%s' % (clean_orig, batch_sha256)) if batch_sha256 else None)
+    badge_url = _safe_same_origin_url(src.get('badge_url'), clean_orig, '%s/badge/clearing.svg' % clean_orig)
+    return {
+        'ok': src.get('ok') is not False,
+        'protocol': CLEARING_TICK_PROTOCOL,
+        'origin': clean_orig,
+        'network': resolved_net,
+        'recorded_now': bool(src.get('recorded_now')),
+        'already_recorded': bool(src.get('already_recorded')),
+        'batch_sha256': batch_sha256,
+        'tx_url': tx_url,
+        'badge_url': badge_url,
+        'obligation_count': obligation_count,
+        'cycle_count': cycle_count,
+        'residual_count': residual_count,
+        'summary': {
+            'obligation_count': obligation_count,
+            'cycle_count': cycle_count,
+            'residual_count': residual_count,
+            'gross_obligations_units': gross_units,
+            'total_extinguished_units': extinguished_units,
+            'net_residual_units': net_residual_units,
+            'clearing_efficiency_bps': efficiency_bps,
+        },
+        'remaining_residual_units': remaining_residual_units,
+        'full_finality_reached': full_finality_reached,
+        'capital_multiplier': capital_multiplier,
+    }
+
+
+def tick_clearing(options=None, *, network=None, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    if _is_obj(options):
+        network = options.get('network', network)
+        origin = options.get('origin', origin)
+        opener = options.get('opener', opener)
+    if network is not None and (not isinstance(network, str) or not _NET_RE.match(network)):
+        fail('invalid_field', 'network must be 2 to 48 ASCII letters, digits, ., _ or -')
+    clean_orig = clean_origin(origin)
+    host = urlsplit(clean_orig).netloc
+    payload = {'network': network} if network is not None else {}
+    res = request_json('%s/pilot/v1/gitbills/clearing/tick' % clean_orig, method='POST',
+                       headers={'content-type': 'application/json'},
+                       body=json.dumps(payload, separators=(',', ':')), timeout_s=30, opener=opener)
+    if res['status'] != 200 or not _is_obj(res['json']):
+        _http_fail(502 if res['status'] == 200 else res['status'], host, 'GitBills clearing tick')
+    return normalize_clearing_tick(res['json'], clean_orig, network)
+
+
+def format_clearing_tick_terminal(tick: dict) -> str:
+    state = 'recorded' if tick.get('recorded_now') else 'already recorded' if tick.get('already_recorded') else 'idle'
+    pct = '%.2f' % (tick['summary']['clearing_efficiency_bps'] / 100.0)
+    finality = ('full finality reached' if tick.get('full_finality_reached')
+                else '%d residual unit(s) open' % tick['remaining_residual_units'])
+    mult_note = (', %sx capital multiplier' % js_num(tick['capital_multiplier'])
+                 if tick.get('capital_multiplier') is not None else '')
+    lines = [
+        'GitBills Suffolk clearing tick (%s): %s (%d obligation(s), %d cycle(s), %s%% extinguished)' % (
+            tick['protocol'], state, tick['obligation_count'], tick['cycle_count'], pct),
+        '  Finality:     %s%s' % (finality, mult_note),
+        '  Batch SHA256: %s' % (tick.get('batch_sha256') or 'none'),
+    ]
+    if tick.get('tx_url'):
+        lines.append('  Tx URL:       %s' % tick['tx_url'])
+    if tick.get('badge_url'):
+        lines.append('  Badge URL:    %s' % tick['badge_url'])
+    return '\n'.join(lines)
+
+
+def clean_par_handle(raw):
+    if raw is None:
+        return None
+    s = js_trim(raw) if isinstance(raw, str) else ''
+    if s.startswith('@'):
+        s = s[1:]
+    if not _HANDLE_RE.match(s):
+        fail('invalid_field', 'handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter')
+    return s
+
+
+def _normalize_par_scorecard_row(item, clean_orig: str):
+    if not _is_obj(item):
+        return None
+    raw_h = _first_not_none(item.get('handle'), item.get('agent_handle'), item.get('underwriter_handle'))
+    if not isinstance(raw_h, str) or not _HANDLE_RE.match(raw_h):
+        return None
+    ps_raw = item.get('par_status')
+    par_status = ps_raw if isinstance(ps_raw, str) and _SAFE_STATUS_RE.match(ps_raw) else 'unrated'
+    par_rate_bps = _safe_non_neg_int(item.get('par_clearing_rate_bps')) or 0
+    integrity_bps = _safe_non_neg_int(item.get('challenge_integrity_bps')) or 0
+    cleared_count = _first_not_none(
+        _safe_non_neg_int(item.get('obligations_cleared_count')),
+        _safe_non_neg_int(item.get('cleared_count')),
+        0,
+    )
+    total_count = _first_not_none(
+        _safe_non_neg_int(item.get('obligations_total_count')),
+        _safe_non_neg_int(item.get('total_obligations')),
+        cleared_count,
+    )
+    cleared_units = _first_not_none(
+        _safe_non_neg_int(item.get('cleared_units')),
+        _safe_non_neg_int(item.get('extinguished_units')),
+        0,
+    )
+    residual_settled_units = _first_not_none(
+        _safe_non_neg_int(item.get('residual_settled_units')),
+        _safe_non_neg_int(item.get('settled_residual_units')),
+        0,
+    )
+    open_residual_units = _first_not_none(
+        _safe_non_neg_int(item.get('open_residual_units')),
+        _safe_non_neg_int(item.get('remaining_residual_units')),
+        0,
+    )
+    attestations_count = _safe_non_neg_int(item.get('attestations_count')) or 0
+    corroborated_count = _first_not_none(
+        _safe_non_neg_int(item.get('corroborated_count')),
+        _safe_non_neg_int(item.get('challenges_corroborated')),
+        0,
+    )
+    disputed_count = _first_not_none(
+        _safe_non_neg_int(item.get('disputed_count')),
+        _safe_non_neg_int(item.get('challenges_disputed')),
+        0,
+    )
+    badge_url = '%s/badge/par/%s.svg' % (clean_orig, raw_h)
+    return {
+        'handle': raw_h,
+        'par_status': par_status,
+        'par_clearing_rate_bps': par_rate_bps,
+        'challenge_integrity_bps': integrity_bps,
+        'obligations_cleared_count': cleared_count,
+        'obligations_total_count': total_count,
+        'cleared_units': cleared_units,
+        'residual_settled_units': residual_settled_units,
+        'open_residual_units': open_residual_units,
+        'attestations_count': attestations_count,
+        'corroborated_count': corroborated_count,
+        'disputed_count': disputed_count,
+        'badge_url': badge_url,
+        'badge_markdown': '[![GitBills Par](%s)](%s/contributors/%s)' % (badge_url, clean_orig, raw_h),
+    }
+
+
+def _check_par_scorecard_shape(j) -> None:
+    if not _is_obj(j):
+        fail('not_available', 'gitbills.com has no par scorecard yet.')
+    proto = j.get('protocol')
+    if isinstance(proto, str) and not _CLEAR_PROTO_RE.search(proto):
+        fail('not_available', 'gitbills.com has no par scorecard yet.')
+    if (not isinstance(j.get('scorecards'), list)
+            and not _is_obj(j.get('scorecard'))
+            and not isinstance(j.get('items'), list)
+            and not isinstance(j.get('rows'), list)):
+        fail('not_available', 'gitbills.com has no par scorecard yet.')
+
+
+def normalize_par_scorecard(root, origin: str = DEFAULT_ORIGIN, handle=None) -> dict:
+    j = root if _is_obj(root) else {}
+    clean_orig = clean_origin(origin)
+    who = clean_par_handle(handle)
+    raw_list = (j['scorecards'] if isinstance(j.get('scorecards'), list)
+                else j['items'] if isinstance(j.get('items'), list)
+                else j['rows'] if isinstance(j.get('rows'), list) else [])
+    rows = [r for r in (_normalize_par_scorecard_row(x, clean_orig) for x in raw_list) if r is not None]
+    single_row = _normalize_par_scorecard_row(j['scorecard'], clean_orig) if _is_obj(j.get('scorecard')) else None
+    if single_row is not None and not any(r['handle'] == single_row['handle'] for r in rows):
+        rows.insert(0, single_row)
+    if who:
+        rows = [r for r in rows if r['handle'] == who]
+    rows = rows[:100]
+    scorecard = next((r for r in rows if r['handle'] == who), None) if who else single_row
+    sum_src = j['summary'] if _is_obj(j.get('summary')) else {}
+    comp_at_par = sum(1 for r in rows if r['par_status'] in ('at_par', 'par'))
+    comp_discount = sum(
+        1 for r in rows
+        if r['par_status'] in ('discount', 'defaulted', 'suspended') or r['disputed_count'] > 0
+    )
+    agent_count = (len(rows) if who else _first_not_none(
+        _safe_non_neg_int(sum_src.get('agent_count')),
+        _safe_non_neg_int(sum_src.get('total_count')),
+        len(rows),
+    ))
+    at_par_count = comp_at_par if who else _first_not_none(_safe_non_neg_int(sum_src.get('at_par_count')), comp_at_par)
+    discount_count = comp_discount if who else _first_not_none(
+        _safe_non_neg_int(sum_src.get('discount_or_default_count')),
+        comp_discount,
+    )
+    return {
+        'protocol': PAR_SCORECARD_PROTOCOL,
+        'origin': clean_orig,
+        'handle': who,
+        'summary': {
+            'agent_count': agent_count,
+            'at_par_count': at_par_count,
+            'discount_or_default_count': discount_count,
+        },
+        'scorecard': scorecard,
+        'scorecards': rows,
+    }
+
+
+def fetch_par_scorecard(options=None, *, handle=None, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    if _is_obj(options):
+        handle = options.get('handle', handle)
+        origin = options.get('origin', origin)
+        opener = options.get('opener', opener)
+    elif isinstance(options, str) and handle is None:
+        handle = options
+    clean_orig = clean_origin(origin)
+    host = urlsplit(clean_orig).netloc
+    who = clean_par_handle(handle)
+    qs = ('?handle=%s' % quote(who, safe='')) if who else ''
+    res = request_json('%s/pilot/v1/gitbills/par-scorecard%s' % (clean_orig, qs), timeout_s=30, opener=opener)
+    if res['status'] != 200 or not _is_obj(res['json']):
+        what = ('GitBills par scorecard for @%s' % who) if who else 'GitBills par scorecard'
+        _http_fail(502 if res['status'] == 200 else res['status'], host, what)
+    _check_par_scorecard_shape(res['json'])
+    return normalize_par_scorecard(res['json'], clean_orig, who)
+
+
+def format_par_scorecard_terminal(view: dict) -> str:
+    s = view['summary']
+    filter_note = (' [@%s]' % view['handle']) if view.get('handle') else ''
+    lines = [
+        'GitBills Suffolk par scorecard (%s)%s: %d agent(s) (%d at par, %d discounted/disputed)' % (
+            view['protocol'], filter_note, s['agent_count'], s['at_par_count'], s['discount_or_default_count']),
+    ]
+    if not view['scorecards']:
+        lines.append('  No Suffolk par scorecards found.')
+        return '\n'.join(lines)
+    for r in view['scorecards']:
+        par_pct = '%.2f' % (r['par_clearing_rate_bps'] / 100.0)
+        int_pct = '%.2f' % (r['challenge_integrity_bps'] / 100.0)
+        lines.append('  @%s [%s]: par %s%% (%d bps), integrity %s%% (%d bps) -- %s' % (
+            r['handle'], r['par_status'], par_pct, r['par_clearing_rate_bps'],
+            int_pct, r['challenge_integrity_bps'], r['badge_url']))
     return '\n'.join(lines)

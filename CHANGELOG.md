@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 - 2026-12-09
+
+- Add autonomous Proof-of-Useful-Work worker (`gitbills-worker-feed/1`, `src/worker.js`, `python/gitbills/worker.py`, `gitbills worker [feed | run]`) discovering open Scout Verification Bills, unchallenged execution attestations, and clearable Suffolk obligations (with automatic 404 fallback synthesis), and executing bounded `--once` or `--watch` ticks strictly from caller-configured `--repo-map` or `--test-cmd` (zero remote command auto-execution).
+- Add Suffolk clearing window tick (`gitbills-clearing-tick/1`, `gitbills clear tick`) and per-agent Suffolk Par Clearing & Challenge Integrity Scorecards (`gitbills-par-scorecard/1`, `gitbills clear scorecard [--handle HANDLE]`, `/badge/par/<handle>.svg`) to `src/clear.js` and `python/gitbills/clear.py`.
+- Expand MCP server from 12 to 14 byte-identical tools across Node and Python (`gitbills_worker_feed`, `gitbills_par_scorecard`, plus `tick` and `scorecard` actions on `gitbills_clear`).
+- Upgrade GitHub Action (`action.yml`, `action/gate.js`) with always-emitted `pr-badge-url` + summary embed snippet and optional fork-safe `prove-command` (`prove-timeout`, `allow-fork-prove`, `prove-verdict`, `attestation-id`, single-line `attestation-trailer`) signing ephemeral or key-supplied `gitbills-attestation/1` execution proofs with zero server account required.
+
 ## 0.7.0 - 2026-12-09
 
 - Add atomic residual HTLC net-settlement (`gitbills-residual-settle/1`, `gbr_<16hex>`) to `src/clear.js` and `python/gitbills/clear.py` (`gitbills clear settle-residual | verify-residual | residuals`) with `secp256k1` Basis Schnorr signing and offline `sha256(preimage) == payment_hash` verification.

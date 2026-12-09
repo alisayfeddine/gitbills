@@ -94,7 +94,7 @@ async function runCli(argv, {cwd = process.cwd(), env = {}, stdin = null, fetch 
 }
 
 test('gitbills v0.7.0: residual net-settlement (gitbills-residual-settle/1) statement, validation & Python parity', () => {
-  assert.equal(VERSION, '0.7.0');
+  assert.equal(VERSION, '0.8.0');
   assert.match(createResidualId(), /^gbr_[0-9a-f]{16}$/);
 
   const pkAlice = derivePublicKey(SK_ALICE);
@@ -643,10 +643,10 @@ test('gitbills v0.7.0 E2E: mocked HTTP server for scout discover/run, challenge 
         assert.equal(JSON.parse(listResCli.out).summary.valid_count, 1);
 
         // 6. All 12 MCP tools listed & callable in Node and Python
-        assert.equal(MCP_TOOLS.length, 12);
+        assert.equal(MCP_TOOLS.length, 14);
         const mcpEnv = {...process.env, GITBILLS_ORIGIN: origin};
         const toolsList = await handleMcpMessage({jsonrpc: '2.0', id: 1, method: 'tools/list'}, {env: mcpEnv});
-        assert.equal(toolsList.result.tools.length, 12);
+        assert.equal(toolsList.result.tools.length, 14);
 
         const mcpScoutDisc = await handleMcpMessage({
           jsonrpc: '2.0',

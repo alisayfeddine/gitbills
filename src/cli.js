@@ -27,13 +27,15 @@ import {ANY_BILL_ID_RE, BILL_BACKING_TIERS, BILL_CLAIM_PROTOCOL, BILL_ID_RE, BIL
 import {ATTESTATION_ID_RE, ATTESTATION_PROTOCOL, extractAttestationObject, fetchAttestations,
   formatAttestListTerminal, formatAttestRunTerminal, formatAttestVerifyTerminal, formatAttestationTrailer,
   postAttestation, signProofAttestation, verifyAttestation} from './attest.js';
-import {createResidualSettlement, fetchClearing, fetchResidualSettlements, formatClearingBatchTerminal,
-  formatClearingVerifyTerminal, formatResidualListTerminal, formatResidualSettleTerminal,
-  formatResidualVerifyTerminal, postResidualSettlement, solveMultilateralClearing, verifyClearingBatch,
-  verifyResidualSettlement} from './clear.js';
+import {createResidualSettlement, fetchClearing, fetchParScorecard, fetchResidualSettlements,
+  formatClearingBatchTerminal, formatClearingTickTerminal, formatClearingVerifyTerminal, formatParScorecardTerminal,
+  formatResidualListTerminal, formatResidualSettleTerminal, formatResidualVerifyTerminal, postResidualSettlement,
+  solveMultilateralClearing, tickClearing, verifyClearingBatch, verifyResidualSettlement} from './clear.js';
 import {fetchChallenges, formatChallengeListTerminal, formatChallengeRunTerminal, formatChallengeVerifyTerminal,
   runChallenge, verifyChallenge} from './challenge.js';
 import {discoverScoutBills, formatScoutDiscoverTerminal, formatScoutRunTerminal, runScoutMiner} from './scout.js';
+import {fetchWorkerFeed, formatWorkerFeedTerminal, formatWorkerRunTerminal, loadRepoCommandMap, runWorkerLoop,
+  runWorkerTick} from './worker.js';
 import {collectGitDiff, detectGithubRepo, findExecutable, findRepoRoot, readPolicyFile, readStdinBounded, repoPath, safeReadFile,
   READ_ERRORS} from './local.js';
 import {asciiJson, decodeUtf8, displayText, fail, GitBillsError} from './text.js';
@@ -56,7 +58,8 @@ Usage:
   gitbills bill [post | claim | list | verify | scout-post | scout-claim | scout-list | reveal-preimage] [--post] [--json]
   gitbills scout [discover | run --test-cmd "<CMD>"] [--bill-id gbs_...] [--repo OWNER/REPO] [--origin URL] [--json]
   gitbills challenge [run --attestation <ID|FILE> --test-cmd "<CMD>" | verify <FILE|-> | list] [--post] [--json]
-  gitbills clear [status | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]
+  gitbills worker [feed | run] [--repo-map FILE | --repo OWNER/REPO --test-cmd "<CMD>"] [--clear-tick] [--json]
+  gitbills clear [status | tick | scorecard | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]
   gitbills credit [HANDLE] [--json]
   gitbills hook [install | uninstall | status] [--hook pre-push|pre-commit] [--force] [--json]
   gitbills mcp
@@ -143,6 +146,8 @@ Sign, claim, reveal HTLC preimages, list or offline-verify atomic issue-to-merge
 Scout Verification Bills (gitbills-scout-bill/1), and HTLC preimage reveals (gitbills-htlc-reveal/1).
 Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signature/cross-field or remote failure; 2: bad usage.`,
   clear: `Usage: gitbills clear [status] [--origin URL] [--json]
+       gitbills clear tick [--network NET] [--origin URL] [--json]
+       gitbills clear scorecard [--handle HANDLE] [--origin URL] [--json]
        gitbills clear solve <FILE|-> [--network NET] [--json]
        gitbills clear verify <FILE|-> [--json]
        gitbills clear settle-residual --batch-sha256 <HEX64> --debtor <HANDLE> --creditor <HANDLE> --amount <INT>
@@ -151,6 +156,7 @@ Exit 0: signed, listed or valid signature(s); 1: missing identity, invalid signa
        gitbills clear verify-residual <FILE|-> [--json]
        gitbills clear residuals [--batch-sha256 <HEX64>] [--origin URL] [--json]
 Solve or offline-verify deterministic multilateral cycle-canceling par set-off batches (gitbills-clearing-batch/1),
+trigger Suffolk clearing window ticks (gitbills-clearing-tick/1), inspect Suffolk par scorecards (gitbills-par-scorecard/1),
 sign/verify/list atomic residual HTLC settlements (gitbills-residual-settle/1), or read live clearing status.
 Exit 0: solved, signed, fetched or valid; 1: invalid payload or remote failure; 2: bad usage.`,
   challenge: `Usage: gitbills challenge [run] --attestation <gba_id_or_file> --test-cmd "<CMD>" [--repo-dir DIR]
@@ -167,6 +173,15 @@ Exit 0: signed, listed or valid; 1: missing identity, invalid challenge or remot
 Discover open non-self Scout Verification Bills sorted by reward, or run a two-worktree FAIL->PASS execution proof with an
 explicit local --test-cmd, sign gitbills-attestation/1, and claim par credit on gitbills.com.
 Exit 0: discovered, proven or claimed; 1: proof failed, missing identity or remote failure; 2: bad usage.`,
+  worker: `Usage: gitbills worker [feed] [--viewer HANDLE] [--repo OWNER/REPO] [--limit 1-100] [--id FILE] [--origin URL] [--json]
+       gitbills worker run [--repo-map FILE] [--repo OWNER/REPO --repo-dir DIR --test-cmd "<CMD>"] [--base REF]
+                           [--test-file PATH]... [--timeout 1-600] [--max-scout-claims 0-50] [--max-challenges 0-50]
+                           [--clear-tick] [--claim | --no-claim] [--post-challenges | --no-post-challenges]
+                           [--once | --watch [--interval 1-3600] [--max-ticks 1-10000]]
+                           [--id FILE] [--network NET] [--origin URL] [--json]
+Autonomous Proof-of-Useful-Work worker (gitbills-worker-feed/1): read open Scout Bills, unchallenged attestations,
+and clearable Suffolk cycles, or run bounded local execution proofs and challenges strictly from caller-supplied test commands.
+Exit 0: fetched or completed; 1: missing identity or remote failure; 2: bad usage.`,
   mcp: 'Usage: gitbills mcp   (an MCP server on standard input and output)',
 };
 
@@ -658,6 +673,34 @@ async function cmdClear(args, ctx) {
     ctx.out(opts['--json'] ? asciiJson(view) : formatResidualListTerminal(view));
     return 0;
   }
+  if (head === 'tick') {
+    const {opts, pos} = parseArgs(args.slice(1), {values: ['--network', '--origin'], bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.clear); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const res = await tickClearing({
+      network: opts['--network'] ?? null,
+      origin: orig,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(res) : formatClearingTickTerminal(res));
+    return 0;
+  }
+  if (head === 'scorecard') {
+    const {opts, pos} = parseArgs(args.slice(1), {values: ['--handle', '--origin'], bools: ['--json']});
+    if (opts['--help']) { ctx.out(HELP.clear); return 0; }
+    if (pos.length > 1 || (pos.length === 1 && opts['--handle'] !== undefined)) {
+      usage('usage: gitbills clear scorecard [--handle HANDLE] [--origin URL] [--json]');
+    }
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const view = await fetchParScorecard({
+      handle: opts['--handle'] ?? pos[0] ?? null,
+      origin: orig,
+      fetchImpl: ctx.fetchImpl,
+    });
+    ctx.out(opts['--json'] ? asciiJson(view) : formatParScorecardTerminal(view));
+    return 0;
+  }
   if (head === undefined || head === 'status' || head.startsWith('-')) {
     const statusArgs = head === 'status' ? args.slice(1) : args;
     const {opts, pos} = parseArgs(statusArgs, {values: ['--origin'], bools: ['--json']});
@@ -668,7 +711,7 @@ async function cmdClear(args, ctx) {
     ctx.out(opts['--json'] ? asciiJson(view) : formatClearingBatchTerminal(view));
     return 0;
   }
-  return usage(`unknown clear action ${displayText(head, 60)} (expected status, solve, verify, settle-residual, verify-residual or residuals)`);
+  return usage(`unknown clear action ${displayText(head, 60)} (expected status, tick, scorecard, solve, verify, settle-residual, verify-residual or residuals)`);
 }
 
 async function cmdChallenge(args, ctx) {
@@ -811,6 +854,63 @@ async function cmdScout(args, ctx) {
     return 0;
   }
   return usage(`unknown scout action ${displayText(head, 60)} (expected discover or run)`);
+}
+
+const intOpt = (raw, min, max, msg) => {
+  if (raw === undefined) return null;
+  if (!/^[0-9]{1,5}$/.test(raw) || (raw.length > 1 && raw.startsWith('0'))) usage(msg);
+  const n = Number(raw);
+  if (n < min || n > max) usage(msg);
+  return n;
+};
+
+async function cmdWorker(args, ctx) {
+  const head = args[0];
+  if (head === '--help' || head === '-h') { ctx.out(HELP.worker); return 0; }
+  if (head === 'run') {
+    const {opts, pos} = parseArgs(args.slice(1), {
+      values: ['--repo-map', '--repo', '--repo-dir', '--test-cmd', '--base', '--timeout', '--max-scout-claims',
+        '--max-challenges', '--interval', '--max-ticks', '--id', '--identity', '--network', '--origin'],
+      bools: ['--once', '--watch', '--clear-tick', '--claim', '--no-claim', '--post-challenges', '--no-post-challenges', '--json'],
+      multi: ['--test-file'],
+    });
+    if (opts['--help']) { ctx.out(HELP.worker); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    for (const g of [['--id', '--identity'], ['--once', '--watch'], ['--claim', '--no-claim'], ['--post-challenges', '--no-post-challenges']]) exclusive(opts, g);
+    if (!opts['--watch'] && (opts['--interval'] !== undefined || opts['--max-ticks'] !== undefined)) usage('--interval and --max-ticks require --watch');
+    const timeout = intOpt(opts['--timeout'], 1, 600, '--timeout must be 1 to 600 seconds') ?? 120;
+    const maxScoutClaims = intOpt(opts['--max-scout-claims'], 0, 50, '--max-scout-claims must be 0 to 50') ?? 3;
+    const maxChallenges = intOpt(opts['--max-challenges'], 0, 50, '--max-challenges must be 0 to 50') ?? 3;
+    const intervalSeconds = intOpt(opts['--interval'], 1, 3600, '--interval must be 1 to 3600 seconds') ?? 60;
+    const maxTicks = intOpt(opts['--max-ticks'], 1, 10000, '--max-ticks must be 1 to 10000');
+    const mapFile = opts['--repo-map'] ?? null, single = opts['--test-cmd'] !== undefined || opts['--repo-dir'] !== undefined;
+    const repoMap = (mapFile !== null || single)
+      ? loadRepoCommandMap({repoMapFile: mapFile, repo: single ? (opts['--repo'] ?? null) : null, repoDir: opts['--repo-dir'] ?? null,
+        testCmd: opts['--test-cmd'] ?? null, base: opts['--base'] ?? null, testFiles: opts['--test-file'] ?? null, timeout, cwd: ctx.cwd})
+      : (opts['--clear-tick'] ? {} : loadRepoCommandMap({repo: opts['--repo'] ?? null, timeout, cwd: ctx.cwd}));
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const common = {repoMap, repo: opts['--repo'] ?? null, maxScoutClaims, maxChallenges, clearTick: Boolean(opts['--clear-tick']),
+      claim: !opts['--no-claim'], postChallenges: !opts['--no-post-challenges'], identityFile: opts['--id'] ?? opts['--identity'] ?? null,
+      network: opts['--network'] ?? null, origin: orig, cwd: ctx.cwd, env: ctx.env, fetchImpl: ctx.fetchImpl};
+    const report = opts['--watch'] ? await runWorkerLoop({...common, watch: true, intervalSeconds, maxTicks}) : await runWorkerTick(common);
+    ctx.out(opts['--json'] ? asciiJson(report) : formatWorkerRunTerminal(report));
+    return 0;
+  }
+  if (head === undefined || head === 'feed' || head.startsWith('-')) {
+    const {opts, pos} = parseArgs(head === 'feed' ? args.slice(1) : args, {
+      values: ['--viewer', '--repo', '--limit', '--id', '--identity', '--origin'], bools: ['--json'],
+    });
+    if (opts['--help']) { ctx.out(HELP.worker); return 0; }
+    if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
+    exclusive(opts, ['--id', '--identity']);
+    const limit = intOpt(opts['--limit'], 1, 100, '--limit must be 1 to 100') ?? 20;
+    const orig = opts['--origin'] !== undefined ? cleanOrigin(opts['--origin']) : remoteOpts(ctx).origin;
+    const feed = await fetchWorkerFeed({viewer: opts['--viewer'] ?? null, repo: opts['--repo'] ?? null, limit,
+      identityFile: opts['--id'] ?? opts['--identity'] ?? null, cwd: ctx.cwd, env: ctx.env, origin: orig, fetchImpl: ctx.fetchImpl});
+    ctx.out(opts['--json'] ? asciiJson(feed) : formatWorkerFeedTerminal(feed));
+    return 0;
+  }
+  return usage(`unknown worker action ${displayText(head, 60)} (expected feed or run)`);
 }
 
 async function cmdHook(args, ctx) {
@@ -1322,7 +1422,7 @@ async function cmdMcp(args, ctx) {
 
 const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
   prove: cmdProve, attest: cmdAttest, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
-  challenge: cmdChallenge, scout: cmdScout, credit: cmdCredit, mcp: cmdMcp};
+  challenge: cmdChallenge, scout: cmdScout, worker: cmdWorker, credit: cmdCredit, mcp: cmdMcp};
 
 export async function main(argv, io = {}) {
   const ctx = {

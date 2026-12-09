@@ -1,9 +1,11 @@
 # Installing the GitBills MCP server (for Cline and other agents)
 
-GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves ten tools: nine
-read-only ones (`gitbills_preflight` and `gitbills_verify_bill` offline; `gitbills_policy`, `gitbills_triage`,
-`gitbills_standing`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest` and `gitbills_clear`), and `gitbills_prove`, which runs the test command you pass
-(argv, no shell) in a temporary worktree: approve it like a shell command.
+GitBills needs no API key and no account. Its MCP server runs locally over stdio and serves fourteen tools:
+`gitbills_preflight` and `gitbills_verify_bill` offline, plus `gitbills_policy`, `gitbills_triage`,
+`gitbills_standing`, `gitbills_prove`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`,
+`gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed` and `gitbills_par_scorecard`. Tools that execute
+local tests (`gitbills_prove`, `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`) only run explicit
+caller-supplied commands in temporary git worktrees: approve them like a shell command.
 
 ## Requirements
 
@@ -23,7 +25,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.7.0", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.8.0", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -38,7 +40,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.7.0", "mcp"],
+      "args": ["--yes", "gitbills@0.8.0", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -46,7 +48,7 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.7.0", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.8.0", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 
@@ -58,5 +60,5 @@ touch the network.
 
 ## Check it
 
-List the tools of the `gitbills` server: there are ten. Then call `gitbills_policy` with `repo` set to
+List the tools of the `gitbills` server: there are fourteen. Then call `gitbills_policy` with `repo` set to
 `fitzss/gitbills`: it answers that repository's AGENTS.md rules for agent pull requests.

@@ -297,6 +297,27 @@ export function enrollStatement(network, participantId, pubkey, enrollmentCode) 
   return ['valun-pilot/enroll/1', network, participantId, pubkey, sha256Hex(enrollmentCode)].join('\n');
 }
 
+export function generateIdentity({handle = null, network = null, createdAt = null} = {}) {
+  const clean = handle === null || handle === undefined ? DEFAULT_LOCAL_HANDLE : cleanHandle(handle, 'handle');
+  if (network !== null && network !== undefined && (typeof network !== 'string' || !SAFE_NET_RE.test(network))) {
+    fail('invalid_field', 'network must be 2 to 64 ASCII letters, digits, ., _ or -');
+  }
+  const ts = createdAt ?? new Date().toISOString();
+  if (!isValidIsoUtc(ts)) fail('invalid_field', 'invalid created_at');
+  const sk = generateSecretKey();
+  const pk = derivePublicKey(sk);
+  return {
+    protocol: IDENTITY_PROTOCOL,
+    handle: clean,
+    pubkey: pk,
+    secret_key: sk,
+    created_at: ts,
+    participant_id: null,
+    network: network ?? null,
+    registered_origin: null,
+  };
+}
+
 export async function initIdentity({handle = null, register = false, force = false, cwd = process.cwd(),
   env = process.env, identityFile = null, origin = null, fetchImpl = globalThis.fetch} = {}) {
   if (register && (handle === null || handle === undefined)) {

@@ -38,6 +38,18 @@ inputs:
     description: "Pull request number, for workflow_dispatch runs."
     required: false
     default: ""
+  prove-command:
+    description: "Optional test command to run a two-worktree FAIL->PASS execution proof on a local checkout and emit a signed GitBills-Attestation commit trailer (default: empty, zero-checkout API mode)."
+    required: false
+    default: ""
+  prove-timeout:
+    description: "Timeout in seconds for prove-command (1 to 600, default: 120)."
+    required: false
+    default: "120"
+  allow-fork-prove:
+    description: "Allow prove-command to run on pull requests from external forks (default: false, fork-safe RCE protection)."
+    required: false
+    default: "false"
 
 outputs:
   verdict:
@@ -61,6 +73,18 @@ outputs:
   receipt-url:
     description: "The pull request's GitBills receipt"
     value: ${{ steps.gate.outputs.receipt-url }}
+  pr-badge-url:
+    description: "Embeddable SVG badge URL for the pull request on gitbills.com"
+    value: ${{ steps.gate.outputs.pr-badge-url }}
+  prove-verdict:
+    description: "Execution proof verdict when prove-command is set (not_run, skipped_fork, proven, tautological_test, fix_failed, ...)"
+    value: ${{ steps.gate.outputs.prove-verdict }}
+  attestation-id:
+    description: "Signed gitbills-attestation/1 ID (gba_...) when prove-verdict is proven"
+    value: ${{ steps.gate.outputs.attestation-id }}
+  attestation-trailer:
+    description: "Single-line signed GitBills-Attestation commit trailer when prove-verdict is proven"
+    value: ${{ steps.gate.outputs.attestation-trailer }}
 
 runs:
   using: "composite"
@@ -77,3 +101,6 @@ runs:
         GITBILLS_REQUIRE_VOUCH: ${{ inputs.require-vouch }}
         GITBILLS_ON_TOO_LARGE: ${{ inputs.on-too-large }}
         GITBILLS_PR_NUMBER: ${{ inputs.pr-number }}
+        GITBILLS_PROVE_COMMAND: ${{ inputs.prove-command }}
+        GITBILLS_PROVE_TIMEOUT: ${{ inputs.prove-timeout }}
+        GITBILLS_ALLOW_FORK_PROVE: ${{ inputs.allow-fork-prove }}

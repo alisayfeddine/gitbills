@@ -22,14 +22,14 @@ function createdMs(iso) {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function isSelfBill(bill, id) {
+export function isSelfBill(bill, id) {
   if (!id) return false;
   if (typeof bill.issuer_handle === 'string' && bill.issuer_handle === id.handle) return true;
   if (typeof bill.issuer_pubkey === 'string' && bill.issuer_pubkey.toLowerCase() === id.pubkey.toLowerCase()) return true;
   return false;
 }
 
-function compareScoutBills(a, b) {
+export function compareScoutBills(a, b) {
   if (b.amount_units !== a.amount_units) return b.amount_units - a.amount_units;
   const diffMs = createdMs(b.created_at) - createdMs(a.created_at);
   if (diffMs !== 0) return diffMs > 0 ? 1 : -1;
@@ -38,7 +38,7 @@ function compareScoutBills(a, b) {
   return a.scout_bill_id < b.scout_bill_id ? -1 : a.scout_bill_id > b.scout_bill_id ? 1 : 0;
 }
 
-function tryLoadOptionalIdentity({cwd, env, identityFile}) {
+export function tryLoadOptionalIdentity({cwd, env, identityFile}) {
   try {
     return loadIdentity({cwd, env, identityFile}).record;
   } catch (e) {

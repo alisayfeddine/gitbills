@@ -15,10 +15,10 @@ from .schnorr import (blake2b256, derive_public_key, generate_secret_bytes, gene
 from .identity import (DEFAULT_LOCAL_HANDLE, GH_GIST_CREATE_ARGS, GITHUB_BIND_PROTOCOL, IDENTITY_PROTOCOL,
                        SIGNATURE_PROTOCOL, bind_github_identity, clean_github_login, enroll_statement,
                        format_github_bind_terminal, format_github_verify_terminal, format_identity_terminal,
-                       format_signature_terminal, format_verify_signature_terminal, github_bind_statement,
-                       init_identity, load_identity, parse_gist_ref, post_github_binding, public_identity_view,
-                       resolve_identity_path, show_identity, sign_github_binding, sign_identity_message,
-                       verify_github_binding, verify_identity_signature)
+                       format_signature_terminal, format_verify_signature_terminal, generateIdentity,
+                       generate_identity, github_bind_statement, init_identity, load_identity, parse_gist_ref,
+                       post_github_binding, public_identity_view, resolve_identity_path, show_identity,
+                       sign_github_binding, sign_identity_message, verify_github_binding, verify_identity_signature)
 
 githubBindStatement = github_bind_statement
 signGithubBinding = sign_github_binding
@@ -81,18 +81,26 @@ htlcRevealStatement = htlc_reveal_statement
 signHtlcReveal = sign_htlc_reveal
 verifyHtlcReveal = verify_htlc_reveal
 postHtlcReveal = post_htlc_reveal
-from .clear import (CLEARING_BATCH_PROTOCOL, MAX_CLEARING_OBLIGATIONS, MAX_DFS_EXPANSIONS, MAX_MULTILATERAL_CYCLES,
-                    OBLIGATION_KINDS, RESIDUAL_ID_RE, RESIDUAL_SETTLE_PROTOCOL, clearing_batch_digest,
-                    create_residual_id, create_residual_settlement, fetch_clearing, fetch_residual_settlements,
-                    format_clearing_batch_terminal, format_clearing_verify_terminal, format_residual_list_terminal,
-                    format_residual_settle_terminal, format_residual_verify_terminal, normalize_clearing,
-                    normalize_residual_settlements, post_residual_settlement, residual_settle_statement,
-                    sign_residual_settlement, solve_multilateral_clearing, verify_clearing_batch,
-                    verify_residual_settlement)
+from .clear import (CLEARING_BATCH_PROTOCOL, CLEARING_TICK_PROTOCOL, MAX_CLEARING_OBLIGATIONS, MAX_DFS_EXPANSIONS,
+                    MAX_MULTILATERAL_CYCLES, OBLIGATION_KINDS, PAR_SCORECARD_PROTOCOL, RESIDUAL_ID_RE,
+                    RESIDUAL_SETTLE_PROTOCOL, clean_par_handle, clearing_batch_digest, create_residual_id,
+                    create_residual_settlement, fetch_clearing, fetch_par_scorecard, fetch_residual_settlements,
+                    format_clearing_batch_terminal, format_clearing_tick_terminal, format_clearing_verify_terminal,
+                    format_par_scorecard_terminal, format_residual_list_terminal, format_residual_settle_terminal,
+                    format_residual_verify_terminal, normalize_clearing, normalize_clearing_tick,
+                    normalize_par_scorecard, normalize_residual_settlements, post_residual_settlement,
+                    residual_settle_statement, sign_residual_settlement, solve_multilateral_clearing, tick_clearing,
+                    verify_clearing_batch, verify_residual_settlement)
 
 solveMultilateralClearing = solve_multilateral_clearing
 verifyClearingBatch = verify_clearing_batch
 fetchClearing = fetch_clearing
+tickClearing = tick_clearing
+fetchParScorecard = fetch_par_scorecard
+normalizeClearingTick = normalize_clearing_tick
+normalizeParScorecard = normalize_par_scorecard
+formatClearingTickTerminal = format_clearing_tick_terminal
+formatParScorecardTerminal = format_par_scorecard_terminal
 createResidualId = create_residual_id
 residualSettleStatement = residual_settle_statement
 createResidualSettlement = create_residual_settlement
@@ -121,6 +129,17 @@ from .scout import (discover_scout_bills, format_scout_discover_terminal, format
 discoverScoutBills = discover_scout_bills
 verifyScoutClaimReady = verify_scout_claim_ready
 runScoutMiner = run_scout_miner
+from .worker import (WORKER_FEED_PROTOCOL, fetch_worker_feed, format_worker_feed_terminal,
+                     format_worker_run_terminal, load_repo_command_map, normalize_worker_feed, run_worker_loop,
+                     run_worker_tick)
+
+fetchWorkerFeed = fetch_worker_feed
+normalizeWorkerFeed = normalize_worker_feed
+loadRepoCommandMap = load_repo_command_map
+runWorkerTick = run_worker_tick
+runWorkerLoop = run_worker_loop
+formatWorkerFeedTerminal = format_worker_feed_terminal
+formatWorkerRunTerminal = format_worker_run_terminal
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
 from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
@@ -144,7 +163,8 @@ __all__ = [
     'DEFAULT_LOCAL_HANDLE', 'GH_GIST_CREATE_ARGS', 'GITHUB_BIND_PROTOCOL', 'IDENTITY_PROTOCOL', 'SIGNATURE_PROTOCOL',
     'bind_github_identity', 'clean_github_login', 'enroll_statement', 'format_github_bind_terminal',
     'format_github_verify_terminal', 'format_identity_terminal', 'format_signature_terminal',
-    'format_verify_signature_terminal', 'github_bind_statement', 'githubBindStatement', 'init_identity',
+    'format_verify_signature_terminal', 'generate_identity', 'generateIdentity', 'github_bind_statement',
+    'githubBindStatement', 'init_identity',
     'load_identity', 'parse_gist_ref', 'post_github_binding', 'public_identity_view', 'resolve_identity_path',
     'show_identity', 'sign_github_binding', 'signGithubBinding', 'sign_identity_message',
     'verify_github_binding', 'verifyGithubBinding', 'verify_identity_signature',
@@ -180,16 +200,20 @@ __all__ = [
     'verify_bill_claim', 'verifyBillClaim', 'verify_bill_payload', 'verifyBillPayload',
     'verify_bill_post', 'verifyBillPost', 'verify_htlc_reveal', 'verifyHtlcReveal',
     'verify_scout_bill_post', 'verifyScoutBillPost', 'verify_scout_bundle', 'verifyScoutBundle',
-    'CLEARING_BATCH_PROTOCOL', 'MAX_CLEARING_OBLIGATIONS', 'MAX_DFS_EXPANSIONS', 'MAX_MULTILATERAL_CYCLES',
-    'OBLIGATION_KINDS', 'RESIDUAL_ID_RE', 'RESIDUAL_SETTLE_PROTOCOL',
+    'CLEARING_BATCH_PROTOCOL', 'CLEARING_TICK_PROTOCOL', 'MAX_CLEARING_OBLIGATIONS', 'MAX_DFS_EXPANSIONS',
+    'MAX_MULTILATERAL_CYCLES', 'OBLIGATION_KINDS', 'PAR_SCORECARD_PROTOCOL', 'RESIDUAL_ID_RE',
+    'RESIDUAL_SETTLE_PROTOCOL', 'clean_par_handle',
     'clearing_batch_digest', 'create_residual_id', 'createResidualId',
     'create_residual_settlement', 'createResidualSettlement', 'sign_residual_settlement', 'signResidualSettlement',
-    'fetch_clearing', 'fetchClearing', 'fetch_residual_settlements', 'fetchResidualSettlements',
-    'format_clearing_batch_terminal', 'format_clearing_verify_terminal', 'format_residual_list_terminal',
-    'format_residual_settle_terminal', 'format_residual_verify_terminal',
-    'normalize_clearing', 'normalize_residual_settlements',
+    'fetch_clearing', 'fetchClearing', 'fetch_par_scorecard', 'fetchParScorecard',
+    'fetch_residual_settlements', 'fetchResidualSettlements',
+    'format_clearing_batch_terminal', 'format_clearing_tick_terminal', 'formatClearingTickTerminal',
+    'format_clearing_verify_terminal', 'format_par_scorecard_terminal', 'formatParScorecardTerminal',
+    'format_residual_list_terminal', 'format_residual_settle_terminal', 'format_residual_verify_terminal',
+    'normalize_clearing', 'normalize_clearing_tick', 'normalizeClearingTick',
+    'normalize_par_scorecard', 'normalizeParScorecard', 'normalize_residual_settlements',
     'post_residual_settlement', 'postResidualSettlement', 'residual_settle_statement', 'residualSettleStatement',
-    'solve_multilateral_clearing', 'solveMultilateralClearing',
+    'solve_multilateral_clearing', 'solveMultilateralClearing', 'tick_clearing', 'tickClearing',
     'verify_clearing_batch', 'verifyClearingBatch', 'verify_residual_settlement', 'verifyResidualSettlement',
     'CHALLENGE_ID_RE', 'CHALLENGE_OUTCOMES', 'CHALLENGE_PROTOCOL',
     'challenge_statement', 'challengeStatement', 'classify_challenge_outcome', 'classifyChallengeOutcome',
@@ -200,6 +224,11 @@ __all__ = [
     'run_challenge', 'runChallenge', 'verify_challenge', 'verifyChallenge',
     'discover_scout_bills', 'discoverScoutBills', 'format_scout_discover_terminal', 'format_scout_run_terminal',
     'run_scout_miner', 'runScoutMiner', 'verify_scout_claim_ready', 'verifyScoutClaimReady',
+    'WORKER_FEED_PROTOCOL', 'fetch_worker_feed', 'fetchWorkerFeed',
+    'normalize_worker_feed', 'normalizeWorkerFeed', 'load_repo_command_map', 'loadRepoCommandMap',
+    'run_worker_tick', 'runWorkerTick', 'run_worker_loop', 'runWorkerLoop',
+    'format_worker_feed_terminal', 'formatWorkerFeedTerminal',
+    'format_worker_run_terminal', 'formatWorkerRunTerminal',
     'MCP_TOOLS', 'handle_mcp_message', 'serve_mcp', 'POLICY_BLOCK', 'POLICY_HEADING', 'POLICY_PROTOCOL', 'append_policy_block',
     'evaluate_policy', 'format_policy_terminal', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',

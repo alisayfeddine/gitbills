@@ -10,6 +10,8 @@ import {asciiJson, displayText, fail, sha256Hex} from './text.js';
 
 export const CLEARING_BATCH_PROTOCOL = 'gitbills-clearing-batch/1';
 export const RESIDUAL_SETTLE_PROTOCOL = 'gitbills-residual-settle/1';
+export const CLEARING_TICK_PROTOCOL = 'gitbills-clearing-tick/1';
+export const PAR_SCORECARD_PROTOCOL = 'gitbills-par-scorecard/1';
 export const RESIDUAL_ID_RE = /^gbr_[0-9a-f]{16}$/;
 export const OBLIGATION_KINDS = Object.freeze(['issue_bill', 'scout_bill', 'endorsement']);
 export const MAX_CLEARING_OBLIGATIONS = 4096;
@@ -24,7 +26,9 @@ const OB_ID_RE = /^[\x20-\x7e]{1,80}$/;
 const REF_RE = /^[\x20-\x7e]{1,120}$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
-const CLEAR_PROTO_RE = /(?:clear|batch|residual|pilot|gitbills)/i;
+const CLEAR_PROTO_RE = /(?:clear|batch|residual|tick|par|scorecard|pilot|gitbills)/i;
+const SAFE_STATUS_RE = /^[A-Za-z0-9_.:-]{1,48}$/;
+const SAFE_URL_CHARS_RE = /^[\x21-\x7e]{1,256}$/;
 const MAX_AMOUNT_UNITS = 1_000_000_000_000;
 
 const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -906,6 +910,153 @@ export function formatResidualListTerminal(view) {
     lines.push(
       `  [${tag}] ${r.residual_id} @${r.debtor_handle ?? '?'} -> @${r.creditor_handle ?? '?'}: ${r.amount_units} units (${r.tx_url})`,
     );
+  }
+  return lines.join('\n');
+}
+
+const safeNonNegInt = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+const finiteNonNegNum = v => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+const roundHundredths = (n, d) => (d <= 0 ? null : Math.floor((n / d) * 100 + 0.5) / 100);
+function safeSameOriginUrl(raw, cleanOrig, fallback) {
+  if (typeof raw === 'string' && SAFE_URL_CHARS_RE.test(raw)) {
+    if (raw.startsWith(`${cleanOrig}/`)) return raw;
+    if (raw.startsWith('/') && !raw.startsWith('//')) return `${cleanOrig}${raw}`;
+  }
+  return fallback;
+}
+
+export function normalizeClearingTick(root, {origin = DEFAULT_ORIGIN, network = null} = {}) {
+  const j = isObj(root) ? root : {}, cleanOrig = cleanOrigin(origin), src = isObj(j.tick) ? j.tick : j;
+  const sum = isObj(src.summary) ? src.summary : (isObj(src.batch) ? src.batch : {});
+  const net = typeof src.network === 'string' && NET_RE.test(src.network) ? src.network
+    : (typeof network === 'string' && NET_RE.test(network) ? network : 'valun-testnet-1');
+  const bs = typeof src.batch_sha256 === 'string' && HEX64_RE.test(src.batch_sha256) ? src.batch_sha256
+    : (isObj(src.batch) && typeof src.batch.batch_sha256 === 'string' && HEX64_RE.test(src.batch.batch_sha256) ? src.batch.batch_sha256 : null);
+  const ob = safeNonNegInt(src.obligation_count) ?? safeNonNegInt(sum.obligation_count) ?? 0;
+  const cy = safeNonNegInt(src.cycle_count) ?? safeNonNegInt(sum.cycle_count) ?? 0;
+  const rs = safeNonNegInt(src.residual_count) ?? safeNonNegInt(sum.residual_count) ?? 0;
+  const gr = safeNonNegInt(sum.gross_obligations_units) ?? safeNonNegInt(src.gross_obligations_units) ?? 0;
+  const ex = safeNonNegInt(sum.total_extinguished_units) ?? safeNonNegInt(src.total_extinguished_units) ?? 0;
+  const nr = safeNonNegInt(sum.net_residual_units) ?? safeNonNegInt(src.net_residual_units) ?? Math.max(0, gr - ex);
+  const eff = safeNonNegInt(sum.clearing_efficiency_bps) ?? safeNonNegInt(src.clearing_efficiency_bps)
+    ?? (gr === 0 ? 0 : Number((BigInt(ex) * 10000n + BigInt(gr) / 2n) / BigInt(gr)));
+  const rem = safeNonNegInt(src.remaining_residual_units) ?? safeNonNegInt(sum.remaining_residual_units) ?? nr;
+  const fin = typeof src.full_finality_reached === 'boolean' ? src.full_finality_reached
+    : (typeof sum.full_finality_reached === 'boolean' ? sum.full_finality_reached : (ob > 0 && rem === 0));
+  const mult = finiteNonNegNum(src.capital_multiplier) ?? finiteNonNegNum(sum.capital_multiplier)
+    ?? (rem > 0 && gr > 0 ? roundHundredths(gr, rem) : null);
+  return {
+    ok: src.ok !== false, protocol: CLEARING_TICK_PROTOCOL, origin: cleanOrig, network: net,
+    recorded_now: Boolean(src.recorded_now), already_recorded: Boolean(src.already_recorded),
+    batch_sha256: bs, tx_url: safeSameOriginUrl(src.tx_url, cleanOrig, bs ? `${cleanOrig}/tx/${bs}` : null),
+    badge_url: safeSameOriginUrl(src.badge_url, cleanOrig, `${cleanOrig}/badge/clearing.svg`),
+    obligation_count: ob, cycle_count: cy, residual_count: rs,
+    summary: {obligation_count: ob, cycle_count: cy, residual_count: rs, gross_obligations_units: gr,
+      total_extinguished_units: ex, net_residual_units: nr, clearing_efficiency_bps: eff},
+    remaining_residual_units: rem, full_finality_reached: fin, capital_multiplier: mult,
+  };
+}
+
+export async function tickClearing({network = null, origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
+  if (network !== null && network !== undefined && (typeof network !== 'string' || !NET_RE.test(network))) {
+    fail('invalid_field', 'network must be 2 to 48 ASCII letters, digits, ., _ or -');
+  }
+  const cleanOrig = cleanOrigin(origin), host = new URL(cleanOrig).host;
+  const res = await requestJson(`${cleanOrig}/pilot/v1/gitbills/clearing/tick`, {
+    method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify(network !== null && network !== undefined ? {network} : {}), fetchImpl, timeoutMs: 30_000,
+  });
+  if (res.status !== 200 || !isObj(res.json)) httpFail(res.status === 200 ? 502 : res.status, host, 'GitBills clearing tick');
+  return normalizeClearingTick(res.json, {origin: cleanOrig, network});
+}
+
+export function formatClearingTickTerminal(tick) {
+  const state = tick.recorded_now ? 'recorded' : tick.already_recorded ? 'already recorded' : 'idle';
+  const fin = tick.full_finality_reached ? 'full finality reached' : `${tick.remaining_residual_units} residual unit(s) open`;
+  const mult = tick.capital_multiplier !== null ? `, ${tick.capital_multiplier}x capital multiplier` : '';
+  const lines = [
+    `GitBills Suffolk clearing tick (${tick.protocol}): ${state} (${tick.obligation_count} obligation(s), ${tick.cycle_count} cycle(s), ${(tick.summary.clearing_efficiency_bps / 100).toFixed(2)}% extinguished)`,
+    `  Finality:     ${fin}${mult}`, `  Batch SHA256: ${tick.batch_sha256 ?? 'none'}`,
+  ];
+  if (tick.tx_url) lines.push(`  Tx URL:       ${tick.tx_url}`);
+  if (tick.badge_url) lines.push(`  Badge URL:    ${tick.badge_url}`);
+  return lines.join('\n');
+}
+
+export function cleanParHandle(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = typeof raw === 'string' ? raw.trim().replace(/^@/, '') : '';
+  if (!HANDLE_RE.test(s)) fail('invalid_field', 'handle must be 3 to 24 lowercase letters, digits, underscores or hyphens, starting with a letter');
+  return s;
+}
+
+function normalizeParScorecardRow(item, cleanOrig) {
+  if (!isObj(item)) return null;
+  const h = item.handle ?? item.agent_handle ?? item.underwriter_handle;
+  if (typeof h !== 'string' || !HANDLE_RE.test(h)) return null;
+  const cc = safeNonNegInt(item.obligations_cleared_count) ?? safeNonNegInt(item.cleared_count) ?? 0;
+  const badgeUrl = `${cleanOrig}/badge/par/${h}.svg`;
+  return {
+    handle: h,
+    par_status: typeof item.par_status === 'string' && SAFE_STATUS_RE.test(item.par_status) ? item.par_status : 'unrated',
+    par_clearing_rate_bps: safeNonNegInt(item.par_clearing_rate_bps) ?? 0,
+    challenge_integrity_bps: safeNonNegInt(item.challenge_integrity_bps) ?? 0,
+    obligations_cleared_count: cc,
+    obligations_total_count: safeNonNegInt(item.obligations_total_count) ?? safeNonNegInt(item.total_obligations) ?? cc,
+    cleared_units: safeNonNegInt(item.cleared_units) ?? safeNonNegInt(item.extinguished_units) ?? 0,
+    residual_settled_units: safeNonNegInt(item.residual_settled_units) ?? safeNonNegInt(item.settled_residual_units) ?? 0,
+    open_residual_units: safeNonNegInt(item.open_residual_units) ?? safeNonNegInt(item.remaining_residual_units) ?? 0,
+    attestations_count: safeNonNegInt(item.attestations_count) ?? 0,
+    corroborated_count: safeNonNegInt(item.corroborated_count) ?? safeNonNegInt(item.challenges_corroborated) ?? 0,
+    disputed_count: safeNonNegInt(item.disputed_count) ?? safeNonNegInt(item.challenges_disputed) ?? 0,
+    badge_url: badgeUrl,
+    badge_markdown: `[![GitBills Par](${badgeUrl})](${cleanOrig}/contributors/${h})`,
+  };
+}
+
+export function normalizeParScorecard(root, {origin = DEFAULT_ORIGIN, handle = null} = {}) {
+  const j = isObj(root) ? root : {}, cleanOrig = cleanOrigin(origin), who = cleanParHandle(handle);
+  const rawList = Array.isArray(j.scorecards) ? j.scorecards : Array.isArray(j.items) ? j.items : Array.isArray(j.rows) ? j.rows : [];
+  let rows = rawList.map(x => normalizeParScorecardRow(x, cleanOrig)).filter(Boolean);
+  const single = isObj(j.scorecard) ? normalizeParScorecardRow(j.scorecard, cleanOrig) : null;
+  if (single && !rows.some(r => r.handle === single.handle)) rows.unshift(single);
+  if (who) rows = rows.filter(r => r.handle === who);
+  rows = rows.slice(0, 100);
+  const sum = isObj(j.summary) ? j.summary : {};
+  const atPar = rows.filter(r => r.par_status === 'at_par' || r.par_status === 'par').length;
+  const disc = rows.filter(r => ['discount', 'defaulted', 'suspended'].includes(r.par_status) || r.disputed_count > 0).length;
+  return {
+    protocol: PAR_SCORECARD_PROTOCOL, origin: cleanOrig, handle: who,
+    summary: {
+      agent_count: who ? rows.length : (safeNonNegInt(sum.agent_count) ?? safeNonNegInt(sum.total_count) ?? rows.length),
+      at_par_count: who ? atPar : (safeNonNegInt(sum.at_par_count) ?? atPar),
+      discount_or_default_count: who ? disc : (safeNonNegInt(sum.discount_or_default_count) ?? disc),
+    },
+    scorecard: who ? (rows.find(r => r.handle === who) ?? null) : (single ?? null),
+    scorecards: rows,
+  };
+}
+
+export async function fetchParScorecard({handle = null, origin = DEFAULT_ORIGIN, fetchImpl = globalThis.fetch} = {}) {
+  const cleanOrig = cleanOrigin(origin), host = new URL(cleanOrig).host, who = cleanParHandle(handle);
+  const res = await requestJson(`${cleanOrig}/pilot/v1/gitbills/par-scorecard${who ? `?handle=${encodeURIComponent(who)}` : ''}`, {fetchImpl, timeoutMs: 30_000});
+  if (res.status !== 200 || !isObj(res.json)) {
+    httpFail(res.status === 200 ? 502 : res.status, host, who ? `GitBills par scorecard for @${who}` : 'GitBills par scorecard');
+  }
+  const j = res.json;
+  if ((typeof j.protocol === 'string' && !CLEAR_PROTO_RE.test(j.protocol))
+    || (!Array.isArray(j.scorecards) && !isObj(j.scorecard) && !Array.isArray(j.items) && !Array.isArray(j.rows))) {
+    fail('not_available', 'gitbills.com has no par scorecard yet.');
+  }
+  return normalizeParScorecard(j, {origin: cleanOrig, handle: who});
+}
+
+export function formatParScorecardTerminal(view) {
+  const s = view.summary, note = view.handle ? ` [@${view.handle}]` : '';
+  const lines = [`GitBills Suffolk par scorecard (${view.protocol})${note}: ${s.agent_count} agent(s) (${s.at_par_count} at par, ${s.discount_or_default_count} discounted/disputed)`];
+  if (!view.scorecards.length) return [...lines, '  No Suffolk par scorecards found.'].join('\n');
+  for (const r of view.scorecards) {
+    lines.push(`  @${r.handle} [${r.par_status}]: par ${(r.par_clearing_rate_bps / 100).toFixed(2)}% (${r.par_clearing_rate_bps} bps), integrity ${(r.challenge_integrity_bps / 100).toFixed(2)}% (${r.challenge_integrity_bps} bps) -- ${r.badge_url}`);
   }
   return lines.join('\n');
 }

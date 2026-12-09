@@ -18,7 +18,7 @@ jobs:
     if: github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, ' vouch '))
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@<40-hex commit of v0.7.0>   # v0.7.0
+      - uses: fitzss/gitbills@<40-hex commit of v0.8.0>   # v0.8.0
 ```
 
 ## Why `pull_request_target`, and how to keep it safe
@@ -90,6 +90,9 @@ login: after a rename, update it.
 | `vouch-file` | `.github/VOUCHED.td`, then `VOUCHED.td` | read from the base branch |
 | `require-vouch` | `false` | hold first-time contributors and unlisted bots for a maintainer vouch |
 | `pr-number` | | for `workflow_dispatch` runs |
+| `prove-command` | `""` | optional local test command to run a two-worktree `FAIL -> PASS` proof and sign a `GitBills-Attestation` trailer (empty keeps zero-checkout API mode) |
+| `prove-timeout` | `120` | timeout in seconds for `prove-command` (1 to 600) |
+| `allow-fork-prove` | `false` | allow `prove-command` on external fork PRs (`false` skips fork PRs as `skipped_fork` for RCE protection) |
 
 Outputs: `verdict`, `risk-grade`, `risk-score`, `slop-score` (`?` when the diff was too large to scan), `standing`,
-`head-sha`, `receipt-url`. Annotations mark each critical, high and medium security finding on its line.
+`head-sha`, `receipt-url`, `pr-badge-url`, `prove-verdict`, `attestation-id`, `attestation-trailer`. Annotations mark each critical, high and medium security finding on its line.

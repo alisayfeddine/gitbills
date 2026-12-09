@@ -68,6 +68,9 @@ export const ATTESTATION_PROTOCOL: 'gitbills-attestation/1';
 export const ATTESTATION_RISK_GRADES: readonly ['A', 'B', 'C', 'D', 'F'];
 export const CLEARING_BATCH_PROTOCOL: 'gitbills-clearing-batch/1';
 export const RESIDUAL_SETTLE_PROTOCOL: 'gitbills-residual-settle/1';
+export const CLEARING_TICK_PROTOCOL: 'gitbills-clearing-tick/1';
+export const PAR_SCORECARD_PROTOCOL: 'gitbills-par-scorecard/1';
+export const WORKER_FEED_PROTOCOL: 'gitbills-worker-feed/1';
 export const CHALLENGE_PROTOCOL: 'gitbills-challenge/1';
 export const CHALLENGE_OUTCOMES: readonly ['corroborated', 'disputed'];
 export const OBLIGATION_KINDS: readonly ['issue_bill', 'scout_bill', 'endorsement'];
@@ -90,6 +93,9 @@ export interface GithubBindingProof {protocol: 'gitbills-github-bind/1'; github_
 export type GithubBindingVerifyResult =
   | {protocol: 'gitbills-github-bind/1'; ok: true; github_login: string; handle: string; pubkey: string; bound_at: string}
   | {protocol: 'gitbills-github-bind/1'; ok: false; reason: string};
+export function generateIdentity(options?: {handle?: string | null; network?: string | null; createdAt?: string | null}):
+  {protocol: 'gitbills-id/1'; handle: string; pubkey: string; secret_key: string; created_at: string;
+    participant_id: null; network: string | null; registered_origin: null};
 export function initIdentity(options?: {handle?: string | null; register?: boolean; force?: boolean; cwd?: string;
   env?: Record<string, string | undefined>; identityFile?: string | null; origin?: string | null}): Promise<IdentityView>;
 export function showIdentity(options?: {cwd?: string; env?: Record<string, string | undefined>; identityFile?: string | null}): IdentityView;
@@ -201,6 +207,12 @@ export function createResidualSettlement(fields: Record<string, unknown>, secret
 export function verifyResidualSettlement(rec: unknown): Record<string, unknown>;
 export function postResidualSettlement(rec: Record<string, unknown>, options?: {origin?: string}): Promise<Record<string, unknown>>;
 export function fetchResidualSettlements(options?: {batchSha256?: string | null; origin?: string}): Promise<Record<string, unknown>>;
+export function normalizeClearingTick(root: unknown, options?: {origin?: string; network?: string | null}): Record<string, unknown>;
+export function tickClearing(options?: {network?: string | null; origin?: string}): Promise<Record<string, unknown>>;
+export function formatClearingTickTerminal(tick: Record<string, unknown>): string;
+export function normalizeParScorecard(root: unknown, options?: {origin?: string; handle?: string | null}): Record<string, unknown>;
+export function fetchParScorecard(options?: {handle?: string | null; origin?: string}): Promise<Record<string, unknown>>;
+export function formatParScorecardTerminal(view: Record<string, unknown>): string;
 export interface ExecutionChallenge {protocol: 'gitbills-challenge/1'; network: string; challenge_id: string;
   target_attestation_id: string; repo: string | null; challenger_handle: string; challenger_pubkey: string;
   base_sha: string; head_sha: string; observed_diff_sha256: string; command_sha256: string;
@@ -222,5 +234,15 @@ export function discoverScoutBills(options?: {repo?: string | null; limit?: numb
 export function verifyScoutClaimReady(bundle: {scout_bill?: unknown; attestation?: unknown},
   options?: {nowMs?: number | null}): Record<string, unknown>;
 export function runScoutMiner(options: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function normalizeWorkerFeed(root: unknown, options?: Record<string, unknown>): Record<string, unknown>;
+export function fetchWorkerFeed(options?: {viewer?: string | null; repo?: string | null; limit?: number;
+  identityFile?: string | null; cwd?: string; env?: Record<string, string | undefined>; origin?: string}): Promise<Record<string, unknown>>;
+export function loadRepoCommandMap(options?: {repoMapFile?: string | null; repo?: string | null; repoDir?: string | null;
+  testCmd?: string | null; base?: string | null; testFiles?: string[] | null; timeout?: number; cwd?: string}):
+  Record<string, {repo: string; repo_dir: string; test_cmd: string; base: string | null; test_files: string[] | null; timeout: number}>;
+export function runWorkerTick(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function runWorkerLoop(options?: Record<string, unknown>): Promise<Record<string, unknown>>;
+export function formatWorkerFeedTerminal(feed: Record<string, unknown>): string;
+export function formatWorkerRunTerminal(report: Record<string, unknown>): string;
 export function main(argv: string[], io?: Record<string, unknown>): Promise<number>;
 export function serveMcp(options?: {input?: AsyncIterable<Uint8Array>; output?: {write(s: string): unknown}}): Promise<number>;

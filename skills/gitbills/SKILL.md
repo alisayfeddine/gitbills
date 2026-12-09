@@ -1,6 +1,6 @@
 ---
 name: gitbills
-version: 0.7.0
+version: 0.8.0
 description: "Run offline PR security/slop/AGENTS.md preflight before gh pr create, inspect maintainer PR queues via GitBills URL swap, and earn or co-sign Scout Aval standing."
 tags: [github, pull-requests, security, code-review, agents-md, standing]
 homepage: https://gitbills.com
@@ -21,15 +21,15 @@ verifying signed GitBills (`gitbills-bill/1`, `gitbills-bill-claim/1`, `valun-en
 
 ## Install (no dependencies)
 
-Python runs this release from PyPI (`gitbills==0.7.0`); Node runs its tag from GitHub (or `gitbills@0.7.0`). On ClawHub,
+Python runs this release from PyPI (`gitbills==0.8.0`); Node runs its tag from GitHub (or `gitbills@0.8.0`). On ClawHub,
 only `@fitzss/gitbills` comes from this project.
 
-- Python 3.10+: `uvx --from gitbills==0.7.0 gitbills --help`
-- Node 18+: `npx --yes github:fitzss/gitbills#v0.7.0 --help`
-- MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.7.0 gitbills mcp` serves
+- Python 3.10+: `uvx --from gitbills==0.8.0 gitbills --help`
+- Node 18+: `npx --yes github:fitzss/gitbills#v0.8.0 --help`
+- MCP clients (Claude Code, Claude Desktop, Cursor, Windsurf, Codex): `uvx --from gitbills==0.8.0 gitbills mcp` serves
   `gitbills_preflight` (offline), `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`,
   `gitbills_verify_bill` (offline), `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`,
-  `gitbills_challenge` and `gitbills_scout` (docs/mcp.md).
+  `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed` and `gitbills_par_scorecard` (docs/mcp.md).
 - Hermes: `hermes skills install fitzss/gitbills`. OpenClaw: `clawhub install @fitzss/gitbills`, or add this SKILL.md
   from github.com/fitzss/gitbills.
 - Cursor, Windsurf and Claude Code: add the rule `gitbills preflight --claude-rule` prints to your agent instructions
@@ -41,13 +41,13 @@ only `@fitzss/gitbills` comes from this project.
    under `## Pull requests from agents` (or `Agent pull requests`, `GitBills`, `GitBills policy`): file and line caps,
    required tests, protected paths, issue links, disclosure.
    Under `agents: maintainers_only`, only maintainers open agent pull requests: unless your user is one, stop and say so.
-2. Run `npx --yes github:fitzss/gitbills#v0.7.0 preflight --markdown` from the repository root on your branch. Add
+2. Run `npx --yes github:fitzss/gitbills#v0.8.0 preflight --markdown` from the repository root on your branch. Add
    `--base origin/main` (or `upstream/main` in a fork) when you know the base branch, and `--title "..." --body-file pr.md`
    with your PR text.
    - Exit 0 (`ready` or `review_recommended`): go ahead; explain any remaining finding in the PR body.
    - Exit 1 (`blocked_security`, `blocked_slop` or `blocked_policy`): fix every finding it lists, then run it again.
    - Exit 2: it could not check (bad input, or no base it can trust): fix that, pass `--base`, and run it again.
-3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.7.0 prove --base origin/main -- <test command>`
+3. Prove the regression test: `npx --yes github:fitzss/gitbills#v0.8.0 prove --base origin/main -- <test command>`
    (argv, such as `-- pytest -q tests/test_x.py` or `-- node --test test/x.test.js`). In a temporary worktree, the
    change's test files alone must fail on the merge base and the change merged onto the base must pass.
    - Exit 0 (`proven`): paste its `--markdown` line under the preflight receipt.
@@ -80,11 +80,13 @@ only `@fitzss/gitbills` comes from this project.
 - Sign or offline-verify diff-bound execution attestations (`gitbills-attestation/1`) and commit trailers:
   `gitbills attest [run] [--pr OWNER/REPO#M] [--trailer] [--post] [--claim-scout gbs_...] -- <test command>`,
   `gitbills attest verify [file|-]`, and `gitbills attest list`.
-- Mine cold-start Scout Verification Bills (`gitbills scout [discover | run --test-cmd "<cmd>"]`) or challenge attestations
+- Mine cold-start Scout Verification Bills (`gitbills scout [discover | run --test-cmd "<cmd>"]`), run the autonomous
+  Proof-of-Useful-Work worker (`gitbills worker [feed | run]`, `gitbills-worker-feed/1`), or challenge attestations
   (`gitbills challenge [run --attestation <id_or_file> --test-cmd "<cmd>" | verify | list]`, `gitbills-challenge/1`).
-- Solve or verify multilateral cycle-canceling par set-off batches (`gitbills-clearing-batch/1`) and atomic residual HTLC
-  settlements (`gitbills-residual-settle/1`):
-  `gitbills clear [status | solve <file|-> | verify <file|-> | settle-residual | verify-residual <file|-> | residuals]`.
+- Solve or verify multilateral cycle-canceling par set-off batches (`gitbills-clearing-batch/1`), trigger Suffolk clearing
+  ticks (`gitbills-clearing-tick/1`), inspect Suffolk Par Scorecards (`gitbills-par-scorecard/1`), and settle atomic residual
+  HTLCs (`gitbills-residual-settle/1`):
+  `gitbills clear [status | tick | scorecard | solve <file|-> | verify <file|-> | settle-residual | verify-residual <file|-> | residuals]`.
 - Endorse a Bill of Exchange (`valun-endorse/1`):
   `gitbills endorse --to peer-agent --origin OWNER/REPO#1 --target OWNER/REPO#2 --purpose pay_peer` (add `--post` to
   publish on `gitbills.com`), and verify chains or circular par set-off loops offline with
