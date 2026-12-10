@@ -13,8 +13,9 @@ runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v
 Without `--diff` or `--base`, `preflight` checks the working tree against the merge base with `upstream`'s, else
 `origin`'s, default branch, and reads `AGENTS.md` as that base holds it, so a change cannot relax its own policy.
 `--markdown` prints a two-line receipt for the pull request description; `--json` prints the whole
-`gitbills-preflight/1` report. Signals name the rule, file, line and a one-line fix, never the matched text, and code
-nobody can read (a binary or padded file that runs) blocks.
+`gitbills-preflight/1` report; `--sarif` prints SARIF 2.1.0 for code scanning; and `--junit` prints JUnit XML, one
+`<testcase>` per finding, so a CI test reporter shows the findings on the pull request. Signals name the rule, file,
+line and a one-line fix, never the matched text, and code nobody can read (a binary or padded file that runs) blocks.
 
 What it checks: the [14 security rules](rules.md) (leaked keys, Trojan Source, prompt injection, reverse shells,
 download-to-shell pipes, workflow injection, command and SQL injection, `eval`, SSRF, path traversal, unsafe

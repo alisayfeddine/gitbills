@@ -5,6 +5,7 @@ import {execFileSync} from 'node:child_process';
 import {MAX_DIFF_BYTES} from './diff.js';
 import {evaluatePreflight, formatPreflightTerminal, renderAgentRule, cleanOrigin, MAX_BODY_CHARS} from './preflight.js';
 import {serializePreflightSarif} from './sarif.js';
+import {formatPreflightJunit} from './junit.js';
 import {parsePolicy, formatPolicyTerminal, appendPolicyBlock, POLICY_BLOCK, POLICY_PROTOCOL} from './policy.js';
 import {cleanRepo, cleanLogin, cleanSha, parsePrRef, vouchCommand} from './vouch.js';
 import {VERSION} from './version.js';
@@ -59,7 +60,7 @@ const USAGE = `gitbills ${VERSION}: PR security X-Ray, AGENTS.md policy, queue t
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
                      [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--require-linked-issue] [--cwd DIR]
-                     [--markdown [--author LOGIN] | --json | --sarif | --claude-rule]
+                     [--markdown [--author LOGIN] | --json | --sarif | --junit | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
@@ -101,7 +102,7 @@ const HELP = {
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --require-linked-issue   require an issue link (#N or GitHub /issues/N) in the PR title or body (missing_linked_issue)
   --cwd DIR          run in DIR
-  --markdown | --json | --sarif | --claude-rule   the PR receipt, JSON, SARIF 2.1.0, or the CLAUDE.md rule
+  --markdown | --json | --sarif | --junit | --claude-rule   the PR receipt, JSON, SARIF 2.1.0, JUnit XML, or the CLAUDE.md rule
   --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.`,
   policy: `Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
@@ -300,10 +301,10 @@ function readInput(src, ctx, max, what) {
 async function cmdPreflight(args, ctx) {
   const {opts, pos} = parseArgs(args, {
     values: ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd', '--author'],
-    bools: ['--json', '--markdown', '--sarif', '--claude-rule', '--no-policy', '--require-linked-issue']});
+    bools: ['--json', '--markdown', '--sarif', '--junit', '--claude-rule', '--no-policy', '--require-linked-issue']});
   if (opts['--help']) { ctx.out(HELP.preflight); return 0; }
   if (pos.length) usage(`unexpected argument ${displayText(pos[0], 60)}`);
-  for (const group of [['--json', '--markdown', '--sarif', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']]) {
+  for (const group of [['--json', '--markdown', '--sarif', '--junit', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']]) {
     exclusive(opts, group);
   }
   const author = opts['--author'] === undefined ? null : opts['--markdown'] ? cleanLogin(opts['--author']) : usage('--author needs --markdown');
@@ -353,6 +354,7 @@ async function cmdPreflight(args, ctx) {
     requireLinkedIssue: Boolean(opts['--require-linked-issue'])});
   if (opts['--json']) ctx.out(asciiJson(report));
   else if (opts['--sarif']) ctx.out(serializePreflightSarif(report));
+  else if (opts['--junit']) ctx.out(formatPreflightJunit(report));
   else if (opts['--markdown']) {
     const s = author && await fetchStanding(author, remoteOpts(ctx)).catch(e => {
       if (!(e instanceof GitBillsError)) throw e;
