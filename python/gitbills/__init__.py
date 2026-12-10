@@ -378,3 +378,5 @@ __all__ = [
     'GitBillsError', 'ascii_json', 'display_text', 'md_code', 'clean_login', 'clean_repo', 'clean_sha',
     'lookup_vouched_td', 'parse_pr_ref', 'parse_vouch_comment', 'parse_vouched_td', 'vouch_command', '__version__',
 ]
+
+from .sarif import SARIF_SCHEMA, SARIF_VERSION, format_preflight_sarif, serialize_preflight_sarif, severity_to_sarif_level
