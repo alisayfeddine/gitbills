@@ -1,6 +1,7 @@
 import json
 import unittest
 
+import vectors  # noqa: F401
 from gitbills.preflight import evaluate_preflight
 from gitbills.sarif import SARIF_SCHEMA, SARIF_VERSION, format_preflight_sarif, serialize_preflight_sarif
 

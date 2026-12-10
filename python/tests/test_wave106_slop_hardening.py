@@ -1,5 +1,6 @@
 import unittest
 
+import vectors  # noqa: F401
 from gitbills.preflight import evaluate_preflight
 
 

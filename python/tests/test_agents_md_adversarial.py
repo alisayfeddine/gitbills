@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 
+import vectors  # noqa: F401
 from gitbills.policy import parse_policy
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))

@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 
+import vectors  # noqa: F401
 from gitbills.prove import PROOF_PROTOCOL, classify_proof_files, prove_checkout
 
 
