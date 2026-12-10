@@ -61,6 +61,7 @@ from .mcp import serve_mcp
 from .prove import format_proof_terminal, prove_checkout
 from .hook import format_hook_terminal, hook_status, install_hook, uninstall_hook
 from .preflight import MAX_BODY_CHARS, clean_origin, evaluate_preflight, format_preflight_terminal, render_agent_rule
+from .sarif import serialize_preflight_sarif
 from .remote import (fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, format_receipt_markdown,
                      format_receipt_terminal, format_server_policy, format_standing_markdown, format_standing_terminal,
                      format_triage_markdown, format_triage_terminal, remote_options)
@@ -73,7 +74,7 @@ USAGE = '''gitbills %s: PR security X-Ray, AGENTS.md policy, queue triage and st
 Usage:
   gitbills preflight [--diff FILE|- | --base REF] [--title TEXT] [--body TEXT | --body-file FILE|-]
                      [--repo OWNER/REPO] [--pr N] [--policy FILE | --no-policy] [--require-linked-issue] [--cwd DIR]
-                     [--markdown [--author LOGIN] | --json | --claude-rule]
+                     [--markdown [--author LOGIN] | --json | --sarif | --claude-rule]
   gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
   gitbills triage OWNER/REPO [--limit N] [--json | --markdown]
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
@@ -114,7 +115,7 @@ HELP = {
   --policy FILE      a policy file instead of AGENTS.md as the base commit holds it; --no-policy skips the policy
   --require-linked-issue   require an issue link (#N or GitHub /issues/N) in the PR title or body (missing_linked_issue)
   --cwd DIR          run in DIR
-  --markdown | --json | --claude-rule   the PR receipt, the gitbills-preflight/1 report, or the CLAUDE.md rule
+  --markdown | --json | --sarif | --claude-rule   the PR receipt, JSON, SARIF 2.1.0, or the CLAUDE.md rule
   --author LOGIN     with --markdown: add LOGIN's standing (from GitHub and gitbills.com)
 Exit 0: ready, review_recommended or nothing to check; 1: blocked_security, blocked_slop or blocked_policy; 2: bad input.""" % MAX_DIFF_BYTES,
     'policy': """Usage: gitbills policy [PATH | OWNER/REPO] [--init [--write]] [--json]
@@ -332,13 +333,13 @@ def _read_input(src, ctx, max_bytes, what):
 
 def _cmd_preflight(args, ctx):
     opts, pos = _parse_args(args, ['--diff', '--base', '--title', '--body', '--body-file', '--repo', '--pr', '--policy', '--cwd',
-                                   '--author'], ['--json', '--markdown', '--claude-rule', '--no-policy', '--require-linked-issue'])
+                                   '--author'], ['--json', '--markdown', '--sarif', '--claude-rule', '--no-policy', '--require-linked-issue'])
     if opts.get('--help'):
         ctx['out'](HELP['preflight'])
         return 0
     if pos:
         _usage('unexpected argument %s' % display_text(pos[0], 60))
-    for group in (['--json', '--markdown', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']):
+    for group in (['--json', '--markdown', '--sarif', '--claude-rule'], ['--diff', '--base'], ['--body', '--body-file'], ['--policy', '--no-policy']):
         _exclusive(opts, group)
     author = (None if '--author' not in opts else clean_login(opts['--author']) if opts.get('--markdown')
               else _usage('--author needs --markdown'))
@@ -393,6 +394,8 @@ def _cmd_preflight(args, ctx):
                                 require_linked_issue=bool(opts.get('--require-linked-issue')))
     if opts.get('--json'):
         ctx['out'](ascii_json(report))
+    elif opts.get('--sarif'):
+        ctx['out'](serialize_preflight_sarif(report))
     elif opts.get('--markdown'):
         s = None
         if author:
