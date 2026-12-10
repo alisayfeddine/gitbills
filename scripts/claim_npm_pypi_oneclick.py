@@ -32,8 +32,8 @@ Step 1 - PyPI: add a pending trusted publisher (no token, no first upload by han
   4. In GitHub: Settings > Secrets and variables > Actions > Variables: GITBILLS_PUBLISH_PYPI = true
   The next tagged release creates the project and claims the name.
 
-Step 2 - npm: publish 0.12.1 once from your machine, then switch to trusted publishing
-  1. git clone https://github.com/{OWNER}/{REPO} && cd {REPO} && git checkout v0.12.1
+Step 2 - npm: publish 0.12.2 once from your machine, then switch to trusted publishing
+  1. git clone https://github.com/{OWNER}/{REPO} && cd {REPO} && git checkout v0.12.2
   2. npm login --auth-type=web          (sign in with your browser passkey / WebAuthn)
   3. npm publish --access public --ignore-scripts   (approve the passkey prompt; this claims `{NAME}`)
   4. On https://www.npmjs.com/package/{NAME}/access add a Trusted Publisher:
@@ -45,12 +45,12 @@ Step 2 - npm: publish 0.12.1 once from your machine, then switch to trusted publ
   Also protect v* tags with a ruleset, so only maintainers can push a release tag.
 
 Release from then on:
-  git tag v0.12.1 && git push origin v0.12.1    (release.yml tests and builds without an OIDC token, then publishes
+  git tag v0.12.2 && git push origin v0.12.2    (release.yml tests and builds without an OIDC token, then publishes
                                               those exact files to PyPI + npm with provenance; once PyPI serves the
                                               release, its mcp-registry job lists server.json as io.github.fitzss/gitbills
                                               in the MCP Registry, signed in with the workflow's GitHub OIDC identity)
 PyPI's name is claimed: docs pin gitbills==X.Y.Z there. Until the npm name is yours, every doc and planted command for
-Node installs the GitHub tag (github:fitzss/gitbills#v0.12.1), never the registry name.
+Node installs the GitHub tag (github:fitzss/gitbills#v0.12.2), never the registry name.
 """
 
 

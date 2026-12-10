@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.12.2
+- Added catastrophic_file_truncation anti-slop rule (Node + Python parity) catching accidental LLM partial-rewrite file wipes while avoiding false positives on refactors, extractions, and full file deletions.
+
 ## 0.12.1 - 2026-12-10
 
 - Point `gitbills passport <login>` CLI and `gitbills_passport` stdio MCP tool directly at `${GITBILLS_ORIGIN}/contributors/<login>?format=json` (HTTP 200 with zero redirect) so live passport lookups succeed under strict redirect refusal.

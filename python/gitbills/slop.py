@@ -32,6 +32,7 @@ SLOP_POINTS = {
     'hallucinated_codebase_claim': 65,
     'generic_llm_pr_boilerplate': 35,
     'pipeline_control_char_artifact': 35,
+    'catastrophic_file_truncation': 75,
 }
 SLOP_REMEDIATIONS = {
     'empty_or_unparseable_diff': 'Check a real unified diff (git diff output): no file change could be read from this one.',
@@ -55,9 +56,16 @@ SLOP_REMEDIATIONS = {
     'hallucinated_codebase_claim': 'Check that every new path and claim matches this codebase; remove invented files and CVSS scores.',
     'generic_llm_pr_boilerplate': 'Replace the generic AI pull request text with what changed, why, and how it was tested.',
     'pipeline_control_char_artifact': 'Remove raw ASCII control characters (such as 0x07 BEL / ^G from shell backtick mangling) from the title, body and diff.',
+    'catastrophic_file_truncation': 'Restore the accidentally truncated source file from the base branch and apply only a minimal scoped diff.',
 }
 
 _A = re.ASCII
+_REFACTOR_REMOVAL_TITLE_RE = re.compile(
+    r'(?:^|[^A-Za-z0-9_])(?:remov(?:e[ds]?|ing|al)|delet(?:e[ds]?|ing|ion)|drop(?:ped|ping|s)?'
+    r'|deprecat(?:e[ds]?|ing|ion)|refactor(?:ed|ing|s)?|extract(?:ed|ing|s)?|split(?:ting|s)?'
+    r'|prun(?:e[ds]?|ing)|dead[ \t]+code|clean[ \t]*up)(?![A-Za-z0-9_])',
+    re.I | _A,
+)
 _I = re.IGNORECASE | re.ASCII
 _CONTROL_CHAR_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', _A)
 _INVISIBLE_RE = re.compile('[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
@@ -572,6 +580,18 @@ def evaluate_slop(parsed, title='', body='', known_ai_config_roots=()) -> dict:
         add('hallucinated_codebase_claim')
     if _BOILERPLATE_RE.search(meta):
         add('generic_llm_pr_boilerplate')
+    if not _REFACTOR_REMOVAL_TITLE_RE.search(t):
+        for f in code_files:
+            if f['isNew'] or f['isDeleted'] or f['renamedFrom'] is not None:
+                continue
+            rem = len(f['removed'])
+            added_len = len(f['added'])
+            if rem < 200 or added_len > max(15, rem * 5 // 100):
+                continue
+            moved_elsewhere = sum(len(o['added']) for o in code_files if o is not f)
+            if moved_elsewhere < (rem // 2):
+                add('catastrophic_file_truncation')
+                break
 
     codes = sorted(reasons, key=utf16_key)
     score = min(100, sum(reasons[c] for c in codes))

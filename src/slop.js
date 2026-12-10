@@ -23,6 +23,7 @@ export const SLOP_POINTS = Object.freeze({
   hallucinated_codebase_claim: 65,
   generic_llm_pr_boilerplate: 35,
   pipeline_control_char_artifact: 35,
+  catastrophic_file_truncation: 75,
 });
 export const SLOP_REMEDIATIONS = Object.freeze({
   empty_or_unparseable_diff: 'Check a real unified diff (git diff output): no file change could be read from this one.',
@@ -46,10 +47,12 @@ export const SLOP_REMEDIATIONS = Object.freeze({
   hallucinated_codebase_claim: 'Check that every new path and claim matches this codebase; remove invented files and CVSS scores.',
   generic_llm_pr_boilerplate: 'Replace the generic AI pull request text with what changed, why, and how it was tested.',
   pipeline_control_char_artifact: 'Remove raw ASCII control characters (such as 0x07 BEL / ^G from shell backtick mangling) from the title, body and diff.',
+  catastrophic_file_truncation: 'Restore the accidentally truncated source file from the base branch and apply only a minimal scoped diff.',
 });
 
 // Invisible format characters dropped and common Cyrillic/Greek lookalikes folded to Latin before matching.
 const CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+const REFACTOR_REMOVAL_TITLE_RE = /(?:^|[^A-Za-z0-9_])(?:remov(?:e[ds]?|ing|al)|delet(?:e[ds]?|ing|ion)|drop(?:ped|ping|s)?|deprecat(?:e[ds]?|ing|ion)|refactor(?:ed|ing|s)?|extract(?:ed|ing|s)?|split(?:ting|s)?|prun(?:e[ds]?|ing)|dead[ \t]+code|clean[ \t]*up)(?![A-Za-z0-9_])/i;
 const INVISIBLE_RE = /[\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const CONFUSABLES = {
   '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0445': 'x', '\u0443': 'y',
@@ -396,6 +399,17 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
   });
   if (newOutside && (FAKE_CVSS_RE.test(meta) || BOILERPLATE_RE.test(meta))) add('hallucinated_codebase_claim');
   if (BOILERPLATE_RE.test(meta)) add('generic_llm_pr_boilerplate');
+  if (!REFACTOR_REMOVAL_TITLE_RE.test(t)) {
+    const truncatedCode = codeFiles.some(f => {
+      if (f.isNew || f.isDeleted || f.renamedFrom !== null) return false;
+      const rem = f.removed.length;
+      const addedLen = f.added.length;
+      if (rem < 200 || addedLen > Math.max(15, Math.floor(rem * 0.05))) return false;
+      const movedElsewhere = codeFiles.reduce((acc, o) => (o === f ? acc : acc + o.added.length), 0);
+      return movedElsewhere < Math.floor(rem * 0.5);
+    });
+    if (truncatedCode) add('catastrophic_file_truncation');
+  }
 
   const codes = [...reasons.keys()].sort();
   const score = Math.min(100, codes.reduce((n, c) => n + reasons.get(c), 0));

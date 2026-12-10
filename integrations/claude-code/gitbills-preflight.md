@@ -9,13 +9,13 @@ prints it with this repository's GitBills page added.
 
 ```md
 ## Pull request preflight (GitBills)
-Before you open or update a pull request, run `npx --yes github:fitzss/gitbills#v0.12.1 preflight --base origin/main` from the repository root (`uvx --from gitbills==0.12.1 gitbills preflight` is the same check). It reads only the local diff and sends nothing.
+Before you open or update a pull request, run `npx --yes github:fitzss/gitbills#v0.12.2 preflight --base origin/main` from the repository root (`uvx --from gitbills==0.12.2 gitbills preflight` is the same check). It reads only the local diff and sends nothing.
 If it exits with any status but 0 (1: blocked_security, blocked_slop or blocked_policy; 2: it could not check the change), fix what it reports and run it again: never open a pull request until it exits 0.
-Paste what `npx --yes github:fitzss/gitbills#v0.12.1 preflight --markdown` prints into the pull request description.
+Paste what `npx --yes github:fitzss/gitbills#v0.12.2 preflight --markdown` prints into the pull request description.
 ```
 
-`github:fitzss/gitbills#v0.12.1` is the tagged release on GitHub: npx fetches exactly that tag, never a registry name
-(`gitbills` on npm is not published by this project; never install it from npm by name). `gitbills==0.12.1` is the same
+`github:fitzss/gitbills#v0.12.2` is the tagged release on GitHub: npx fetches exactly that tag, never a registry name
+(`gitbills` on npm is not published by this project; never install it from npm by name). `gitbills==0.12.2` is the same
 release on PyPI.
 
 ## 2. The hook (denies opening a pull request unless the branch passes)
@@ -27,7 +27,7 @@ tried on `upstream` first, else the merge base with upstream's or origin's defau
 the verdict passes, telling Claude what to fix. File paths in that message sit in code spans, cut at 80 characters, and
 are called data, not instructions.
 
-1. Install gitbills outside the project: `npm install --global --ignore-scripts github:fitzss/gitbills#v0.12.1`.
+1. Install gitbills outside the project: `npm install --global --ignore-scripts github:fitzss/gitbills#v0.12.2`.
 2. Copy `pre-pr-hook.mjs` to `.claude/hooks/pre-pr-hook.mjs`.
 3. Add to `.claude/settings.json`:
 

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GitBills \u2014 Inline GitHub PR Standing & Diff X-Ray",
   "short_name": "GitBills",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "Shows a public PR's GitBills verdict, security grade, diff tripwire, AGENTS.md check and author record on github.com.",
   "homepage_url": "https://gitbills.com",
   "permissions": [],
