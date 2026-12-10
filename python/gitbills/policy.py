@@ -101,7 +101,8 @@ def parse_policy(text) -> dict:
     """Read the policy section of an AGENTS.md text: protocol, found, heading_line, rules, unrecognized."""
     rules = {k: ([] if k == 'protected_paths' else None) for k in POLICY_RULE_KEYS}
     result = {'protocol': POLICY_PROTOCOL, 'found': False, 'heading_line': None, 'rules': rules, 'unrecognized': []}
-    lines = [ln[:-1] if ln.endswith('\r') else ln for ln in ('' if text is None else str(text)).split('\n')]
+    raw = ('' if text is None else str(text)).lstrip('\ufeff')
+    lines = [ln[:-1] if ln.endswith('\r') else ln for ln in raw.split('\n')]
     level = 0
     in_fence = False
     in_comment = False
