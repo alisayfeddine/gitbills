@@ -45,7 +45,7 @@ from .vouch import clean_repo
 PROOF_PROTOCOL = 'gitbills-proof/1'
 _WIN = sys.platform == 'win32'
 _A = re.ASCII
-_TEST_DIR_RE = re.compile(r'(?:^|/)(?:tests?|__tests__|specs?|mdtest)/', re.I | _A)
+_TEST_DIR_RE = re.compile(r'(?:^|/)(?:tests?|__tests__|specs?|mdtest|testdata)/', re.I | _A)
 _TEST_NAME_RE = re.compile(r'[._-](?:tests?|specs?)\.[A-Za-z0-9]+\Z|^test_[^/]+\.[A-Za-z0-9]+\Z', re.I | _A)
 _SECRET_RES = [re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)', _A)] + [
     re.compile(r['pattern'].replace('(?:^|[^', '(?<![', 1), _A | (re.I if 'i' in r['flags'] else 0))
