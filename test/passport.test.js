@@ -76,15 +76,17 @@ test('gitbills passport CLI (--markdown, --json, terminal) and MCP match Python 
     res.end(JSON.stringify({error: 'not_found'}));
   });
   try {
+    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    const norm = s => s.replace(/\r\n/g, '\n');
     const env = {...process.env, GITBILLS_ORIGIN: origin, PYTHONPATH: PY_PATH};
     for (const flags of [[], ['--json'], ['--markdown']]) {
       const [js, py] = await Promise.all([
         runCmd(process.execPath, [BIN, 'passport', 'octocat', ...flags], {env}),
-        runCmd('python3', ['-m', 'gitbills', 'passport', 'octocat', ...flags], {env}),
+        runCmd(pyBin, ['-m', 'gitbills', 'passport', 'octocat', ...flags], {env}),
       ]);
       assert.equal(js.status, 0, js.stderr);
       assert.equal(py.status, 0, py.stderr);
-      assert.equal(js.stdout, py.stdout, `CLI parity mismatch for flags ${flags.join(' ')}`);
+      assert.equal(norm(js.stdout), norm(py.stdout), `CLI parity mismatch for flags ${flags.join(' ')}`);
     }
     const mdRes = await runCmd(process.execPath, [BIN, 'passport', 'octocat', '--markdown'], {env});
     assert.ok(mdRes.stdout.includes('[![GitBills Credibility Passport](https://gitbills.com/badge/contributor/octocat.svg)]('));
@@ -97,11 +99,11 @@ test('gitbills passport CLI (--markdown, --json, terminal) and MCP match Python 
     ].join('\n') + '\n';
     const [jsMcp, pyMcp] = await Promise.all([
       runCmd(process.execPath, [BIN, 'mcp'], {env, input: reqLines}),
-      runCmd('python3', ['-m', 'gitbills', 'mcp'], {env, input: reqLines}),
+      runCmd(pyBin, ['-m', 'gitbills', 'mcp'], {env, input: reqLines}),
     ]);
     assert.equal(jsMcp.status, 0, jsMcp.stderr);
     assert.equal(pyMcp.status, 0, pyMcp.stderr);
-    assert.equal(jsMcp.stdout, pyMcp.stdout, 'MCP parity mismatch between Node and Python');
+    assert.equal(norm(jsMcp.stdout), norm(pyMcp.stdout), 'MCP parity mismatch between Node and Python');
     const parsed = jsMcp.stdout.trim().split('\n').map(l => JSON.parse(l));
     assert.equal(parsed[1].result.isError, false);
     assert.equal(parsed[1].result.structuredContent.protocol, PASSPORT_PROTOCOL);

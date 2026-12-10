@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 - 2026-12-10
+
+- Add zero-dependency SARIF 2.1.0 export (`gitbills preflight --sarif`) across Node (`src/sarif.js`) and Python (`python/gitbills/sarif.py`) with byte-identical cross-runtime output for GitHub Code Scanning / Security tab integration (contributed by `@foredstudio` in `#12`, closing `#6`).
+- Add Contributor Credibility Passport CLI (`gitbills passport <login> [--markdown | --json]`) and 21st stdio MCP tool (`gitbills_passport`) across Node and Python with strict login validation and embeddable README shield output (contributed by `@foredstudio` in `#14`, closing `#9`).
+- Extend `gitbills prove` (`classifyProofFiles` / `classify_proof_files`) with Go `testdata/` fixture classification and Node/Python Go `*_test.go` fail-before / pass-after proof tests (contributed by `@foredstudio` in `#13`, closing `#7`).
+- Add 22 adversarial `AGENTS.md` golden vectors (`test/vectors/agents-md-adversarial.json`) and leading UTF-8 BOM stripping parity in `parsePolicy` / `parse_policy` (contributed by `@foredstudio` in `#11`, closing `#8`).
+- Add 1,000-case deterministic seeded (`20261209`) Node <-> Python 21-tool stdio MCP JSON-RPC parity & error-envelope fuzz suite (`test/mcp_fuzz_parity.test.js`, contributed by `@foredstudio` in `#15`, closing `#10`).
+- Harden Layer 1 anti-slop (`src/slop.js` / `python/gitbills/slop.py`) against wild bounty-farmer spam observed on `#17`/`#18`: `bounty_payout_spam` now catches `Payout wallet (USDC ...): 0x...` and `/claim #N` + EVM wallet patterns, and `docs_only_claiming_code_fix` now catches `Fix #N:` doc-only stubs.
+
 ## 0.11.2 - 2026-12-09
 
 - Document Wave 102 zero-friction Remote MCP capabilities across `SKILL.md`, `skills/gitbills/SKILL.md`, `README.md`, `docs/mcp.md`, and `llms-install.md`: 1-call live public PR audit via `gitbills_pr_xray({ pr_url: "https://github.com/OWNER/REPO/pull/N" })` (direct public GitHub PR fetch on `https://gitbills.com/mcp` with no `gh` CLI, no local clone, no API key, and `403 private_repo_refused` guard, running 14-rule X-Ray + Ronny Gate, returning stored zero-network `bwrap` Observatory verdicts, and emitting a ready-to-paste `pr_receipt_markdown` badge; `pr_url` also supported on `gitbills_request_sandbox_proof`).

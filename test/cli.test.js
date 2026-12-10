@@ -37,7 +37,7 @@ const canSymlink = (() => {
 const hasGit = (() => { try { execFileSync('git', ['--version'], {stdio: 'ignore'}); return true; } catch { return false; } })();
 
 test('help, version and unknown commands', async () => {
-  assert.equal((await run(['--version'])).out, '0.11.2');
+  assert.equal((await run(['--version'])).out, '0.12.0');
   const help = await run([]);
   assert.equal(help.code, 0);
   for (const c of ['preflight', 'policy', 'triage', 'receipt', 'vouch', 'standing', 'prove', 'attest', 'hook', 'id', 'endorse', 'bill', 'clear', 'credit']) {

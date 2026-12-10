@@ -3,9 +3,9 @@
 ## Install
 
 Every command names one release. Python takes it from PyPI, where this project publishes `gitbills`:
-`uvx --from gitbills==0.11.2 gitbills` runs it once and `pipx install gitbills==0.11.2` keeps it installed. The npm name
-is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.11.2`
-runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.11.2` keeps it. Never install
+`uvx --from gitbills==0.12.0 gitbills` runs it once and `pipx install gitbills==0.12.0` keeps it installed. The npm name
+is not published by this project, so Node takes the tagged release from GitHub: `npx --yes github:fitzss/gitbills#v0.12.0`
+runs it once and `npm install --global --ignore-scripts github:fitzss/gitbills#v0.12.0` keeps it. Never install
 `gitbills` from npm by name.
 
 ## preflight
@@ -124,12 +124,12 @@ cycle-canceling par set-off batches (`gitbills-clearing-batch/1`) offline or rea
   branch passes.
 - A [VS Code, Cursor and Windsurf extension](../integrations/vscode/README.md) shows the branch's verdict in the
   status bar and copies the receipt.
-- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.11.2"}`, installs that tag.
+- A devcontainer feature, `"ghcr.io/fitzss/gitbills/gitbills:0": {"version": "0.12.0"}`, installs that tag.
 
 ## SDK
 
-`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.11.2`) and
-`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.11.2`)
+`evaluatePreflight({diff, title, body, policy, repo, prNumber})` (`npm install github:fitzss/gitbills#v0.12.0`) and
+`evaluate_preflight(diff, title=..., body=..., policy=...)` (`pip install gitbills==0.12.0`)
 return the same `gitbills-preflight/1` report; shared vectors in [test/vectors](../test/vectors) hold them to it.
 `parsePolicy` / `parse_policy` read an AGENTS.md text the same way in both, and `proveCheckout({cwd, base, command})` /
 `prove_checkout(cwd, base, command)` return the same `gitbills-proof/1` proof. How git, files and the network are handled:

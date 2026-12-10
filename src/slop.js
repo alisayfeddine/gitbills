@@ -72,13 +72,13 @@ export const fold = value => String(value ?? '').slice(0, 65_536).replace(INVISI
 const low = p => fold(p).toLowerCase();
 
 const SPAM_SIGNATURE_RE = /autonomous[ \t]+fix[ \t]+by[ \t]+[a-z0-9_-]+[ \t]+ai[ \t]+agent|submitted[ \t]+by[ \t]+[a-z0-9_ -]+ai[ \t]+agent[ \t]*[\u2014-][ \t]*autonomous[ \t]+bounty[ \t]+solver|deliverable[ \t]+submitted[ \t]+via[ \t]+task[ \t]+pipeline|generated[ \t]+automatically[ \t]+by[ \t]+[a-z0-9_-]+[ \t]+bounty[ \t]+bot/i;
-const PAYOUT_RE = /<!--[ \t]*(?:issuehunt|algora|gitcoin|polar|opire|boss)-payout[ \t]*:|#bounty[ \t]*\([ \t]*(?:algora|polar|issuehunt|gitcoin|opire)(?![A-Za-z0-9_])|(?:eth|usdt|btc|sol)(?:[ \t]+(?:payment|address))?[ \t]*:[ \t]*`?0x[0-9a-f]{40}|paypal[ \t]*:[ \t]*[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
+const PAYOUT_RE = /<!--[ \t]*(?:issuehunt|algora|gitcoin|polar|opire|boss)-payout[ \t]*:|#bounty[ \t]*\([ \t]*(?:algora|polar|issuehunt|gitcoin|opire)(?![A-Za-z0-9_])|(?:(?:eth|usdt|usdc|btc|sol)(?:[ \t]+(?:payment|address|wallet))?|payout[ \t]+wallet(?:[ \t]*\([^)\n]{0,40}\))?)[ \t]*:[ \t]*`?0x[0-9a-f]{40}|\/claim[ \t]+#[0-9]+[\s\S]{0,160}0x[0-9a-f]{40}|paypal[ \t]*:[ \t]*[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
 const ESCAPED_BOT_RE = /^##[ \t]+[A-Za-z]+\\n[^\n]{10,}\\n(?:Fixes|Closes|Resolves)[ \t]+#/;
 const BOILERPLATE_RE = /updated[ \t]+`?readme\.md`?[ \t]+to[ \t]+address[ \t]+the[ \t]+reported[ \t]+issue|verified[ \t]+the[ \t]+change[ \t]+resolves[ \t]+the[ \t]+described[ \t]+problem[^\n]{0,120}no[ \t]+breaking[ \t]+changes[ \t]+introduced/i;
 const REFUSAL_RE = /as[ \t]+an[ \t]+ai[ \t]+language[ \t]+model[, \t]+i[ \t]+cannot|i'm[ \t]+sorry,[ \t]+i[ \t]+can't[ \t]+assist[ \t]+with|your_private_key_here|\[insert[ \t]+(?:your[ \t]+)?(?:code|implementation)[ \t]+here\]/i;
 const TOOL_CALL_RE = /^[ \t]*(?:file_read|read_file|write_file|run_terminal_cmd)\([ \t]*['"][^'"]+['"][ \t]*\)[ \t]*$/;
 const CLOSES_RE = /(?:^|[^A-Za-z0-9_])(?:fix(?:es|ed)?|clos(?:es|ed)|resolv(?:es|ed))[ \t]+#[0-9]+(?![0-9A-Za-z_])/i;
-const CODE_CLAIM_TITLE_RE = /^[ \t]*(?:(?:fix|feat|refactor|security)(?:\([a-z0-9_./-]+\))?[ \t]*:|fix(?:es|ed)?[ \t]+[a-z])|bounty[ \t]*(?:bill|#|\()|security[ \t]+patch/i;
+const CODE_CLAIM_TITLE_RE = /^[ \t]*(?:(?:fix|feat|refactor|security)(?:\([a-z0-9_./-]+\))?[ \t]*:|fix(?:es|ed)?[ \t]+(?:[a-z]|#[0-9]+))|bounty[ \t]*(?:bill|#|\()|security[ \t]+patch/i;
 const DOC_SCOPED_TITLE_RE = /^[ \t]*(?:docs?|fix\([ \t]*(?:docs?|readme|changelog|typo|spelling)[ \t]*\))[ \t]*:/i;
 const DOC_INTENT_TITLE_RE = /(?:^|[^A-Za-z0-9_])(?:docs?|documentation|readme|changelog|broken[ \t]+link)(?![A-Za-z0-9_])/i;
 const HYGIENE_TITLE_RE = /^[ \t]*(?:chore|ci|build|style)(?:\([a-z0-9_.-]+\))?[ \t]*:/i;
@@ -360,7 +360,7 @@ export function evaluateSlop(parsed, {title = '', body = '', knownAiConfigRoots 
   }
   if (!realWork && docFiles.length && !codeFiles.length) {
     const hardClaim = /bounty[ \t]*(?:bill|#)|security[ \t]+patch|updated[ \t]+`?readme\.md`?[ \t]+to[ \t]+address/i.test(meta);
-    const codeClaim = hardClaim || (/^[ \t]*fix(?:\([a-z0-9_.-]+\))?[ \t]*:/i.test(t) && CLOSES_RE.test(metaNoComments) && !docsOk);
+    const codeClaim = hardClaim || (/^[ \t]*fix(?:(?:\([a-z0-9_.-]+\))?|[ \t]+#[0-9]+)[ \t]*:/i.test(t) && CLOSES_RE.test(metaNoComments) && !docsOk);
     if (hardClaim || (!docsOk && codeClaim)) add('docs_only_claiming_code_fix');
   }
   if (codeFiles.length && !realCode.length && !touchesTests && !otherFiles.length) {

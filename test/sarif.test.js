@@ -87,7 +87,7 @@ test('gitbills preflight --sarif is byte-identical between Node and Python acros
       cwd: ROOT,
       input: JSON.stringify({diff: c.diff, policy: c.policy}),
       encoding: 'utf8',
-    });
+    }).replace(/\r\n/g, '\n');
     assert.equal(jsSarif, pySarif, `${c.name}: Node <-> Python SARIF byte mismatch`);
   }
 });
@@ -97,10 +97,10 @@ test('CLI preflight --sarif works identically in Node and Python', () => {
   const diff = CASES[0].diff;
   const jsOut = execFileSync(process.execPath, ['bin/gitbills.js', 'preflight', '--diff', '-', '--no-policy', '--sarif'], {
     cwd: ROOT, input: diff, encoding: 'utf8',
-  });
+  }).replace(/\r\n/g, '\n');
   const pyOut = execFileSync(py, ['-m', 'gitbills', 'preflight', '--diff', '-', '--no-policy', '--sarif'], {
     cwd: ROOT, env: {...process.env, PYTHONPATH: path.join(ROOT, 'python')}, input: diff, encoding: 'utf8',
-  });
+  }).replace(/\r\n/g, '\n');
   assert.equal(jsOut, pyOut);
   assert.equal(JSON.parse(jsOut).version, '2.1.0');
 });

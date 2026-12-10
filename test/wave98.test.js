@@ -111,7 +111,7 @@ async function runCli(argv, {cwd = process.cwd(), env = {}, stdin = null, fetch 
 }
 
 test('gitbills v0.9.0: execution observations across all 3 verdicts, exit invariants, and Node <-> Python parity', () => {
-  assert.equal(VERSION, '0.11.2');
+  assert.equal(VERSION, '0.12.0');
   assert.equal(MCP_TOOLS.length, 21);
   assert.deepEqual(OBSERVATION_SANDBOX_MODES, ['bwrap-no-net', 'docker-no-net', 'worktree']);
   assert.deepEqual(OBSERVATION_VERDICTS, ['proven', 'tautological_test', 'fix_failed']);

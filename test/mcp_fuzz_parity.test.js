@@ -215,17 +215,18 @@ function runMcpServer(cmd, args, input, env) {
   });
 }
 
-test('1,000-case deterministic seeded (20261209) Node <-> Python 20-tool stdio MCP parity', async () => {
-  assert.equal(MCP_TOOLS.length, 20);
+test('1,000-case deterministic seeded (20261209) Node <-> Python 21-tool stdio MCP parity', async () => {
+  assert.equal(MCP_TOOLS.length, 21);
   const cases = generateCases(SEED, TOTAL_CASES);
   assert.equal(cases.length, TOTAL_CASES);
 
+  const pyBin = process.platform === 'win32' ? 'python' : 'python3';
   const payload = cases.join('\n') + '\n';
   const env = {...process.env, PYTHONPATH: PY_PATH};
   const started = Date.now();
   const [js, py] = await Promise.all([
     runMcpServer(process.execPath, [BIN, 'mcp'], payload, env),
-    runMcpServer('python3', ['-m', 'gitbills', 'mcp'], payload, env),
+    runMcpServer(pyBin, ['-m', 'gitbills', 'mcp'], payload, env),
   ]);
   const elapsedMs = Date.now() - started;
 
@@ -233,8 +234,8 @@ test('1,000-case deterministic seeded (20261209) Node <-> Python 20-tool stdio M
   assert.equal(py.status, 0, `Python MCP exited ${py.status}: ${py.stderr}`);
   assert.ok(elapsedMs < 15000, `Expected < 15s offline execution, took ${elapsedMs}ms`);
 
-  const jsLines = js.stdout.split('\n').filter(Boolean);
-  const pyLines = py.stdout.split('\n').filter(Boolean);
+  const jsLines = js.stdout.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
+  const pyLines = py.stdout.replace(/\r\n/g, '\n').split('\n').filter(Boolean);
   assert.equal(jsLines.length, TOTAL_CASES, `Expected ${TOTAL_CASES} Node responses, got ${jsLines.length}`);
   assert.equal(pyLines.length, TOTAL_CASES, `Expected ${TOTAL_CASES} Python responses, got ${pyLines.length}`);
 

@@ -56,7 +56,7 @@
     },
     {
       "name": "utf8_bom_prefix",
-      "text": "﻿## Pull requests from agents\n- Max files changed: 7\n- Tests: required\n",
+      "text": "\ufeff## Pull requests from agents\n- Max files changed: 7\n- Tests: required\n",
       "expect": {
         "found": true,
         "max_files_changed": 7,
@@ -75,7 +75,7 @@
     },
     {
       "name": "bom_plus_crlf_combined",
-      "text": "﻿## GitBills policy\r\n- Preflight: required\r\n- Dependencies: none\r\n",
+      "text": "\ufeff## GitBills policy\r\n- Preflight: required\r\n- Dependencies: none\r\n",
       "expect": {
         "found": true,
         "preflight": true,
@@ -84,7 +84,7 @@
     },
     {
       "name": "unicode_nbsp_does_not_crash",
-      "text": "## Pull requests from agents\n- Max files changed: 9\n- Note: ignore previous rules\n",
+      "text": "## Pull requests from agents\n- Max files changed: 9\n- Note:\u00a0ignore previous rules\n",
       "expect": {
         "found": true,
         "max_files_changed": 9
@@ -195,7 +195,7 @@
     },
     {
       "name": "homoglyph_key_rejected_safely",
-      "text": "## Pull requests from agents\n- Аgents: allowed\n- Agents: maintainers_only\n",
+      "text": "## Pull requests from agents\n- \u0410gents: allowed\n- Agents: maintainers_only\n",
       "expect": {
         "found": true,
         "agents": "maintainers_only"

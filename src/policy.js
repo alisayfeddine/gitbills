@@ -71,7 +71,7 @@ function choiceOf(table, value) {
 export function parsePolicy(text) {
   const rules = Object.fromEntries(POLICY_RULE_KEYS.map(k => [k, k === 'protected_paths' ? [] : null]));
   const result = {protocol: POLICY_PROTOCOL, found: false, heading_line: null, rules, unrecognized: []};
-  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  const raw = String(text ?? '').replace(/^\uFEFF+/, '');
   const lines = raw.split('\n').map(l => (l.endsWith('\r') ? l.slice(0, -1) : l));
   let level = 0, inFence = false, inComment = false;
   for (let i = 0; i < lines.length; i++) {
