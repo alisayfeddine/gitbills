@@ -773,6 +773,84 @@ def format_standing_markdown(s) -> str:
         'Merged into %s. ' % top if top else '', s['profile_url'])
 
 
+PASSPORT_PROTOCOL = 'gitbills-passport/1'
+_SAFE_BADGE_URL_RE = re.compile(r'^https?://[^\s<>()"\']{1,512}$')
+
+
+def _safe_badge_url(v, fallback: str) -> str:
+    return v if isinstance(v, str) and _SAFE_BADGE_URL_RE.match(v) else fallback
+
+
+def normalize_passport(j, login: str, origin: str = DEFAULT_ORIGIN) -> dict:
+    """Normalize gitbills.com's contributor passport JSON (src/remote.js normalizePassport)."""
+    j = j if _is_obj(j) else {}
+    st = j.get('stats') if _is_obj(j.get('stats')) else {}
+    records = lambda k: [x for x in (j.get(k) if isinstance(j.get(k), list) else []) if _is_obj(x)]
+    passport_url = '%s/%s' % (origin, login)
+    badge_url = _safe_badge_url(j.get('passport_badge_url'), '%s/badge/contributor/%s.svg' % (origin, login))
+    badge_md = '[![GitBills Credibility Passport](%s)](%s)' % (badge_url, passport_url)
+    gb = j.get('github_binding')
+    bound = j['github_bound'] if isinstance(j.get('github_bound'), bool) else bool(
+        _is_obj(gb) and isinstance(gb.get('pubkey'), str) and len(gb['pubkey']) > 0
+    )
+    proofs = _count(j.get('verified_proofs_count'))
+    if proofs is None:
+        proofs = 0
+    merged = _count(st.get('merged_prs'))
+    if merged is None:
+        merged = len(records('merge_receipts'))
+    return {
+        'protocol': PASSPORT_PROTOCOL,
+        'login': login,
+        'passport_url': passport_url,
+        'json_url': '%s?format=json' % passport_url,
+        'known': j['known'] if isinstance(j.get('known'), bool) else None,
+        'github_bound': bound,
+        'verified_proofs_count': proofs,
+        'merged_prs': merged,
+        'passport_badge_url': badge_url,
+        'passport_badge_markdown': badge_md,
+    }
+
+
+def fetch_passport(login, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
+    """Fetch a contributor's verified credibility passport from GET ${origin}/${login}?format=json."""
+    who = clean_login(login)
+    base = clean_origin(origin)
+    url = '%s/%s?format=json' % (base, who)
+    r = request_json(url, opener=opener)
+    if r['status'] == 404:
+        fail('not_found', 'No GitBills passport was found for @%s.' % who)
+    if r['status'] != 200:
+        _http_fail(r['status'], urllib.parse.urlparse(url).netloc, 'the contributor passport')
+    if not _is_obj(r['json']):
+        fail('invalid_response', 'gitbills.com answered without a JSON object.')
+    return normalize_passport(r['json'], who, base)
+
+
+def format_passport_terminal(p) -> str:
+    """Terminal summary for a contributor credibility passport (src/remote.js formatPassportTerminal)."""
+    return '\n'.join([
+        'GitBills passport: @%s' % p['login'],
+        '  GitHub bound: %s' % ('yes' if p['github_bound'] else 'no'),
+        '  Verified proofs: %d' % p['verified_proofs_count'],
+        '  Verified merge receipts: %d' % p['merged_prs'],
+        '  Passport: %s' % p['passport_url'],
+        '  Badge: %s' % p['passport_badge_url'],
+    ])
+
+
+def format_passport_markdown(p) -> str:
+    """Ready-to-paste README shield Markdown plus bound/proof summary (src/remote.js formatPassportMarkdown)."""
+    return '%s\nGitBills Credibility Passport for `%s`: GitHub bound (%s), %d verified proof(s), %d verified merge receipt(s).' % (
+        p['passport_badge_markdown'],
+        p['login'],
+        'yes' if p['github_bound'] else 'no',
+        p['verified_proofs_count'],
+        p['merged_prs'],
+    )
+
+
 def remote_options(env) -> dict:
     """The online options from GITBILLS_ORIGIN, GITBILLS_GITHUB_API and GITHUB_TOKEN or GH_TOKEN (src/remote.js)."""
     return {'origin': clean_origin(env.get('GITBILLS_ORIGIN')), 'github_api': clean_api_base(env.get('GITBILLS_GITHUB_API')),

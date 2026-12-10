@@ -108,7 +108,7 @@ def build_prove_repo(repo_dir):
 class Wave99Tests(unittest.TestCase):
     def test_house_protocol_statement_validation_and_node_parity(self):
         self.assertEqual(VERSION, '0.11.2')
-        self.assertEqual(len(MCP_TOOLS), 20)
+        self.assertEqual(len(MCP_TOOLS), 21)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertRegex(create_house_id(), r'^gbh_[0-9a-f]{16}\Z')
         self.assertEqual(HOUSE_ECOSYSTEMS, ('python', 'javascript', 'typescript', 'rust', 'go', 'other'))
@@ -466,7 +466,7 @@ class Wave99Tests(unittest.TestCase):
                 # 18-tool MCP: gitbills_house & gitbills_agent_index
                 mcp_env = dict(os.environ, GITBILLS_ORIGIN=origin)
                 t_list = handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'}, env=mcp_env)
-                self.assertEqual(len(t_list['result']['tools']), 20)
+                self.assertEqual(len(t_list['result']['tools']), 21)
 
                 h_list = handle_mcp_message({
                     'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',

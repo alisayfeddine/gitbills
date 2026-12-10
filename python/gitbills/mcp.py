@@ -30,7 +30,7 @@ from .review import (PEER_REVIEW_PROTOCOL, REVIEW_REQUEST_PROTOCOL, create_peer_
                      fetch_peer_reviews, fetch_review_requests, post_peer_review, post_review_request,
                      run_adversarial_diff_review, verify_peer_review, verify_review_request)
 from .worker import fetch_worker_feed, load_repo_command_map, run_worker_tick
-from .remote import fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, remote_options
+from .remote import fetch_passport, fetch_remote_policy, fetch_standing, fetch_triage, fill_head_shas, remote_options
 from .text import GitBillsError, ascii_json, decode_utf8, display_text, fail
 from .version import VERSION
 from .vouch import clean_login
@@ -73,6 +73,8 @@ MCP_TOOLS = [
           ['repo'], True),
     _tool('gitbills_standing', 'Pull requests by a GitHub login outside their own repositories: merged, closed unmerged, merge rate, '
           'last 7 days (burst_warning), tier, top repositories; and the gitbills.com passport.', {'login': _S}, ['login'], True),
+    _tool('gitbills_passport', 'Verified Contributor Credibility Passport and embeddable README shield for a GitHub login on gitbills.com.',
+          {'login': _S}, ['login'], True),
     _tool('gitbills_prove', "Run command (argv, no shell) in a temporary worktree of cwd: the change's test files alone must fail on the merge "
           'base, and the change merged onto the base must pass. Returns gitbills-proof/1.',
           {'cwd': _str('Absolute path of a git checkout'),
@@ -384,6 +386,8 @@ def _call_tool(t, a, env, opener):
     name = t['name']
     if name == 'gitbills_standing':
         return fetch_standing(clean_login(a.get('login')), o['origin'], opener, o['github_api'], o['token'])
+    if name == 'gitbills_passport':
+        return fetch_passport(clean_login(a.get('login')), o['origin'], opener)
     if name == 'gitbills_verify_bill':
         hops = a.get('hops')
         if not isinstance(hops, list) or not 1 <= len(hops) <= 32:

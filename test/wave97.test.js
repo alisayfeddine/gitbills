@@ -100,7 +100,7 @@ async function runCli(argv, {cwd = process.cwd(), env = {}, stdin = null, fetch 
 
 test('gitbills v0.8.0: Suffolk clearing tick & par scorecard normalization, formatters & Python byte parity', () => {
   assert.equal(VERSION, '0.11.2');
-  assert.equal(MCP_TOOLS.length, 20);
+  assert.equal(MCP_TOOLS.length, 21);
   assert.equal(CLEARING_TICK_PROTOCOL, 'gitbills-clearing-tick/1');
   assert.equal(PAR_SCORECARD_PROTOCOL, 'gitbills-par-scorecard/1');
   assert.equal(WORKER_FEED_PROTOCOL, 'gitbills-worker-feed/1');

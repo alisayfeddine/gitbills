@@ -213,8 +213,9 @@ formatWorkerRunTerminal = format_worker_run_terminal
 formatNodeRunTerminal = format_node_run_terminal
 from .preflight import (DEFAULT_ORIGIN, PREFLIGHT_PROTOCOL, clean_origin, evaluate_preflight, format_preflight_terminal,
                         receipt_markdown, render_agent_rule)
-from .remote import (breaker_health, fetch_receipt, fetch_remote_policy, fetch_standing, fetch_triage,
-                     normalize_receipt, normalize_standing, normalize_triage, standing_tier)
+from .remote import (PASSPORT_PROTOCOL, breaker_health, fetch_passport, fetch_receipt, fetch_remote_policy,
+                     fetch_standing, fetch_triage, format_passport_markdown, format_passport_terminal,
+                     normalize_passport, normalize_receipt, normalize_standing, normalize_triage, standing_tier)
 from .scan import REMEDIATIONS, RULE_IDS, RULES, looks_fake_secret, scan_diff
 from .slop import SLOP_POINTS, SLOP_THRESHOLD, detect_control_char_artifacts, evaluate_slop
 
@@ -372,7 +373,8 @@ __all__ = [
     'evaluate_policy', 'format_policy_terminal', 'has_linked_issue', 'hasLinkedIssue', 'matches_protected', 'parse_policy', 'DEFAULT_ORIGIN', 'NPX_COMMAND',
     'PREFLIGHT_PROTOCOL', 'UVX_COMMAND', 'clean_origin', 'evaluate_preflight', 'format_preflight_terminal',
     'receipt_markdown', 'render_agent_rule', 'VERSION', 'breaker_health', 'fetch_receipt', 'fetch_remote_policy',
-    'fetch_standing', 'fetch_triage', 'normalize_receipt', 'normalize_standing', 'normalize_triage', 'standing_tier', 'REMEDIATIONS',
+    'PASSPORT_PROTOCOL', 'fetch_passport', 'fetch_standing', 'fetch_triage', 'format_passport_markdown',
+    'format_passport_terminal', 'normalize_passport', 'normalize_receipt', 'normalize_standing', 'normalize_triage', 'standing_tier', 'REMEDIATIONS',
     'RULE_IDS', 'RULES', 'looks_fake_secret', 'scan_diff', 'SLOP_POINTS', 'SLOP_THRESHOLD',
     'detect_control_char_artifacts', 'detectControlCharArtifacts', 'evaluate_slop',
     'GitBillsError', 'ascii_json', 'display_text', 'md_code', 'clean_login', 'clean_repo', 'clean_sha',

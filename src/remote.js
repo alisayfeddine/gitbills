@@ -499,6 +499,67 @@ export function formatStandingMarkdown(s) {
     + `${top ? `Merged into ${top}. ` : ''}From public GitHub data: [Contributor Passport](${s.profile_url})`;
 }
 
+// passport LOGIN: gitbills.com Verified Contributor Credibility Passport (GET ${origin}/${login}?format=json).
+export const PASSPORT_PROTOCOL = 'gitbills-passport/1';
+const safeBadgeUrl = (v, fallback) => (typeof v === 'string' && /^https?:\/\/[^\s<>()"']{1,512}$/.test(v) ? v : fallback);
+
+/** Normalize gitbills.com's contributor passport JSON into a stable gitbills-passport/1 object. */
+export function normalizePassport(json, login, origin = DEFAULT_ORIGIN) {
+  const j = isObj(json) ? json : {};
+  const st = isObj(j.stats) ? j.stats : {};
+  const records = k => (Array.isArray(j[k]) ? j[k] : []).filter(isObj);
+  const passportUrl = `${origin}/${login}`;
+  const badgeUrl = safeBadgeUrl(j.passport_badge_url, `${origin}/badge/contributor/${login}.svg`);
+  const badgeMd = `[![GitBills Credibility Passport](${badgeUrl})](${passportUrl})`;
+  const bound = typeof j.github_bound === 'boolean' ? j.github_bound
+    : Boolean(isObj(j.github_binding) && typeof j.github_binding.pubkey === 'string' && j.github_binding.pubkey.length > 0);
+  const proofs = count(j.verified_proofs_count) ?? 0;
+  const merged = count(st.merged_prs) ?? records('merge_receipts').length;
+  return {
+    protocol: PASSPORT_PROTOCOL,
+    login,
+    passport_url: passportUrl,
+    json_url: `${passportUrl}?format=json`,
+    known: typeof j.known === 'boolean' ? j.known : null,
+    github_bound: bound,
+    verified_proofs_count: proofs,
+    merged_prs: merged,
+    passport_badge_url: badgeUrl,
+    passport_badge_markdown: badgeMd,
+  };
+}
+
+/** Fetch a contributor's verified credibility passport from GET ${origin}/${login}?format=json. */
+export async function fetchPassport(login, {origin = DEFAULT_ORIGIN, fetchImpl} = {}) {
+  const who = cleanLogin(login);
+  const base = cleanOrigin(origin);
+  const url = `${base}/${who}?format=json`;
+  const r = await requestJson(url, {fetchImpl});
+  if (r.status === 404) fail('not_found', `No GitBills passport was found for @${who}.`);
+  if (r.status !== 200) httpFail(r.status, new URL(url).host, 'the contributor passport');
+  if (!isObj(r.json)) fail('invalid_response', 'gitbills.com answered without a JSON object.');
+  return normalizePassport(r.json, who, base);
+}
+
+/** Terminal summary for a contributor credibility passport. */
+export function formatPassportTerminal(p) {
+  return [
+    `GitBills passport: @${p.login}`,
+    `  GitHub bound: ${p.github_bound ? 'yes' : 'no'}`,
+    `  Verified proofs: ${p.verified_proofs_count}`,
+    `  Verified merge receipts: ${p.merged_prs}`,
+    `  Passport: ${p.passport_url}`,
+    `  Badge: ${p.passport_badge_url}`,
+  ].join('\n');
+}
+
+/** Ready-to-paste README shield Markdown plus bound/proof summary. */
+export function formatPassportMarkdown(p) {
+  return `${p.passport_badge_markdown}\n`
+    + `GitBills Credibility Passport for \`${p.login}\`: GitHub bound (${p.github_bound ? 'yes' : 'no'}), `
+    + `${p.verified_proofs_count} verified proof(s), ${p.merged_prs} verified merge receipt(s).`;
+}
+
 /** The online options from GITBILLS_ORIGIN, GITBILLS_GITHUB_API and GITHUB_TOKEN or GH_TOKEN. */
 export const remoteOptions = (env, fetchImpl) => ({origin: cleanOrigin(env.GITBILLS_ORIGIN), githubApi: cleanApiBase(env.GITBILLS_GITHUB_API),
   token: env.GITHUB_TOKEN || env.GH_TOKEN || null, fetchImpl});
