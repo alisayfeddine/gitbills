@@ -643,10 +643,10 @@ test('gitbills v0.7.0 E2E: mocked HTTP server for scout discover/run, challenge 
         assert.equal(JSON.parse(listResCli.out).summary.valid_count, 1);
 
         // 6. All 12 MCP tools listed & callable in Node and Python
-        assert.equal(MCP_TOOLS.length, 20);
+        assert.equal(MCP_TOOLS.length, 21);
         const mcpEnv = {...process.env, GITBILLS_ORIGIN: origin};
         const toolsList = await handleMcpMessage({jsonrpc: '2.0', id: 1, method: 'tools/list'}, {env: mcpEnv});
-        assert.equal(toolsList.result.tools.length, 20);
+        assert.equal(toolsList.result.tools.length, 21);
 
         const mcpScoutDisc = await handleMcpMessage({
           jsonrpc: '2.0',

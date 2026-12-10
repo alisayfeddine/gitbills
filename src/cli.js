@@ -9,7 +9,8 @@ import {parsePolicy, formatPolicyTerminal, appendPolicyBlock, POLICY_BLOCK, POLI
 import {cleanRepo, cleanLogin, cleanSha, parsePrRef, vouchCommand} from './vouch.js';
 import {VERSION} from './version.js';
 import {remoteOptions, fetchRemotePolicy, formatServerPolicy, fetchTriage, fillHeadShas, formatTriageTerminal, formatTriageMarkdown,
-  fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal, formatStandingMarkdown} from './remote.js';
+  fetchReceipt, formatReceiptTerminal, formatReceiptMarkdown, fetchStanding, formatStandingTerminal, formatStandingMarkdown,
+  fetchPassport, formatPassportTerminal, formatPassportMarkdown} from './remote.js';
 import {serveMcp} from './mcp.js';
 import {proveCheckout, formatProofTerminal} from './prove.js';
 import {hookStatus, installHook, uninstallHook, formatHookTerminal} from './hook.js';
@@ -64,6 +65,7 @@ Usage:
   gitbills receipt OWNER/REPO#N | PR-URL [--markdown | --json]
   gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
   gitbills standing LOGIN [--json | --markdown]
+  gitbills passport LOGIN [--markdown | --json]
   gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout SEC] [--json | --markdown] -- PROGRAM [ARGS...]
   gitbills attest [run | verify <FILE|-> | list] [--pr N|OWNER/REPO#N] [--trailer] [--post] [--json] [-- PROGRAM...]
   gitbills observatory [--verdict V] [--repo OWNER/REPO] [--agent SLUG] [--ecosystem LANG] [--house H] [--limit N] [--origin URL] [--json]
@@ -112,6 +114,8 @@ Sort the open queue on gitbills.com: Ready for review, Needs vouch (with /gitbil
 A pull request's commit-pinned GitBills receipt and badge Markdown.`,
   vouch: `Usage: gitbills vouch OWNER/REPO#N SHA [--scout] [--post]
 The vouch comment for one exact 40-hex commit (short SHAs are refused); --post checks the head and posts it with gh.`,
+  passport: `Usage: gitbills passport LOGIN [--markdown | --json]
+Fetch a contributor's verified GitBills Credibility Passport and embeddable README shield.`,
   standing: `Usage: gitbills standing LOGIN [--json | --markdown]
 Pull requests outside LOGIN's own repositories on GitHub (merged, closed, last 7 days, tier) and the gitbills.com passport.`,
   prove: `Usage: gitbills prove [--base REF] [--sandbox none|bwrap|auto] [--ro-bind DIR]... [--test-file PATH]... [--timeout 1-600] [--repo R] [--json | --markdown] -- PROGRAM [ARGS...]
@@ -490,6 +494,16 @@ async function cmdVouch(args, ctx) {
   const posted = ctx.run(gh, ['pr', 'comment', String(number), '--repo', repo, '--body-file', '-'], {cwd: ctx.cwd, env: ctx.env, input: `${command}\n`});
   if (!posted.ok) { ctx.err(`gitbills vouch: gh pr comment failed for ${repo}#${number}`); return 1; }
   ctx.out(`Posted on ${repo}#${number}: ${command}`);
+  return 0;
+}
+
+async function cmdPassport(args, ctx) {
+  const {opts, pos} = parseArgs(args, {bools: ['--json', '--markdown']});
+  if (opts['--help']) { ctx.out(HELP.passport); return 0; }
+  exclusive(opts, ['--json', '--markdown']);
+  if (pos.length !== 1) usage('name one GitHub login: gitbills passport LOGIN');
+  const p = await fetchPassport(cleanLogin(pos[0]), remoteOpts(ctx));
+  ctx.out(opts['--json'] ? asciiJson(p) : opts['--markdown'] ? formatPassportMarkdown(p) : formatPassportTerminal(p));
   return 0;
 }
 
@@ -2057,7 +2071,7 @@ async function cmdMcp(args, ctx) {
   return serveMcp({input: ctx.stdin, output: ctx.stdout, env: ctx.env, fetchImpl: ctx.fetchImpl});
 }
 
-const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding,
+const COMMANDS = {preflight: cmdPreflight, policy: cmdPolicy, triage: cmdTriage, receipt: cmdReceipt, vouch: cmdVouch, standing: cmdStanding, passport: cmdPassport,
   prove: cmdProve, attest: cmdAttest, observatory: cmdObservatory, observe: cmdObserve, 'verify-request': cmdVerifyRequest,
   review: cmdReview, house: cmdHouse, node: cmdNode, hook: cmdHook, id: cmdId, endorse: cmdEndorse, bill: cmdBill, clear: cmdClear,
   challenge: cmdChallenge, scout: cmdScout, worker: cmdWorker, credit: cmdCredit, mcp: cmdMcp};

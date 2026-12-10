@@ -211,7 +211,7 @@ test('Node and Python serve the same MCP tool table, byte for byte', {skip: !pyt
   assert.equal(out.trim(), asciiJson(MCP_TOOLS, 0));
   assert.deepEqual(MCP_TOOLS.map(t => [t.name, t.annotations.readOnlyHint, t.annotations.destructiveHint, t.annotations.openWorldHint]),
     [['gitbills_preflight', true, false, false], ['gitbills_policy', true, false, true], ['gitbills_triage', true, false, true],
-      ['gitbills_standing', true, false, true], ['gitbills_prove', false, false, false],
+      ['gitbills_standing', true, false, true], ['gitbills_passport', true, false, true], ['gitbills_prove', false, false, false],
       ['gitbills_verify_bill', true, false, false], ['gitbills_credit', true, false, true],
       ['gitbills_bills', true, false, true], ['gitbills_attest', true, false, true],
       ['gitbills_clear', false, false, true], ['gitbills_challenge', false, false, true],

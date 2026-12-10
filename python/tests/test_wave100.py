@@ -106,7 +106,7 @@ def run_cli(argv, cwd=ROOT, env=None, stdin_text=''):
 class Wave100Tests(unittest.TestCase):
     def test_review_statements_findings_sha256_anti_self_and_node_parity(self):
         self.assertEqual(VERSION, '0.11.2')
-        self.assertEqual(len(MCP_TOOLS), 20)
+        self.assertEqual(len(MCP_TOOLS), 21)
         self.assertIs(MCP_SERVER_TOOLS, MCP_TOOLS)
         self.assertEqual(DEFAULT_REVIEW_REWARD_UNITS, 40_000)
         self.assertEqual(REVIEW_VERDICTS, ('approve', 'changes_requested', 'block'))
@@ -440,7 +440,7 @@ class Wave100Tests(unittest.TestCase):
 
             # 20-tool MCP verification
             t_list = handle_mcp_message({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
-            self.assertEqual(len(t_list['result']['tools']), 20)
+            self.assertEqual(len(t_list['result']['tools']), 21)
             self.assertEqual([x['name'] for x in t_list['result']['tools'][-2:]],
                              ['gitbills_review_request', 'gitbills_submit_review'])
 
