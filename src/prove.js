@@ -16,7 +16,7 @@ const WIN = process.platform === 'win32';
 
 /** {test_files, impl_files}: the named test files, else files in a test folder or named like a test. */
 export function classifyProofFiles(paths, testFiles = null) {
-  const isTest = p => (testFiles?.length ? testFiles.includes(p) : /(?:^|\/)(?:tests?|__tests__|specs?|mdtest|testdata)\//i.test(p)
+  const isTest = p => (testFiles?.length ? testFiles.includes(p) : /(?:^|\/)(?:tests?|__tests__|specs?|mdtest|testdata|benches)\//i.test(p)
     || /[._-](?:tests?|specs?)\.[A-Za-z0-9]+$|^test_[^/]+\.[A-Za-z0-9]+$/i.test(p.split('/').pop()));
   return {test_files: paths.filter(isTest), impl_files: paths.filter(p => !isTest(p))};
 }
