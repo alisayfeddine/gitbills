@@ -533,7 +533,7 @@ export function normalizePassport(json, login, origin = DEFAULT_ORIGIN) {
 export async function fetchPassport(login, {origin = DEFAULT_ORIGIN, fetchImpl} = {}) {
   const who = cleanLogin(login);
   const base = cleanOrigin(origin);
-  const url = `${base}/${who}?format=json`;
+  const url = `${base}/contributors/${who}?format=json`;
   const r = await requestJson(url, {fetchImpl});
   if (r.status === 404) fail('not_found', `No GitBills passport was found for @${who}.`);
   if (r.status !== 200) httpFail(r.status, new URL(url).host, 'the contributor passport');

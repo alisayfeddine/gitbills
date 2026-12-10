@@ -67,7 +67,7 @@ test('gitbills passport CLI (--markdown, --json, terminal) and MCP match Python 
   const seen = [];
   const {server, origin} = await startMockServer((req, res) => {
     seen.push(req.url);
-    if (req.url === '/octocat?format=json') {
+    if (req.url === '/contributors/octocat?format=json') {
       res.writeHead(200, {'content-type': 'application/json'});
       res.end(JSON.stringify(SAMPLE_PAYLOAD));
       return;
@@ -110,7 +110,7 @@ test('gitbills passport CLI (--markdown, --json, terminal) and MCP match Python 
     assert.equal(parsed[1].result.structuredContent.github_bound, true);
     assert.equal(parsed[1].result.structuredContent.verified_proofs_count, 7);
     assert.equal(parsed[2].result.isError, true);
-    assert.ok(seen.includes('/octocat?format=json'));
+    assert.ok(seen.includes('/contributors/octocat?format=json'));
   } finally {
     server.close();
   }
@@ -140,7 +140,7 @@ test('fetchPassport normalizes fallback badge URL when server omits passport_bad
   const p = await fetchPassport('@octocat', {
     origin: 'https://gitbills.com',
     fetchImpl: async url => {
-      assert.equal(url, 'https://gitbills.com/octocat?format=json');
+      assert.equal(url, 'https://gitbills.com/contributors/octocat?format=json');
       return new Response(JSON.stringify({known: false, github_bound: false, verified_proofs_count: 0}), {
         status: 200,
         headers: {'content-type': 'application/json'},

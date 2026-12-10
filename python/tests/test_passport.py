@@ -71,7 +71,7 @@ class TestPassport(unittest.TestCase):
             code = main(['passport', 'octocat'] + flags, out=out.append, err=err.append, env={}, opener=opener)
             self.assertEqual(code, 0, err)
             self.assertTrue(check('\n'.join(out)), out)
-        self.assertEqual(seen[0], 'https://gitbills.com/octocat?format=json')
+        self.assertEqual(seen[0], 'https://gitbills.com/contributors/octocat?format=json')
 
     def test_invalid_logins_rejected_cli_and_mcp(self):
         def no_net(req, timeout=8):
@@ -97,7 +97,7 @@ class TestPassport(unittest.TestCase):
 
     def test_fallback_badge_and_formatters(self):
         def handle(req, timeout=8):
-            self.assertEqual(req.full_url, 'https://gitbills.com/octocat?format=json')
+            self.assertEqual(req.full_url, 'https://gitbills.com/contributors/octocat?format=json')
             return FakeResponse(200, {'known': False, 'github_bound': False, 'verified_proofs_count': 0})
 
         p = fetch_passport('@octocat', 'https://gitbills.com', opener=FakeOpener(handle))

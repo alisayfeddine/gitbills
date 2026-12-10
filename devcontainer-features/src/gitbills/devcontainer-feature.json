@@ -1,6 +1,6 @@
 {
   "id": "gitbills",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "name": "GitBills",
   "description": "Installs the gitbills CLI from its tagged GitHub source: offline PR security X-Ray, AGENTS.md policy preflight, queue triage and contributor standing.",
   "documentationURL": "https://github.com/fitzss/gitbills/blob/main/docs/usage.md#for-agents-editors-and-containers",
@@ -14,8 +14,8 @@
   "options": {
     "version": {
       "type": "string",
-      "default": "0.12.0",
-      "description": "gitbills release, such as 0.12.0 (installs the GitHub tag v0.12.0 and nothing else), or latest (the main branch)"
+      "default": "0.12.1",
+      "description": "gitbills release, such as 0.12.1 (installs the GitHub tag v0.12.1 and nothing else), or latest (the main branch)"
     }
   },
   "installsAfter": [

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.1 - 2026-12-10
+
+- Point `gitbills passport <login>` CLI and `gitbills_passport` stdio MCP tool directly at `${GITBILLS_ORIGIN}/contributors/<login>?format=json` (HTTP 200 with zero redirect) so live passport lookups succeed under strict redirect refusal.
+
 ## 0.12.0 - 2026-12-10
 
 - Add zero-dependency SARIF 2.1.0 export (`gitbills preflight --sarif`) across Node (`src/sarif.js`) and Python (`python/gitbills/sarif.py`) with byte-identical cross-runtime output for GitHub Code Scanning / Security tab integration (contributed by `@foredstudio` in `#12`, closing `#6`).

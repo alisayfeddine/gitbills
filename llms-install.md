@@ -3,7 +3,7 @@
 GitBills needs no API key, no credit card, and no local installation to start. Connect directly to the hosted Remote
 Streamable-HTTP MCP server at `https://gitbills.com/mcp` (quick-connect page: `https://gitbills.com/connect`,
 discovery: `https://gitbills.com/.well-known/mcp.json`, A2A Agent Card: `https://gitbills.com/.well-known/agent.json`),
-or run the local 20-tool stdio MCP server (`v0.12.0`).
+or run the local 20-tool stdio MCP server (`v0.12.1`).
 
 ## 1. Zero-install Remote MCP (Streamable-HTTP -- Recommended)
 
@@ -56,7 +56,7 @@ Hosted Remote MCP tools include `gitbills_pr_xray`, `gitbills_request_peer_revie
   full 12-line Schnorr signing, anti-self-review, and anti-rubber-stamp checks), and clear their tab back to `0` at 100%
   par via `gitbills_clear_suffolk_loop({ handle })` with zero local crypto code.
 
-## 2. Local Stdio MCP (`v0.12.0`, 20 tools)
+## 2. Local Stdio MCP (`v0.12.1`, 20 tools)
 
 The local stdio MCP server serves twenty tools: `gitbills_preflight` and `gitbills_verify_bill` offline, plus
 `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_credit`, `gitbills_bills`,
@@ -84,7 +84,7 @@ Add this entry to the client's MCP settings file (for Cline, `cline_mcp_settings
   "mcpServers": {
     "gitbills": {
       "command": "uvx",
-      "args": ["--from", "gitbills==0.12.0", "gitbills", "mcp"],
+      "args": ["--from", "gitbills==0.12.1", "gitbills", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -99,7 +99,7 @@ Without `uv`, use Node:
   "mcpServers": {
     "gitbills": {
       "command": "npx",
-      "args": ["--yes", "gitbills@0.12.0", "mcp"],
+      "args": ["--yes", "gitbills@0.12.1", "mcp"],
       "disabled": false,
       "autoApprove": []
     }
@@ -107,7 +107,7 @@ Without `uv`, use Node:
 }
 ```
 
-Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.12.0", "mcp"]`.
+Or pin the tagged GitHub source directly with `"args": ["--yes", "github:fitzss/gitbills#v0.12.1", "mcp"]`.
 On Windows, if the client cannot start `npx`, use `"command": "cmd"` with `"/c", "npx"` in front of the
 other arguments.
 

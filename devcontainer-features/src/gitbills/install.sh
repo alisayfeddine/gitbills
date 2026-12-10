@@ -1,11 +1,11 @@
 #!/bin/sh
 # Devcontainer feature: install the gitbills CLI for every user of the container, from the tagged GitHub source of
 # fitzss/gitbills. Nothing is installed by name from the npm or PyPI registry, where the name is not published yet.
-# VERSION 0.12.0 (or v0.12.0) installs tag v0.12.0 and nothing else, with no fallback; only VERSION=latest follows main.
+# VERSION 0.12.1 (or v0.12.1) installs tag v0.12.1 and nothing else, with no fallback; only VERSION=latest follows main.
 # npm when Node is present (no dependencies, no install scripts run), else pipx or pip. Nothing is piped into a shell.
 set -eu
 
-VERSION="${VERSION:-0.12.0}"
+VERSION="${VERSION:-0.12.1}"
 case "$VERSION" in
   latest) REF="main" ;;
   v[0-9]*) REF="$VERSION" ;;
@@ -13,7 +13,7 @@ case "$VERSION" in
   *) REF="" ;;
 esac
 case "$REF" in
-  ''|*[!A-Za-z0-9._-]*) echo "gitbills feature: invalid version '$VERSION' (use 0.12.0, v0.12.0 or latest)" >&2; exit 1 ;;
+  ''|*[!A-Za-z0-9._-]*) echo "gitbills feature: invalid version '$VERSION' (use 0.12.1, v0.12.1 or latest)" >&2; exit 1 ;;
 esac
 NPM_SPEC="github:fitzss/gitbills#$REF"
 PIP_SPEC="git+https://github.com/fitzss/gitbills@$REF"

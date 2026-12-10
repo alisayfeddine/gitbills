@@ -817,7 +817,7 @@ def fetch_passport(login, origin: str = DEFAULT_ORIGIN, opener=None) -> dict:
     """Fetch a contributor's verified credibility passport from GET ${origin}/${login}?format=json."""
     who = clean_login(login)
     base = clean_origin(origin)
-    url = '%s/%s?format=json' % (base, who)
+    url = '%s/contributors/%s?format=json' % (base, who)
     r = request_json(url, opener=opener)
     if r['status'] == 404:
         fail('not_found', 'No GitBills passport was found for @%s.' % who)

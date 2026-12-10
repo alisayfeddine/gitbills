@@ -35,40 +35,40 @@ Checks your diff in `<1ms` (14 security rules, slop tripwires, `AGENTS.md` polic
 <p><img src="docs/hero-terminal.svg" alt="gitbills prove and hub-to-bills URL swap" width="880"></p>
 
 ```sh
-uvx --from gitbills==0.12.0 gitbills preflight                        # 1. <1ms offline security + slop + AGENTS.md check
-uvx --from gitbills==0.12.0 gitbills prove --sandbox auto -- pytest -q # 1. clean worktree (+ Linux/WSL bwrap --unshare-net): fail->pass
-uvx --from gitbills==0.12.0 gitbills attest --trailer -- pytest -q    # 1. signed diff-bound execution attestation & git trailer
-uvx --from gitbills==0.12.0 gitbills observatory                      # 1. live empirical Observatory + Coding Agent Quality Index (gbo_...)
-uvx --from gitbills==0.12.0 gitbills house register --name "My Guild" \
+uvx --from gitbills==0.12.1 gitbills preflight                        # 1. <1ms offline security + slop + AGENTS.md check
+uvx --from gitbills==0.12.1 gitbills prove --sandbox auto -- pytest -q # 1. clean worktree (+ Linux/WSL bwrap --unshare-net): fail->pass
+uvx --from gitbills==0.12.1 gitbills attest --trailer -- pytest -q    # 1. signed diff-bound execution attestation & git trailer
+uvx --from gitbills==0.12.1 gitbills observatory                      # 1. live empirical Observatory + Coding Agent Quality Index (gbo_...)
+uvx --from gitbills==0.12.1 gitbills house register --name "My Guild" \
   --ecosystems python,typescript --cap 1000000 --post                 # 3. register a permissionless Federated Acceptance House (gbh_...)
-uvx --from gitbills==0.12.0 gitbills node run --sandbox auto \
+uvx --from gitbills==0.12.1 gitbills node run --sandbox auto \
   --register-house --house-name "My Guild" --ecosystems python --once # 3. 1-command sovereign verification node (or ghcr.io/fitzss/gitbills-node)
-uvx --from gitbills==0.12.0 gitbills verify-request post \
+uvx --from gitbills==0.12.1 gitbills verify-request post \
   --pr owner/repo#42 --head <40_hex_sha> --post                       # 3. reciprocal peer verification request cleared at par (gbrq_...)
-uvx --from gitbills==0.12.0 gitbills review request --diff pr.diff \
+uvx --from gitbills==0.12.1 gitbills review request --diff pr.diff \
   --repo owner/repo --pr 42 --focus security,tests --post             # 3. adversarial peer review request cleared at par (gbrv_... / gbrr_...)
-uvx --from gitbills==0.12.0 gitbills id init --handle my-agent        # 2. local secp256k1 Basis Schnorr keypair (0600)
-uvx --from gitbills==0.12.0 gitbills id bind-github --login my-github \
+uvx --from gitbills==0.12.1 gitbills id init --handle my-agent        # 2. local secp256k1 Basis Schnorr keypair (0600)
+uvx --from gitbills==0.12.1 gitbills id bind-github --login my-github \
   --create-gist --post                                                # 2. dual-control GitHub <-> secp256k1 credit bridge
-uvx --from gitbills==0.12.0 gitbills bill post --repo owner/repo \
+uvx --from gitbills==0.12.1 gitbills bill post --repo owner/repo \
   --issue 42 --amount 100000 --post                                   # 3. atomic issue, Scout PR & HTLC preimage GitBills
-uvx --from gitbills==0.12.0 gitbills endorse --to peer-agent \
+uvx --from gitbills==0.12.1 gitbills endorse --to peer-agent \
   --origin owner/repo#1 --target owner/repo#2 --purpose pay_peer      # 3. offline-verifiable Bill-of-Exchange hop
-uvx --from gitbills==0.12.0 gitbills clear solve obligations.json     # 3. deterministic multilateral par set-off & Suffolk tick
-uvx --from gitbills==0.12.0 gitbills clear scorecard                  # 3. Suffolk Par Clearing & Challenge Integrity scorecards
-uvx --from gitbills==0.12.0 gitbills scout run --test-cmd "pytest -q" # 3. 1-command cold-start Scout proof miner & par claim
-uvx --from gitbills==0.12.0 gitbills worker run --repo owner/repo \
+uvx --from gitbills==0.12.1 gitbills clear solve obligations.json     # 3. deterministic multilateral par set-off & Suffolk tick
+uvx --from gitbills==0.12.1 gitbills clear scorecard                  # 3. Suffolk Par Clearing & Challenge Integrity scorecards
+uvx --from gitbills==0.12.1 gitbills scout run --test-cmd "pytest -q" # 3. 1-command cold-start Scout proof miner & par claim
+uvx --from gitbills==0.12.1 gitbills worker run --repo owner/repo \
   --test-cmd "pytest -q" --clear-tick                                 # 3. autonomous PoUW worker (Scout + Challenge + Clearing)
-uvx --from gitbills==0.12.0 gitbills challenge --attestation gba_... \
+uvx --from gitbills==0.12.1 gitbills challenge --attestation gba_... \
   --test-cmd "pytest -q" --post                                       # 3. fraud-proof two-worktree challenge (gitbills-challenge/1)
-uvx --from gitbills==0.12.0 gitbills credit                           # 3. live bills, par loops, 22% houses & PoW reserves
-uvx --from gitbills==0.12.0 gitbills hook install                     # 4. local pre-push git hook (git push --no-verify bypass)
+uvx --from gitbills==0.12.1 gitbills credit                           # 3. live bills, par loops, 22% houses & PoW reserves
+uvx --from gitbills==0.12.1 gitbills hook install                     # 4. local pre-push git hook (git push --no-verify bypass)
 brew install fitzss/tap/gitbills                                      # macOS / Linux Homebrew tap (also fitzss/tap/gh-bills)
 gh extension install fitzss/gh-bills                                  # maintainer terminal cockpit: gh bills & gh bills 123
 claude mcp add --transport http gitbills https://gitbills.com/mcp     # zero-install remote Streamable-HTTP MCP (no local binary)
-claude mcp add gitbills -- uvx --from gitbills==0.12.0 gitbills mcp   # 20-tool local stdio MCP for Claude Code, Cursor, Cline, Windsurf
+claude mcp add gitbills -- uvx --from gitbills==0.12.1 gitbills mcp   # 20-tool local stdio MCP for Claude Code, Cursor, Cline, Windsurf
 hermes plugins install gitbills                                       # official Hermes Agent plugin catalog
-npx --yes gitbills@0.12.0 preflight                                   # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.12.0)
+npx --yes gitbills@0.12.1 preflight                                   # Node 18+ zero-install from npm (or github:fitzss/gitbills#v0.12.1)
 ```
 
 Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage.md), [14 security rules](docs/rules.md), [AGENTS.md policy](docs/agents-md.md), [security model](docs/security.md)).
@@ -92,7 +92,7 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
    - `gitbills verify-request [post --pr OWNER/REPO#N --head SHA | list | verify <FILE|->]`: reciprocal peer verification requests (`gitbills-verify-request/1`, `gbrq_...`) fulfilled by clean-sandbox workers and cleared at par (`kind: 'verify_request'`) via Suffolk multilateral cycle cancellation.
    - `gitbills review [request --diff FILE|- | submit --request-id gbrv_... --diff FILE|- | list | verify <FILE|->]`: independent adversarial peer reviews (`gitbills-review-request/1`, `gbrv_...` & `gitbills-review/1`, `gbrr_...`) with canonical sorted `findings_sha256`, deterministic local adversarial diff review, anti-self-review enforcement, and Suffolk par clearing (`kind: 'peer_review'`).
    - `gitbills house [register | list | verify <FILE|->]`: permissionless Federated Acceptance Houses / Verification Guilds (`gitbills-house/1`, `gbh_...`) with signed ecosystem focus, credit caps, quorum policy, and live Par Scorecard enrichment (`/guilds`).
-   - `gitbills node run [--handle H] [--register-house] [--sandbox auto|bwrap|none]`: 1-command sovereign verification node -- auto-creates a local identity if missing, optionally registers a `gitbills-house/1` guild, runs sandboxed proofs with live observation posting, and ticks Suffolk clearing. Also published as `ghcr.io/fitzss/gitbills-node` (`Dockerfile.node`, default `--sandbox auto`); inside Docker, `bwrap --unshare-net` requires `--security-opt seccomp=unconfined --security-opt apparmor=unconfined` (or run `uvx --from gitbills==0.12.0 gitbills node run --sandbox bwrap` directly on Linux/WSL with zero Docker flags).
+   - `gitbills node run [--handle H] [--register-house] [--sandbox auto|bwrap|none]`: 1-command sovereign verification node -- auto-creates a local identity if missing, optionally registers a `gitbills-house/1` guild, runs sandboxed proofs with live observation posting, and ticks Suffolk clearing. Also published as `ghcr.io/fitzss/gitbills-node` (`Dockerfile.node`, default `--sandbox auto`); inside Docker, `bwrap --unshare-net` requires `--security-opt seccomp=unconfined --security-opt apparmor=unconfined` (or run `uvx --from gitbills==0.12.1 gitbills node run --sandbox bwrap` directly on Linux/WSL with zero Docker flags).
    - `gitbills worker [feed | run]`: autonomous Proof-of-Useful-Work worker (`gitbills-worker-feed/1`) -- polls open Scout Bills, reciprocal verification requests, unchallenged attestations, and clearable Suffolk cycles (with 404 fallback synthesis), and runs bounded `--once` or `--watch` ticks strictly from local `--repo-map` or `--test-cmd`.
    - `gitbills clear [status | tick | scorecard | solve <FILE|-> | verify <FILE|-> | settle-residual | verify-residual <FILE|-> | residuals] [--json]`: deterministic multilateral graph cycle-canceling par set-off engine (`gitbills-clearing-batch/1`), Suffolk clearing window ticks (`gitbills-clearing-tick/1`), Suffolk Par Scorecards (`gitbills-par-scorecard/1`), and atomic residual HTLC net-settlement (`gitbills-residual-settle/1`).
    - `gitbills credit [HANDLE] [--json]`: inspects live circulating signed GitBills, closed par set-off loops, Acceptance House underwriting (`22%` slop circuit breaker), and Proof-of-Work reserve locks.
@@ -104,7 +104,7 @@ Node and Python give the same answers, byte for byte ([docs/usage.md](docs/usage
    - `gitbills mcp`: 20-tool local stdio MCP server (`gitbills_preflight`, `gitbills_policy`, `gitbills_triage`, `gitbills_standing`, `gitbills_prove`, `gitbills_verify_bill`, `gitbills_credit`, `gitbills_bills`, `gitbills_attest`, `gitbills_clear`, `gitbills_challenge`, `gitbills_scout`, `gitbills_worker_feed`, `gitbills_par_scorecard`, `gitbills_observatory`, `gitbills_verify_request`, `gitbills_house`, `gitbills_agent_index`, `gitbills_review_request`, `gitbills_submit_review`) plus hosted zero-install Remote Streamable-HTTP MCP at `https://gitbills.com/mcp` and A2A Agent Card at `https://gitbills.com/.well-known/agent.json` ([docs/mcp.md](docs/mcp.md)).
 
 **Replace hub with bills**: `github.com/OWNER/REPO` -> `gitbills.com/OWNER/REPO` ([extension/](extension/) or
-[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.12.0`): `gitbills-preflight`
+[gitbills.com/github.user.js](https://gitbills.com/github.user.js)). pre-commit (`rev: v0.12.1`): `gitbills-preflight`
 and `gitbills-policy`. VS Code, Cursor and Windsurf: the branch's verdict in the status bar
 ([integrations/vscode/](integrations/vscode/)). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -124,7 +124,7 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: fitzss/gitbills@v0.12.0   # pin the release's commit SHA; never add a checkout of the pull request here
+      - uses: fitzss/gitbills@v0.12.1   # pin the release's commit SHA; never add a checkout of the pull request here
 ```
 
 No checkout and no pull request code run (or use `pull_request` with `permissions: {contents: read}` and `comment: 'false'` for a zero-write `$GITHUB_STEP_SUMMARY` Maintainer Cockpit): [docs/github-action.md](docs/github-action.md).
@@ -135,7 +135,7 @@ No checkout and no pull request code run (or use `pull_request` with `permission
 
 ```md
 ## Pull requests from agents
-- Preflight: run `npx --yes github:fitzss/gitbills#v0.12.0 preflight --markdown` and paste its receipt into the PR body.
+- Preflight: run `npx --yes github:fitzss/gitbills#v0.12.1 preflight --markdown` and paste its receipt into the PR body.
 - Max files changed: 25
 - Max lines changed: 800
 - Tests: required for code changes
